@@ -282,6 +282,37 @@ requests.exceptions.HTTPError: 404 Client Error: Not Found
     }
 
     #[test]
+    fn python_application_lib_directory_is_not_stdlib() {
+        let input = "\
+Traceback (most recent call last):
+  File \"/usr/lib/python3.11/runpy.py\", line 198, in _run_module_as_main
+    return _run_code(code, main_globals)
+  File \"/home/dev/app/lib/python/helpers.py\", line 27, in load
+    raise ValueError(\"bad application setting\")
+ValueError: bad application setting
+";
+        let out = compress(input);
+        assert!(out.contains("1 stdlib frame(s) omitted"));
+        assert!(out.contains("/home/dev/app/lib/python/helpers.py\", line 27"));
+        assert!(out.contains("ValueError: bad application setting"));
+        assert!(!out.contains("/usr/lib/python3.11/runpy.py"));
+    }
+
+    #[test]
+    fn python_stdlib_paths_require_a_known_layout() {
+        assert!(!is_stdlib_path("/home/dev/app/lib/python/helpers.py"));
+        assert!(!is_stdlib_path("/home/dev/app/lib/python3/helpers.py"));
+        assert!(!is_stdlib_path("/home/dev/app/lib/python3.11"));
+        assert!(is_stdlib_path("/usr/lib/python3.11/runpy.py"));
+        assert!(is_stdlib_path("/usr/lib/python3.11/site-packages/pkg.py"));
+        assert!(is_stdlib_path("/usr/lib/python3.11/dist-packages/pkg.py"));
+        assert!(is_stdlib_path(
+            "C:\\Users\\dev\\venv\\Lib\\site-packages\\pkg.py"
+        ));
+        assert!(is_stdlib_path("<frozen importlib._bootstrap>"));
+    }
+
+    #[test]
     fn unknown_text_is_returned_unchanged() {
         let input = "hello\nworld\n";
         assert_eq!(compress(input), input);
