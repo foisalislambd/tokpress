@@ -40,10 +40,11 @@ context, drops standard-library stack frames, and collapses consecutive repeated
 lossy category has an independent opt-out flag shown above; error and diagnostic retention
 checks remain active in every configuration.
 
-`trim` never makes output larger: if compression cannot help (or the input is malformed,
-unknown, or not UTF-8), the original text is passed through unchanged. Errors, failing test
-names, panic messages, exception types and `file:line` locations are preserved by design;
-removed runs are replaced with `[tokpress: N ... omitted]` markers.
+`trim` never makes output larger in estimated tokens or bytes: if compression cannot help (or
+the input is malformed, unknown, or not UTF-8), the original text is passed through unchanged.
+Errors, failing test names, panic messages, exception types and `file:line` locations are
+preserved by design; removed runs are replaced with `[tokpress: N ... omitted]` markers.
+`trim` and `count` reject stdin larger than 16 MiB (16,777,216 bytes) to bound memory use.
 
 Token estimates use a documented heuristic (ASCII ≈ 4 characters/token, non-ASCII one token
 per code point); an exact tokenizer may be added later.

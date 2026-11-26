@@ -7,9 +7,9 @@
 //! 1. ANSI escape sequences are stripped (unless disabled, and never for JSON,
 //!    where they could be part of a string value).
 //! 2. A compressor is chosen: explicit [`Kind`] or auto-detection.
-//! 3. If the result is not smaller (by estimated tokens) than the input, the
-//!    original text is returned unchanged. Compression must never grow a
-//!    request.
+//! 3. If the result is not smaller (by both estimated tokens and bytes) than
+//!    the input, the original text is returned unchanged. Compression must
+//!    never grow a request.
 
 mod ansi;
 mod cargo;
@@ -137,7 +137,7 @@ pub fn compress(input: &str, options: &Options) -> Outcome {
 
     let before = tokens::estimate(input);
     let after = tokens::estimate(&candidate);
-    if after < before && candidate != input {
+    if after < before && candidate.len() < input.len() && candidate != input {
         Outcome {
             text: candidate,
             kind,
@@ -233,6 +233,46 @@ diff --git a/results.txt b/results.txt
         let out = compress(input, &Options::default());
         assert_eq!(out.text, input);
         assert!(!out.trimmed);
+    }
+
+    #[test]
+    fn compressed_output_never_grows_in_tokens_or_bytes() {
+        let cases = [
+            (
+                Kind::Cargo,
+                include_str!("../../tests/fixtures/cargo_test_output.txt"),
+            ),
+            (
+                Kind::Diff,
+                include_str!("../../tests/fixtures/git_diff.txt"),
+            ),
+            (
+                Kind::Log,
+                include_str!("../../tests/fixtures/repeated_log.txt"),
+            ),
+            (
+                Kind::Stacktrace,
+                include_str!("../../tests/fixtures/python_traceback.txt"),
+            ),
+        ];
+        for (kind, input) in cases {
+            let out = compress(
+                input,
+                &Options {
+                    kind,
+                    ..Options::default()
+                },
+            );
+            assert!(
+                tokens::estimate(&out.text) <= tokens::estimate(input),
+                "{kind:?}"
+            );
+            assert!(out.text.len() <= input.len(), "{kind:?}");
+            if out.trimmed {
+                assert!(tokens::estimate(&out.text) < tokens::estimate(input));
+                assert!(out.text.len() < input.len());
+            }
+        }
     }
 
     #[test]
