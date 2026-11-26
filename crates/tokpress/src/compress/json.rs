@@ -10,7 +10,7 @@ const MAX_DEPTH: usize = 256;
 /// Whether `text` is a JSON document or JSON Lines stream.
 pub fn looks_like(text: &str) -> bool {
     let trimmed = text.trim();
-    if (trimmed.starts_with('{') || trimmed.starts_with('[')) && is_valid_json(trimmed) {
+    if !trimmed.is_empty() && is_valid_json(trimmed) {
         return true;
     }
     let mut any = false;
@@ -358,6 +358,8 @@ mod tests {
         assert!(looks_like("{ \"a\": 1 }\n"));
         assert!(looks_like("[]"));
         assert!(looks_like("{\"a\":1}\n{\"b\":2}\n"));
+        assert!(looks_like("true"));
+        assert!(looks_like("\"a scalar JSON string\""));
         assert!(!looks_like("INFO {\"a\":1}\n"));
         assert!(!looks_like("{not json}"));
     }

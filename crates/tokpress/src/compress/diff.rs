@@ -59,7 +59,7 @@ pub fn compress(text: &str) -> String {
                     *slot = true;
                 }
                 for (index, context) in run.iter().enumerate() {
-                    if util::is_error_like(context) {
+                    if util::must_keep(context) {
                         keep[index] = true;
                     }
                 }
@@ -92,13 +92,18 @@ pub fn compress(text: &str) -> String {
 
 /// Heuristic detection of unified diff output.
 pub fn looks_like(text: &str) -> bool {
-    if text.contains("diff --git ") {
+    let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+    let Some(first) = lines.next() else {
+        return false;
+    };
+    if first.starts_with("diff --git ") {
         return true;
     }
-    let has_minus = text.lines().any(|l| l.starts_with("--- "));
-    let has_plus = text.lines().any(|l| l.starts_with("+++ "));
-    let has_hunk = text.lines().any(|l| l.starts_with("@@ "));
-    has_minus && has_plus && has_hunk
+    if !first.starts_with("--- ") {
+        return false;
+    }
+    let has_plus = lines.next().is_some_and(|line| line.starts_with("+++ "));
+    has_plus && lines.any(|line| line.starts_with("@@ "))
 }
 
 #[cfg(test)]
@@ -110,7 +115,14 @@ mod tests {
         assert!(looks_like(
             "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n"
         ));
+        assert!(looks_like("\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n"));
         assert!(!looks_like("just a normal log line\n"));
+        assert!(!looks_like(
+            "running 1 test\ndiff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n"
+        ));
+        assert!(!looks_like(
+            "snapshot follows\n--- expected\n+++ actual\n@@ -1 +1 @@\n-a\n+b\n"
+        ));
     }
 
     #[test]
@@ -177,6 +189,25 @@ index 1234567..89abcde 100644
         let out = compress(&input);
         assert!(out.contains(" error: retry budget exhausted"));
         assert!(!out.contains(" line 4\n"));
+    }
+
+    #[test]
+    fn diagnostic_context_lines_are_never_elided() {
+        let mut input = String::from("--- a/x\n+++ b/x\n@@ -1,12 +1,12 @@\n");
+        for n in 1..=12 {
+            match n {
+                4 => input.push_str("  --> src/x.rs:9:5\n"),
+                5 => input.push_str(" 9 |     let value = wrong;\n"),
+                6 => input.push_str("   |             ^^^^^ help: fix this value\n"),
+                _ => input.push_str(&format!(" line {n}\n")),
+            }
+        }
+        input.push_str("-old\n+new\n");
+        let out = compress(&input);
+        assert!(out.contains("--> src/x.rs:9:5"));
+        assert!(out.contains("9 |     let value = wrong;"));
+        assert!(out.contains("|             ^^^^^ help: fix this value"));
+        assert!(out.contains("diff context line(s) omitted"));
     }
 
     #[test]
