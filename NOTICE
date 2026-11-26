@@ -1,0 +1,7 @@
+tokpress
+Copyright 2026 foisalislambd and tokpress contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+All code in this repository was written from scratch for this project.
+Third-party crates used as dependencies are listed in Cargo.lock and keep
+their own permissive licenses (MIT/BSD/Apache-2.0/zlib/ISC).
