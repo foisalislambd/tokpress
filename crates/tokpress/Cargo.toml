@@ -7,3 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+# HTTP plumbing (permissive licenses only). Compression itself is our own code.
+serde_json = { version = "1", features = ["preserve_order"] }
+tiny_http = "0.12"
+ureq = { version = "3.5", default-features = false, features = ["rustls"] }

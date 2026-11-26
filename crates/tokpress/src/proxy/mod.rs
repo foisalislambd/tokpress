@@ -1,0 +1,155 @@
+//! Design layer 1 applied to LLM HTTP traffic (milestone M2).
+//!
+//! `tokpress serve` runs a local HTTP proxy. Requests are forwarded to a
+//! configurable upstream with headers (including API keys) untouched. For
+//! OpenAI-compatible chat and responses requests, tool/function result text is
+//! run through the same conservative compressors as `tokpress trim` before it
+//! goes upstream. Streaming responses are passed through chunk by chunk.
+//!
+//! Safety rules:
+//!
+//! * If a body cannot be parsed or no tool output shrinks, the original bytes
+//!   are forwarded unchanged.
+//! * Request and response bodies, headers and credentials are never logged.
+//! * An upstream failure produces a clear `502` instead of a broken request.
+
+mod openai;
+mod server;
+
+pub use server::{Proxy, ProxyError};
+
+use std::sync::Arc;
+
+/// A log sink. Lines passed here never contain headers, bodies or credentials.
+pub type Logger = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// Configuration for the local proxy.
+#[derive(Clone)]
+pub struct ProxyConfig {
+    /// Address to listen on, e.g. `127.0.0.1:8787` (port `0` picks one).
+    pub listen: String,
+    /// Upstream base URL, e.g. `https://api.openai.com`. Request paths are
+    /// appended verbatim, so `/v1/chat/completions` becomes
+    /// `<upstream>/v1/chat/completions`.
+    pub upstream: String,
+    /// Apply layer-1 compression to tool/function results in request bodies.
+    pub compress: bool,
+    /// Largest accepted request body in bytes. Larger requests get a `413`.
+    pub max_body_bytes: usize,
+    /// Log a safe, secret-free measurement line per request.
+    pub stats: bool,
+    /// Optional log sink; defaults to stderr.
+    pub logger: Option<Logger>,
+}
+
+impl Default for ProxyConfig {
+    fn default() -> Self {
+        Self {
+            listen: "127.0.0.1:8787".to_string(),
+            upstream: "https://api.openai.com".to_string(),
+            compress: true,
+            max_body_bytes: 16 * 1024 * 1024,
+            stats: false,
+            logger: None,
+        }
+    }
+}
+
+impl ProxyConfig {
+    /// Create a configuration for `upstream` with all other defaults.
+    pub fn new(upstream: impl Into<String>) -> Self {
+        Self {
+            upstream: upstream.into(),
+            ..Self::default()
+        }
+    }
+
+    /// Emit one safe log line.
+    ///
+    /// Callers must only pass method/path/status/counts, never headers or
+    /// bodies. Keeping the formatting in one place makes that auditable.
+    pub fn log(&self, message: &str) {
+        let line = format!("tokpress: {message}");
+        match &self.logger {
+            Some(logger) => logger(&line),
+            None => eprintln!("{line}"),
+        }
+    }
+}
+
+/// Format a URL for display without credentials, query string or fragment.
+///
+/// API keys sometimes travel in query parameters or userinfo; those must never
+/// reach a terminal or log file.
+pub fn display_url(raw: &str) -> String {
+    let raw = raw.trim();
+    let (scheme, rest) = match raw.split_once("://") {
+        Some((scheme, rest)) => (Some(scheme), rest),
+        None => (None, raw),
+    };
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let mut tail = &rest[authority_end..];
+    if let Some(cut) = tail.find(['?', '#']) {
+        tail = &tail[..cut];
+    }
+    let authority = match authority.rsplit_once('@') {
+        Some((_userinfo, host)) => format!("***@{host}"),
+        None => authority.to_string(),
+    };
+    match scheme {
+        Some(scheme) => format!("{scheme}://{authority}{tail}"),
+        None => format!("{authority}{tail}"),
+    }
+}
+
+/// Validate and normalise an upstream base URL.
+pub(crate) fn normalized_upstream(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err("upstream URL is empty".to_string());
+    }
+    let uri: ureq::http::Uri = trimmed
+        .parse()
+        .map_err(|_| "upstream URL is not a valid http(s) URL".to_string())?;
+    match uri.scheme_str() {
+        Some("http") | Some("https") => {}
+        _ => return Err("upstream URL must start with http:// or https://".to_string()),
+    }
+    if uri.authority().is_none() {
+        return Err("upstream URL is missing a host".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_url_hides_credentials_and_query() {
+        assert_eq!(
+            display_url("https://user:sk-secret@api.example.com/v1?key=sk-secret"),
+            "https://***@api.example.com/v1"
+        );
+        assert_eq!(
+            display_url("https://api.openai.com?api_key=sk-secret"),
+            "https://api.openai.com"
+        );
+        assert_eq!(
+            display_url("http://127.0.0.1:8080/v1/chat"),
+            "http://127.0.0.1:8080/v1/chat"
+        );
+    }
+
+    #[test]
+    fn upstream_validation_requires_http_and_host() {
+        assert_eq!(
+            normalized_upstream("https://api.openai.com/").unwrap(),
+            "https://api.openai.com"
+        );
+        assert!(normalized_upstream("ftp://example.com").is_err());
+        assert!(normalized_upstream("https://").is_err());
+        assert!(normalized_upstream("").is_err());
+    }
+}

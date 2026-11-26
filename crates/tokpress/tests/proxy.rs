@@ -1,0 +1,596 @@
+//! Integration tests for the local proxy (milestone M2).
+//!
+//! All upstreams are loopback mock servers written here. No real network calls
+//! and no real credentials: the fake key below exists only to prove headers are
+//! forwarded untouched and never logged.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+use tokpress::proxy::{Proxy, ProxyConfig};
+
+const CARGO: &str = include_str!("fixtures/cargo_test_output.txt");
+const FAKE_KEY: &str = "sk-test-tokpress-not-real";
+
+struct MockRequest {
+    method: String,
+    path: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl MockRequest {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(field, _)| field.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+fn spawn_mock<F>(handler: F) -> (SocketAddr, JoinHandle<()>)
+where
+    F: FnOnce(MockRequest, TcpStream) + Send + 'static,
+{
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock upstream");
+    let address = listener.local_addr().expect("mock address");
+    let handle = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept client");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("mock read timeout");
+        let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+        let request = read_mock_request(&mut reader);
+        handler(request, stream);
+    });
+    (address, handle)
+}
+
+fn read_mock_request(reader: &mut BufReader<TcpStream>) -> MockRequest {
+    let mut line = String::new();
+    reader.read_line(&mut line).expect("read request line");
+    let mut parts = line.trim_end().splitn(3, ' ');
+    let method = parts.next().expect("method").to_string();
+    let path = parts.next().expect("path").to_string();
+
+    let mut headers = Vec::new();
+    let mut content_length = 0usize;
+    loop {
+        line.clear();
+        let read = reader.read_line(&mut line).expect("read header");
+        assert!(read > 0, "client closed before headers ended");
+        let trimmed = line.trim_end();
+        if trimmed.is_empty() {
+            break;
+        }
+        let (field, value) = trimmed.split_once(':').expect("header colon");
+        let field = field.trim().to_string();
+        let value = value.trim().to_string();
+        if field.eq_ignore_ascii_case("content-length") {
+            content_length = value.parse().expect("content-length number");
+        }
+        headers.push((field, value));
+    }
+
+    let mut body = vec![0u8; content_length];
+    reader.read_exact(&mut body).expect("read request body");
+    MockRequest {
+        method,
+        path,
+        headers,
+        body,
+    }
+}
+
+fn respond(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) {
+    write!(
+        stream,
+        "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n",
+        body.len()
+    )
+    .expect("write response head");
+    for (field, value) in headers {
+        write!(stream, "{field}: {value}\r\n").expect("write response header");
+    }
+    write!(stream, "\r\n").expect("write response separator");
+    stream.write_all(body).expect("write response body");
+    stream.flush().expect("flush response");
+}
+
+fn write_chunk(stream: &mut TcpStream, data: &[u8]) {
+    write!(stream, "{:x}\r\n", data.len()).expect("write chunk size");
+    stream.write_all(data).expect("write chunk");
+    stream.write_all(b"\r\n").expect("write chunk terminator");
+    stream.flush().expect("flush chunk");
+}
+
+fn send_request(
+    address: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> TcpStream {
+    send_request_with_connection(address, method, path, headers, body, "close")
+}
+
+fn send_request_with_connection(
+    address: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    connection: &str,
+) -> TcpStream {
+    let mut stream = TcpStream::connect(address).expect("connect proxy");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("client read timeout");
+    write!(stream, "{method} {path} HTTP/1.1\r\nHost: {address}\r\n").expect("write request line");
+    for (field, value) in headers {
+        write!(stream, "{field}: {value}\r\n").expect("write request header");
+    }
+    write!(
+        stream,
+        "Content-Length: {}\r\nConnection: {connection}\r\n\r\n",
+        body.len()
+    )
+    .expect("write request separator");
+    stream.write_all(body).expect("write request body");
+    stream.flush().expect("flush request");
+    stream
+}
+
+fn read_all(stream: &mut TcpStream) -> Vec<u8> {
+    let mut output = Vec::new();
+    let mut buffer = [0u8; 8192];
+    loop {
+        match stream.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => output.extend_from_slice(&buffer[..read]),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ) =>
+            {
+                break;
+            }
+            Err(_) => break,
+        }
+    }
+    output
+}
+
+fn read_until_contains(stream: &mut TcpStream, buffer: &mut Vec<u8>, needle: &[u8]) {
+    let mut chunk = [0u8; 1024];
+    while !buffer.windows(needle.len()).any(|window| window == needle) {
+        let read = stream.read(&mut chunk).expect("read streamed event");
+        assert!(read > 0, "proxy closed before the first event arrived");
+        buffer.extend_from_slice(&chunk[..read]);
+    }
+}
+
+fn parse_response(raw: &[u8]) -> (u16, Vec<(String, String)>, Vec<u8>) {
+    let split = raw
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("response header terminator");
+    let head = String::from_utf8_lossy(&raw[..split]);
+    let mut lines = head.split("\r\n");
+    let status = lines
+        .next()
+        .expect("status line")
+        .split(' ')
+        .nth(1)
+        .expect("status code")
+        .parse()
+        .expect("numeric status");
+    let headers: Vec<(String, String)> = lines
+        .filter_map(|line| {
+            let (field, value) = line.split_once(':')?;
+            Some((field.trim().to_string(), value.trim().to_string()))
+        })
+        .collect();
+    let mut body = raw[split + 4..].to_vec();
+    if header_value(&headers, "transfer-encoding")
+        .map(|value| value.eq_ignore_ascii_case("chunked"))
+        .unwrap_or(false)
+    {
+        body = decode_chunked(&body);
+    }
+    (status, headers, body)
+}
+
+fn header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(field, _)| field.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
+}
+
+fn decode_chunked(mut body: &[u8]) -> Vec<u8> {
+    let mut output = Vec::new();
+    loop {
+        let line_end = body
+            .windows(2)
+            .position(|window| window == b"\r\n")
+            .expect("chunk size line");
+        let size_text = std::str::from_utf8(&body[..line_end]).expect("chunk size utf8");
+        let size_text = size_text.split(';').next().unwrap_or(size_text).trim();
+        let size = usize::from_str_radix(size_text, 16).expect("chunk size hex");
+        body = &body[line_end + 2..];
+        if size == 0 {
+            break;
+        }
+        output.extend_from_slice(&body[..size]);
+        body = &body[size..];
+        if body.starts_with(b"\r\n") {
+            body = &body[2..];
+        }
+    }
+    output
+}
+
+struct RunningProxy {
+    proxy: Proxy,
+    address: SocketAddr,
+    runner: JoinHandle<()>,
+    logs: Arc<Mutex<Vec<String>>>,
+}
+
+fn start_proxy(upstream: String, compress: bool, stats: bool) -> RunningProxy {
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let sink = logs.clone();
+    let config = ProxyConfig {
+        listen: "127.0.0.1:0".to_string(),
+        upstream,
+        compress,
+        max_body_bytes: 4 * 1024 * 1024,
+        stats,
+        logger: Some(Arc::new(move |line| {
+            sink.lock().expect("log lock").push(line.to_string());
+        })),
+    };
+    let proxy = Proxy::bind(config).expect("bind proxy");
+    let address = proxy.local_addr();
+    let runner = proxy.clone();
+    let runner = thread::spawn(move || runner.run().expect("proxy run"));
+    RunningProxy {
+        proxy,
+        address,
+        runner,
+        logs,
+    }
+}
+
+impl RunningProxy {
+    fn finish(self) -> Vec<String> {
+        self.proxy.shutdown();
+        self.runner.join().expect("proxy thread");
+        self.logs.lock().expect("log lock").clone()
+    }
+}
+
+fn chat_request(tool_content: &str, stream: bool) -> String {
+    json!({
+        "model": "gpt-4o-mini",
+        "messages": [
+            {"role": "system", "content": "You are a terse assistant."},
+            {"role": "user", "content": "run the tests"},
+            {"role": "tool", "tool_call_id": "call_1", "content": tool_content}
+        ],
+        "stream": stream
+    })
+    .to_string()
+}
+
+#[test]
+fn compresses_tool_results_and_forwards_headers_and_body() {
+    let (mock_address, mock) = spawn_mock(|request, mut stream| {
+        assert_eq!(request.method, "POST");
+        assert_eq!(
+            request.path,
+            "/v1/chat/completions?trace=1&api_key=sk-test-tokpress-not-real"
+        );
+        assert_eq!(
+            request.header("authorization"),
+            Some("Bearer sk-test-tokpress-not-real")
+        );
+        assert_eq!(request.header("x-request-id"), Some("req-1"));
+
+        let body: Value = serde_json::from_slice(&request.body).expect("forwarded JSON");
+        let content = body["messages"][2]["content"]
+            .as_str()
+            .expect("tool content is a string");
+        assert!(
+            content.len() < CARGO.len(),
+            "tool output must be compressed"
+        );
+        assert!(!content.contains("Compiling proc-macro2"));
+        assert!(content.contains("error[E0425]") || content.contains("test result: FAILED"));
+        assert!(content.contains("src/lib.rs:5:9"));
+        assert!(content.contains("attempt to divide by zero"));
+        assert_eq!(body["messages"][0]["content"], "You are a terse assistant.");
+        assert_eq!(body["messages"][1]["content"], "run the tests");
+        assert_eq!(body["messages"][2]["tool_call_id"], "call_1");
+        assert_eq!(body["stream"], false);
+
+        let response = br#"{"id":"chatcmpl-test","choices":[{"message":{"role":"assistant","content":"ok"}}]}"#;
+        respond(
+            &mut stream,
+            200,
+            "OK",
+            &[
+                ("Content-Type", "application/json"),
+                ("x-request-id", "req-1"),
+            ],
+            response,
+        );
+    });
+
+    let proxy = start_proxy(format!("http://{mock_address}"), true, true);
+    let body = chat_request(CARGO, false);
+    let mut client = send_request(
+        proxy.address,
+        "POST",
+        "/v1/chat/completions?trace=1&api_key=sk-test-tokpress-not-real",
+        &[
+            ("Authorization", "Bearer sk-test-tokpress-not-real"),
+            ("Content-Type", "application/json"),
+            ("X-Request-Id", "req-1"),
+        ],
+        body.as_bytes(),
+    );
+    let raw = read_all(&mut client);
+    let (status, headers, response_body) = parse_response(&raw);
+
+    assert_eq!(status, 200);
+    assert_eq!(header_value(&headers, "x-request-id"), Some("req-1"));
+    assert_eq!(
+        response_body,
+        br#"{"id":"chatcmpl-test","choices":[{"message":{"role":"assistant","content":"ok"}}]}"#
+    );
+
+    mock.join().expect("mock thread");
+    let logs = proxy.finish();
+    let joined = logs.join("\n");
+    assert!(joined.contains("tool output"), "{joined}");
+    assert!(joined.contains("tokens"), "{joined}");
+    assert!(
+        !joined.contains(FAKE_KEY),
+        "credentials must never be logged"
+    );
+    assert!(
+        !joined.contains("Bearer"),
+        "auth headers must never be logged"
+    );
+}
+
+#[test]
+fn invalid_json_is_forwarded_byte_for_byte() {
+    let invalid = b"{not valid json";
+    let (mock_address, mock) = spawn_mock(move |request, mut stream| {
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.body, invalid);
+        respond(
+            &mut stream,
+            400,
+            "Bad Request",
+            &[("Content-Type", "application/json")],
+            br#"{"error":{"message":"bad request"}}"#,
+        );
+    });
+
+    let proxy = start_proxy(format!("http://{mock_address}"), true, true);
+    let mut client = send_request(
+        proxy.address,
+        "POST",
+        "/v1/chat/completions",
+        &[("Content-Type", "application/json")],
+        invalid,
+    );
+    let raw = read_all(&mut client);
+    let (status, _, body) = parse_response(&raw);
+    assert_eq!(status, 400);
+    assert_eq!(body, br#"{"error":{"message":"bad request"}}"#);
+
+    mock.join().expect("mock thread");
+    proxy.finish();
+}
+
+#[test]
+fn error_statuses_pass_through_instead_of_becoming_502() {
+    let (mock_address, mock) = spawn_mock(|_request, mut stream| {
+        respond(
+            &mut stream,
+            429,
+            "Too Many Requests",
+            &[("Content-Type", "application/json"), ("Retry-After", "7")],
+            br#"{"error":{"message":"rate limited","type":"rate_limit_error"}}"#,
+        );
+    });
+
+    let proxy = start_proxy(format!("http://{mock_address}"), true, false);
+    let mut client = send_request(
+        proxy.address,
+        "POST",
+        "/v1/chat/completions",
+        &[("Content-Type", "application/json")],
+        br#"{"model":"m","messages":[]}"#,
+    );
+    let raw = read_all(&mut client);
+    let (status, headers, body) = parse_response(&raw);
+    assert_eq!(status, 429);
+    assert_eq!(header_value(&headers, "retry-after"), Some("7"));
+    assert_eq!(
+        body,
+        br#"{"error":{"message":"rate limited","type":"rate_limit_error"}}"#
+    );
+
+    mock.join().expect("mock thread");
+    proxy.finish();
+}
+
+#[test]
+fn responses_api_function_output_is_compressed() {
+    let (mock_address, mock) = spawn_mock(|request, mut stream| {
+        let body: Value = serde_json::from_slice(&request.body).expect("forwarded JSON");
+        let output = body["input"][1]["output"]
+            .as_str()
+            .expect("function output");
+        assert!(output.len() < CARGO.len());
+        assert!(output.contains("src/lib.rs:5:9"));
+        assert_eq!(body["input"][1]["call_id"], "call_1");
+        respond(
+            &mut stream,
+            200,
+            "OK",
+            &[("Content-Type", "application/json")],
+            br#"{"id":"resp_1","output":[]}"#,
+        );
+    });
+
+    let proxy = start_proxy(format!("http://{mock_address}"), true, false);
+    let body = json!({
+        "model": "gpt-5",
+        "input": [
+            {"type": "message", "role": "user", "content": "run the tests"},
+            {"type": "function_call_output", "call_id": "call_1", "output": CARGO}
+        ]
+    })
+    .to_string();
+    let mut client = send_request(
+        proxy.address,
+        "POST",
+        "/v1/responses",
+        &[("Content-Type", "application/json")],
+        body.as_bytes(),
+    );
+    let raw = read_all(&mut client);
+    let (status, _, _) = parse_response(&raw);
+    assert_eq!(status, 200);
+
+    mock.join().expect("mock thread");
+    proxy.finish();
+}
+
+#[test]
+fn streams_sse_events_as_they_arrive() {
+    let (sender, receiver) = mpsc::channel::<()>();
+    let (mock_address, mock) = spawn_mock(move |request, mut stream| {
+        assert_eq!(request.method, "POST");
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+        )
+        .expect("write SSE headers");
+        write_chunk(
+            &mut stream,
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"hel\"}}]}\n\n",
+        );
+
+        // The test only signals after it has actually received the first event
+        // through the proxy. If the proxy buffered the whole response, this
+        // times out and the test fails.
+        receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("proxy streamed the first SSE event without buffering");
+
+        write_chunk(
+            &mut stream,
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\n",
+        );
+        write_chunk(&mut stream, b"data: [DONE]\n\n");
+        stream.write_all(b"0\r\n\r\n").expect("finish chunked body");
+        stream.flush().expect("flush SSE");
+    });
+
+    let proxy = start_proxy(format!("http://{mock_address}"), true, false);
+    let body = chat_request("small output", true);
+    let mut client = send_request(
+        proxy.address,
+        "POST",
+        "/v1/chat/completions",
+        &[("Content-Type", "application/json")],
+        body.as_bytes(),
+    );
+
+    let mut received = Vec::new();
+    read_until_contains(&mut client, &mut received, b"\"hel\"");
+    sender.send(()).expect("tell mock to continue");
+    received.extend_from_slice(&read_all(&mut client));
+
+    let mut headers = Vec::new();
+    let (status, parsed_headers, body) = parse_response(&received);
+    headers.extend(parsed_headers);
+    assert_eq!(status, 200);
+    assert_eq!(
+        header_value(&headers, "content-type"),
+        Some("text/event-stream")
+    );
+    let text = String::from_utf8(body).expect("SSE text");
+    assert!(text.contains("\"hel\""), "{text}");
+    assert!(text.contains("\"lo\""), "{text}");
+    assert!(text.contains("data: [DONE]"), "{text}");
+
+    mock.join().expect("mock thread");
+    proxy.finish();
+}
+
+#[test]
+fn health_endpoint_does_not_contact_the_upstream() {
+    // Port 1 is almost certainly closed; /health must still succeed locally.
+    let proxy = start_proxy("http://127.0.0.1:1".to_string(), true, false);
+    let mut client = send_request(
+        proxy.address,
+        "GET",
+        "/health",
+        &[("Accept", "application/json")],
+        b"",
+    );
+    let raw = read_all(&mut client);
+    let (status, headers, body) = parse_response(&raw);
+    assert_eq!(status, 200);
+    assert_eq!(
+        header_value(&headers, "content-type"),
+        Some("application/json")
+    );
+    assert!(String::from_utf8_lossy(&body).contains("\"status\":\"ok\""));
+    proxy.finish();
+}
+
+#[test]
+fn unreachable_upstream_returns_a_clean_502() {
+    let proxy = start_proxy("http://127.0.0.1:1".to_string(), true, true);
+    let mut client = send_request(
+        proxy.address,
+        "GET",
+        "/v1/models",
+        &[("Authorization", "Bearer sk-test-tokpress-not-real")],
+        b"",
+    );
+    let raw = read_all(&mut client);
+    let (status, _, body) = parse_response(&raw);
+    assert_eq!(status, 502);
+    let text = String::from_utf8_lossy(&body);
+    assert!(text.contains("upstream request failed"), "{text}");
+
+    let logs = proxy.finish();
+    let joined = logs.join("\n");
+    assert!(joined.contains("upstream request failed"), "{joined}");
+    assert!(
+        !joined.contains(FAKE_KEY),
+        "credentials must never be logged"
+    );
+}
