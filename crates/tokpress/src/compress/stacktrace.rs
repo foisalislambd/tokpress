@@ -195,9 +195,29 @@ fn is_stdlib_path(path: &str) -> bool {
     let p = path.to_ascii_lowercase();
     p.contains("/site-packages/")
         || p.contains("/dist-packages/")
-        || p.contains("/lib/python")
-        || p.contains("\\lib\\python")
+        || p.contains("\\site-packages\\")
+        || p.contains("\\dist-packages\\")
         || p.contains("<frozen")
+        || has_versioned_python_path(&p, "/lib/python", '/')
+        || has_versioned_python_path(&p, "\\lib\\python", '\\')
+}
+
+/// Match `lib/pythonX.Y/` without treating an application directory such as
+/// `lib/python/helpers.py` as the Python standard library.
+fn has_versioned_python_path(path: &str, marker: &str, separator: char) -> bool {
+    path.match_indices(marker).any(|(index, _)| {
+        let tail = &path[index + marker.len()..];
+        let Some((version, _)) = tail.split_once(separator) else {
+            return false;
+        };
+        let Some((major, minor)) = version.split_once('.') else {
+            return false;
+        };
+        !major.is_empty()
+            && !minor.is_empty()
+            && major.bytes().all(|byte| byte.is_ascii_digit())
+            && minor.bytes().all(|byte| byte.is_ascii_digit())
+    })
 }
 
 #[cfg(test)]
