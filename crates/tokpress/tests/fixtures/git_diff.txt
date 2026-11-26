@@ -1,0 +1,54 @@
+diff --git a/src/config.rs b/src/config.rs
+index 4f3a2c1..9b8d7e6 100644
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -1,24 +1,26 @@
+ use std::fs;
+ use std::path::PathBuf;
+ 
+ #[derive(Debug, Clone)]
+ pub struct Config {
+     pub host: String,
+     pub port: u16,
+     pub workers: usize,
+     pub data_dir: PathBuf,
+     pub log_level: String,
+     pub timeout_secs: u64,
+     pub retries: u32,
+     pub verbose: bool,
+ }
+ 
+ impl Config {
+     pub fn load(path: &PathBuf) -> Result<Self, ConfigError> {
+         let raw = fs::read_to_string(path).map_err(ConfigError::Io)?;
+-        toml::from_str(&raw).map_err(ConfigError::Parse)
++        let config = toml::from_str(&raw).map_err(ConfigError::Parse)?;
++        config.validate()?;
++        Ok(config)
+     }
+ 
+     pub fn validate(&self) -> Result<(), ConfigError> {
+-        if self.port == 0 {
++        if self.port == 0 || self.workers == 0 {
+             return Err(ConfigError::Invalid("port must be non-zero".into()));
+         }
+         Ok(())
+     }
+ }
+diff --git a/src/main.rs b/src/main.rs
+index 1111111..2222222 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -10,8 +10,10 @@ fn main() {
+     let args = std::env::args().collect();
+     let config = Config::load(&args[1])?;
+     let server = Server::new(config);
+-    server.run();
++    if let Err(error) = server.run() {
++        eprintln!("error: server failed: {error}");
++        std::process::exit(1);
++    }
+     Ok(())
+ }
+ 
+ #[cfg(test)]

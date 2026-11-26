@@ -1,0 +1,195 @@
+//! Compressor for unified/`git diff` output.
+//!
+//! Every added and removed line is kept, as are file headers, hunk headers
+//! (which carry line numbers) and all non-diff text. Only long runs of
+//! unchanged context lines are shortened, keeping a few lines on each side of
+//! a change so the reader still sees what surrounds it.
+
+use super::util;
+
+/// Number of context lines kept at each side of an omitted run.
+const KEEP_CONTEXT: usize = 2;
+
+/// Compress a unified diff.
+pub fn compress(text: &str) -> String {
+    let normalized = util::normalize_carriage_returns(text);
+    let lines = util::lines(&normalized);
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut in_hunk = false;
+    let mut i = 0usize;
+
+    while i < lines.len() {
+        let line = &lines[i];
+
+        if line.starts_with("diff --git ") {
+            in_hunk = false;
+            out.push(line.clone());
+            i += 1;
+            continue;
+        }
+        if line.starts_with("@@") {
+            in_hunk = true;
+            out.push(line.clone());
+            i += 1;
+            continue;
+        }
+        if !in_hunk {
+            out.push(line.clone());
+            i += 1;
+            continue;
+        }
+
+        if line.starts_with(' ') {
+            let start = i;
+            while i < lines.len() && lines[i].starts_with(' ') {
+                i += 1;
+            }
+            let run = &lines[start..i];
+            let min_omittable = 2 * KEEP_CONTEXT + 2;
+            if run.len() < min_omittable {
+                out.extend(run.iter().cloned());
+            } else {
+                // Keep the edges plus any context line that carries an error
+                // signal, so a diagnostic quoted in unchanged code survives.
+                let mut keep = vec![false; run.len()];
+                for slot in keep.iter_mut().take(KEEP_CONTEXT) {
+                    *slot = true;
+                }
+                for slot in keep.iter_mut().skip(run.len() - KEEP_CONTEXT) {
+                    *slot = true;
+                }
+                for (index, context) in run.iter().enumerate() {
+                    if util::is_error_like(context) {
+                        keep[index] = true;
+                    }
+                }
+
+                let mut index = 0usize;
+                while index < run.len() {
+                    if keep[index] {
+                        out.push(run[index].clone());
+                        index += 1;
+                    } else {
+                        let gap_start = index;
+                        while index < run.len() && !keep[index] {
+                            index += 1;
+                        }
+                        out.push(util::omitted(index - gap_start, "diff context line(s)"));
+                    }
+                }
+            }
+            continue;
+        }
+
+        // Changed line, "\ No newline at end of file", or anything else in
+        // the hunk. Keep it verbatim.
+        out.push(line.clone());
+        i += 1;
+    }
+
+    out.join("\n")
+}
+
+/// Heuristic detection of unified diff output.
+pub fn looks_like(text: &str) -> bool {
+    if text.contains("diff --git ") {
+        return true;
+    }
+    let has_minus = text.lines().any(|l| l.starts_with("--- "));
+    let has_plus = text.lines().any(|l| l.starts_with("+++ "));
+    let has_hunk = text.lines().any(|l| l.starts_with("@@ "));
+    has_minus && has_plus && has_hunk
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_diffs() {
+        assert!(looks_like(
+            "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n"
+        ));
+        assert!(!looks_like("just a normal log line\n"));
+    }
+
+    #[test]
+    fn keeps_changed_lines_and_file_names() {
+        let input = "\
+diff --git a/src/main.rs b/src/main.rs
+index 1234567..89abcde 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -1,3 +1,3 @@
+ fn main() {
+-    println!(\"old\");
++    println!(\"new\");
+ }
+";
+        let out = compress(input);
+        assert!(out.contains("diff --git a/src/main.rs b/src/main.rs"));
+        assert!(out.contains("-    println!(\"old\");"));
+        assert!(out.contains("+    println!(\"new\");"));
+    }
+
+    #[test]
+    fn short_context_runs_are_kept_verbatim() {
+        let input = "\
+--- a/x
++++ b/x
+@@ -1,4 +1,4 @@
+ a
+ b
+-old
++new
+";
+        let out = compress(input);
+        assert!(!out.contains("context line(s) omitted"));
+        assert!(out.contains(" a\n b\n-old\n+new"));
+    }
+
+    #[test]
+    fn long_context_runs_are_shortened_with_a_count() {
+        let mut input = String::from("--- a/x\n+++ b/x\n@@ -1,12 +1,12 @@\n");
+        for n in 1..=10 {
+            input.push_str(&format!(" line {n}\n"));
+        }
+        input.push_str("-old\n+new\n");
+        let out = compress(&input);
+        assert!(out.contains("diff context line(s) omitted"));
+        assert!(out.contains(" line 1\n"));
+        assert!(out.contains(" line 10\n"));
+        assert!(!out.contains(" line 5\n"));
+        assert!(out.contains("-old\n+new"));
+    }
+
+    #[test]
+    fn error_like_context_lines_are_never_elided() {
+        let mut input = String::from("--- a/x\n+++ b/x\n@@ -1,12 +1,12 @@\n");
+        for n in 1..=10 {
+            if n == 5 {
+                input.push_str(" error: retry budget exhausted\n");
+            } else {
+                input.push_str(&format!(" line {n}\n"));
+            }
+        }
+        input.push_str("-old\n+new\n");
+        let out = compress(&input);
+        assert!(out.contains(" error: retry budget exhausted"));
+        assert!(!out.contains(" line 4\n"));
+    }
+
+    #[test]
+    fn no_newline_marker_survives() {
+        let input = "\
+--- a/x
++++ b/x
+@@ -1 +1 @@
+-a
++b
+\\ No newline at end of file
+";
+        let out = compress(input);
+        assert!(out.contains("\\ No newline at end of file"));
+    }
+}

@@ -1,3 +1,3 @@
 fn main() {
-    println!("tokpress {} (scaffold; see ROADMAP.md)", tokpress::VERSION);
+    std::process::exit(tokpress::cli::main());
 }

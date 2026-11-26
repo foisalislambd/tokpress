@@ -12,6 +12,31 @@ Layers:
 3. Cache-friendly ordering (stable prompt prefixes stay byte-identical so provider prompt caching hits).
 4. Measurement (tokens before/after per request, `tokpress stats`).
 
-Status: early development. See [ROADMAP.md](ROADMAP.md).
+## CLI (available now)
+
+```sh
+# Compress whatever a tool printed. Auto-detects cargo output, diffs, JSON,
+# Rust/Python stack traces, and generic logs.
+cargo test 2>&1 | tokpress trim
+git diff | tokpress trim --kind diff
+curl -s localhost:8080/api | tokpress trim --kind json
+
+# Count estimated tokens.
+cat prompt.txt | tokpress count
+cat prompt.txt | tokpress count --json
+
+# See what was saved (stderr only, stdout stays pipeable).
+cargo test 2>&1 | tokpress trim --stats > test.txt
+```
+
+`trim` never makes output larger: if compression cannot help (or the input is malformed,
+unknown, or not UTF-8), the original text is passed through unchanged. Errors, failing test
+names, panic messages, exception types and `file:line` locations are preserved by design;
+removed runs are replaced with `[tokpress: N ... omitted]` markers.
+
+Token estimates use a documented heuristic (ASCII ≈ 4 characters/token, non-ASCII one token
+per code point); an exact tokenizer may be added later.
+
+Status: M1 (CLI filter) complete. Proxy layers M2+. See [ROADMAP.md](ROADMAP.md).
 
 License: Apache-2.0.
