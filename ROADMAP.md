@@ -11,7 +11,29 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 - [ ] M5 Cache-friendly ordering
 - [ ] M6 stats / config / docs / benchmarks (measured savings)
 
+## Owner review follow-ups (requested 2026-11-26, completed 2026-11-27)
+- [x] Auto-detection validates JSON before selecting JSON, keeps cargo/test output with embedded
+  snapshot diffs on the cargo compressor, and only auto-selects diff for input that starts as a
+  real diff. Panic text, user frames, `--> file:line`, and rustc `|` diagnostics are protected.
+- [x] `cargo_test_embedded_diff.txt` regresses a snapshot-style unified diff plus
+  `error[E0308]` and ` --> src/x.rs:42:13`; strict CLI assertions require the panic, user frames,
+  error code, location, and diagnostic source/caret lines to survive.
+- [x] Python stdlib detection requires versioned `lib/pythonX.Y/`, known package directories, or
+  `<frozen`; `/home/dev/app/lib/python/helpers.py` is explicitly tested as a retained user frame.
+- [x] `Options` exposes independent passing-test, diff-context, std-frame, and repeat-collapse
+  switches (all enabled by default). CLI opt-outs are `--no-drop-passing-tests`,
+  `--no-elide-diff-context`, `--no-drop-std-frames`, and `--no-collapse-repeats`; defaults and
+  examples are documented in README/help.
+- [x] Stray ESC no longer consumes the following ordinary character, the never-grow guard checks
+  both estimated tokens and bytes, and `trim`/`count` cap stdin at 16 MiB with a bounded reader.
+
 ## Log
+- 2026-11-27: **Owner review M1 hardening complete.** Added focused unit and end-to-end coverage
+  for all five follow-ups above, including independent opt-outs for every requested lossy step.
+  The real CLI on the embedded-diff fixture measured 464 → 408 estimated tokens (−12.1%) and
+  1,856 → 1,629 bytes while retaining all asserted diagnostics and user frames. Suite now has
+  109 tests: 85 unit and 24 integration/smoke (including the pre-existing proxy tests).
+  `cargo fmt --all --check`, workspace build/test, and clippy with `-D warnings` are green.
 - 2026-11-26: scaffold created.
 - 2026-11-26: **M1 complete.**
   - `tokpress trim` (stdin → stdout) with `--kind auto|cargo|diff|json|stacktrace|log`,
