@@ -6,6 +6,7 @@
 use std::io::{self, Read, Write};
 
 use crate::compress::{self, Kind, Options};
+use crate::proxy::{self, Proxy, ProxyConfig};
 use crate::tokens;
 use crate::VERSION;
 
@@ -13,11 +14,14 @@ const USAGE: &str = "\
 USAGE:
   tokpress trim [--kind <kind>] [--no-ansi] [--stats]
   tokpress count [--json]
+  tokpress serve [--listen <addr>] [--upstream <url>] [--no-compress]
+                 [--max-body-bytes <n>] [--stats]
   tokpress --help | --version
 
 COMMANDS:
   trim    Read stdin, write compressed text to stdout.
   count   Read stdin, print the estimated token count.
+  serve   Run the local OpenAI-compatible HTTP proxy.
 
 TRIM OPTIONS:
   --kind <kind>   Force a compressor: auto, cargo, diff, json, stacktrace, log
@@ -27,6 +31,15 @@ TRIM OPTIONS:
 
 COUNT OPTIONS:
   --json          Print {\"tokens\":N,\"chars\":N,\"bytes\":N,\"lines\":N}.
+
+SERVE OPTIONS:
+  --listen <addr>        Local address (default 127.0.0.1:8787; env TOKPRESS_LISTEN).
+  --upstream <url>       Upstream base URL (default https://api.openai.com;
+                         env TOKPRESS_UPSTREAM).
+  --no-compress          Forward request bodies without compressing tool output.
+  --max-body-bytes <n>   Reject larger request bodies with 413
+                         (default 16777216; env TOKPRESS_MAX_BODY_BYTES).
+  --stats                Log safe per-request token measurements to stderr.
 
 TOKEN ESTIMATE:
   ASCII text is estimated at about one token per four characters; each
@@ -38,6 +51,7 @@ TOKEN ESTIMATE:
 enum Command {
     Trim(TrimArgs),
     Count(CountArgs),
+    Serve(ServeArgs),
     Help,
     Version,
 }
@@ -52,6 +66,15 @@ struct TrimArgs {
 #[derive(Debug, PartialEq, Eq)]
 struct CountArgs {
     json: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ServeArgs {
+    listen: Option<String>,
+    upstream: Option<String>,
+    compress: bool,
+    max_body_bytes: Option<usize>,
+    stats: bool,
 }
 
 /// Entry point used by `main`.
@@ -83,6 +106,7 @@ pub fn run<R: Read, W: Write, E: Write>(
         Ok(Command::Version) => write_text(stdout, &format!("tokpress {VERSION}\n")),
         Ok(Command::Trim(args)) => run_trim(&args, stdin, stdout, stderr),
         Ok(Command::Count(args)) => run_count(&args, stdin, stdout, stderr),
+        Ok(Command::Serve(args)) => run_serve(&args, stderr),
         Err(message) => {
             let _ = writeln!(stderr, "error: {message}");
             let _ = writeln!(stderr, "Try 'tokpress --help' for usage.");
@@ -178,6 +202,77 @@ fn run_count<R: Read, W: Write, E: Write>(
     }
 }
 
+fn run_serve<E: Write>(args: &ServeArgs, stderr: &mut E) -> i32 {
+    let defaults = ProxyConfig::default();
+    let listen = args
+        .listen
+        .clone()
+        .or_else(|| std::env::var("TOKPRESS_LISTEN").ok())
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(defaults.listen);
+    let upstream = args
+        .upstream
+        .clone()
+        .or_else(|| std::env::var("TOKPRESS_UPSTREAM").ok())
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(defaults.upstream);
+    let max_body_bytes = match args.max_body_bytes {
+        Some(value) => value,
+        None => match std::env::var("TOKPRESS_MAX_BODY_BYTES") {
+            Ok(value) => match value.trim().parse::<usize>() {
+                Ok(value) if value > 0 => value,
+                _ => {
+                    let _ = writeln!(
+                        stderr,
+                        "error: invalid TOKPRESS_MAX_BODY_BYTES (expected a positive integer)"
+                    );
+                    return 2;
+                }
+            },
+            Err(_) => defaults.max_body_bytes,
+        },
+    };
+
+    let config = ProxyConfig {
+        listen,
+        upstream: upstream.clone(),
+        compress: args.compress,
+        max_body_bytes,
+        stats: args.stats,
+        logger: None,
+    };
+
+    let proxy = match Proxy::bind(config) {
+        Ok(proxy) => proxy,
+        Err(error) => {
+            let _ = writeln!(stderr, "error: {error}");
+            return 1;
+        }
+    };
+
+    let address = proxy.local_addr();
+    let _ = writeln!(stderr, "tokpress {VERSION}: listening on http://{address}");
+    let _ = writeln!(
+        stderr,
+        "tokpress: upstream {} (compression {})",
+        proxy::display_url(&upstream),
+        if args.compress { "on" } else { "off" }
+    );
+    let _ = writeln!(
+        stderr,
+        "tokpress: point your client's base URL at http://{address}/v1 (keys are forwarded, never logged)"
+    );
+    let _ = stderr.flush();
+
+    match proxy.run() {
+        Ok(()) => 0,
+        Err(error) => {
+            let _ = writeln!(stderr, "error: proxy stopped: {error}");
+            1
+        }
+    }
+}
+
 fn parse(args: &[String]) -> Result<Command, String> {
     let Some(first) = args.first() else {
         return Ok(Command::Help);
@@ -187,6 +282,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
         "-V" | "--version" | "version" => Ok(Command::Version),
         "trim" => parse_trim(&args[1..]),
         "count" => parse_count(&args[1..]),
+        "serve" => parse_serve(&args[1..]),
         other => Err(format!("unknown command `{other}`")),
     }
 }
@@ -232,6 +328,69 @@ fn parse_count(args: &[String]) -> Result<Command, String> {
         }
     }
     Ok(Command::Count(CountArgs { json }))
+}
+
+fn parse_serve(args: &[String]) -> Result<Command, String> {
+    let mut listen = None;
+    let mut upstream = None;
+    let mut compress = true;
+    let mut max_body_bytes = None;
+    let mut stats = false;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--no-compress" => compress = false,
+            "--stats" => stats = true,
+            "--listen" => {
+                i += 1;
+                listen = Some(option_value(args, i, "--listen")?.to_string());
+            }
+            "--upstream" => {
+                i += 1;
+                upstream = Some(option_value(args, i, "--upstream")?.to_string());
+            }
+            "--max-body-bytes" => {
+                i += 1;
+                max_body_bytes = Some(parse_max_body(option_value(args, i, "--max-body-bytes")?)?);
+            }
+            _ if arg.starts_with("--listen=") => {
+                listen = Some(arg["--listen=".len()..].to_string());
+            }
+            _ if arg.starts_with("--upstream=") => {
+                upstream = Some(arg["--upstream=".len()..].to_string());
+            }
+            _ if arg.starts_with("--max-body-bytes=") => {
+                max_body_bytes = Some(parse_max_body(&arg["--max-body-bytes=".len()..])?);
+            }
+            other => return Err(format!("unknown option `{other}` for serve")),
+        }
+        i += 1;
+    }
+    Ok(Command::Serve(ServeArgs {
+        listen,
+        upstream,
+        compress,
+        max_body_bytes,
+        stats,
+    }))
+}
+
+fn option_value<'a>(args: &'a [String], index: usize, name: &str) -> Result<&'a str, String> {
+    args.get(index)
+        .map(String::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| format!("{name} requires a value"))
+}
+
+fn parse_max_body(value: &str) -> Result<usize, String> {
+    match value.parse::<usize>() {
+        Ok(value) if value > 0 => Ok(value),
+        _ => Err(format!(
+            "invalid --max-body-bytes `{value}` (expected a positive integer)"
+        )),
+    }
 }
 
 fn parse_kind(value: &str) -> Result<Kind, String> {
@@ -309,7 +468,56 @@ mod tests {
         assert!(parse(&args(&["trim", "--kind", "yaml"])).is_err());
         assert!(parse(&args(&["trim", "--wat"])).is_err());
         assert!(parse(&args(&["count", "--wat"])).is_err());
+        assert!(parse(&args(&["serve", "--wat"])).is_err());
+        assert!(parse(&args(&["serve", "--max-body-bytes", "0"])).is_err());
+        assert!(parse(&args(&["serve", "--listen"])).is_err());
         assert!(parse(&args(&["frobnicate"])).is_err());
+    }
+
+    #[test]
+    fn parses_serve_options_in_both_forms() {
+        let expected = Ok(Command::Serve(ServeArgs {
+            listen: Some("127.0.0.1:9000".to_string()),
+            upstream: Some("http://127.0.0.1:8080".to_string()),
+            compress: false,
+            max_body_bytes: Some(1024),
+            stats: true,
+        }));
+        assert_eq!(
+            parse(&args(&[
+                "serve",
+                "--listen",
+                "127.0.0.1:9000",
+                "--upstream",
+                "http://127.0.0.1:8080",
+                "--no-compress",
+                "--max-body-bytes",
+                "1024",
+                "--stats",
+            ])),
+            expected
+        );
+        assert_eq!(
+            parse(&args(&[
+                "serve",
+                "--listen=127.0.0.1:9000",
+                "--upstream=http://127.0.0.1:8080",
+                "--no-compress",
+                "--max-body-bytes=1024",
+                "--stats",
+            ])),
+            expected
+        );
+        assert_eq!(
+            parse(&args(&["serve"])),
+            Ok(Command::Serve(ServeArgs {
+                listen: None,
+                upstream: None,
+                compress: true,
+                max_body_bytes: None,
+                stats: false,
+            }))
+        );
     }
 
     #[test]
