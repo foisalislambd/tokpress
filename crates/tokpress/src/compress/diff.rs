@@ -235,6 +235,27 @@ index 1234567..89abcde 100644
     }
 
     #[test]
+    fn stack_frames_in_context_are_never_elided() {
+        let mut input = String::from("--- a/x\n+++ b/x\n@@ -1,14 +1,14 @@\n");
+        for n in 1..=14 {
+            match n {
+                4 => input.push_str("    2: demo::render::render_page\n"),
+                5 => input.push_str("              at ./src/render.rs:88:21\n"),
+                6 => input.push_str(
+                    "    File \"/home/dev/app/lib/python/helpers.py\", line 27, in load\n",
+                ),
+                _ => input.push_str(&format!(" line {n}\n")),
+            }
+        }
+        input.push_str("-old\n+new\n");
+        let out = compress(&input);
+        assert!(out.contains("2: demo::render::render_page"));
+        assert!(out.contains("at ./src/render.rs:88:21"));
+        assert!(out.contains("/home/dev/app/lib/python/helpers.py\", line 27"));
+        assert!(out.contains("diff context line(s) omitted"));
+    }
+
+    #[test]
     fn no_newline_marker_survives() {
         let input = "\
 --- a/x

@@ -77,10 +77,10 @@ pub fn omitted(count: usize, what: &str) -> String {
 }
 
 /// Whether a line carries information that must never be dropped by a
-/// heuristic: errors, warnings, panics, failures, source locations and rustc
-/// diagnostic source/caret lines.
+/// heuristic: errors, warnings, panics, failures, source locations, stack
+/// frames and rustc diagnostic source/caret lines.
 pub fn must_keep(line: &str) -> bool {
-    is_error_like(line) || is_diagnostic_line(line)
+    is_error_like(line) || is_diagnostic_line(line) || is_stack_frame_line(line)
 }
 
 /// Rustc location and source/caret lines (`--> file:line:col`, `N | source`,
@@ -95,6 +95,21 @@ fn is_diagnostic_line(line: &str) -> bool {
     };
     let number = number.trim();
     number.is_empty() || number.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// Rust and Python frame headers and their source-location lines carry user
+/// code context even when the frame does not contain an error keyword.
+fn is_stack_frame_line(line: &str) -> bool {
+    let t = line.trim_start();
+    if t.starts_with("at ") || (t.starts_with("File \"") && t.contains("\", line ")) {
+        return true;
+    }
+    let Some((number, symbol)) = t.split_once(':') else {
+        return false;
+    };
+    !number.is_empty()
+        && number.bytes().all(|byte| byte.is_ascii_digit())
+        && (symbol.is_empty() || symbol.starts_with(' '))
 }
 
 /// Whether a line carries information that must never be dropped by a
@@ -182,6 +197,9 @@ mod tests {
             " --> src/main.rs:1:1",
             " 1 | let value = wrong;",
             "   |     ^^^^^",
+            "   2: demo::main",
+            "             at ./src/main.rs:10:5",
+            "  File \"/home/dev/app/main.py\", line 10, in <module>",
         ] {
             let input = owned(&[line, line, line]);
             assert_eq!(collapse_repeats(input.clone(), 3), input, "{line}");
