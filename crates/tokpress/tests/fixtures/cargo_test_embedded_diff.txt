@@ -1,0 +1,60 @@
+   Compiling snapshot-app v0.1.0 (/home/dev/snapshot-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.84s
+     Running unittests src/lib.rs (target/debug/deps/snapshot_app-7f3a9c)
+
+running 3 tests
+test tests::adds ... ok
+test tests::snapshot_matches ... FAILED
+test tests::parses ... ok
+
+failures:
+
+---- tests::snapshot_matches stdout ----
+thread 'tests::snapshot_matches' panicked at tests/snapshot.rs:17:9:
+snapshot mismatch: rendered page did not match expected output
+--- expected
++++ actual
+@@ -1,14 +1,14 @@
+ <html>
+   <body>
+     <header>Snapshot demo</header>
+     <main>
+       <h1>Account settings</h1>
+       <p>line one</p>
+       <p>line two</p>
+       <p>line three</p>
+       <p>line four</p>
+       <p>line five</p>
+-      <button>Save</button>
++      <button>Save changes</button>
+       <footer>All changes are local</footer>
+     </main>
+   </body>
+stack backtrace:
+   0: rust_begin_unwind
+             at /rustc/90c8f3a/library/std/src/panicking.rs:647:5
+   1: core::panicking::panic_fmt
+             at /rustc/90c8f3a/library/core/src/panicking.rs:72:14
+   2: snapshot_app::tests::snapshot_matches
+             at ./tests/snapshot.rs:17:9
+   3: snapshot_app::render::render_page
+             at ./src/render.rs:88:21
+   4: core::ops::function::FnOnce::call_once
+             at /rustc/90c8f3a/library/core/src/ops/function.rs:150:5
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+
+error[E0308]: mismatched types
+ --> src/x.rs:42:13
+  |
+42 |     let count: u32 = "many";
+  |                      ^^^^^ expected `u32`, found `&str`
+  |
+  = note: expected type `u32`, found reference `&str`
+
+
+failures:
+    tests::snapshot_matches
+
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+error: test failed, to rerun pass `--lib`

@@ -60,7 +60,7 @@ pub fn collapse_repeats(lines: Vec<String>, min_run: usize) -> Vec<String> {
             end += 1;
         }
         let run = end - i;
-        if run >= min_run && !lines[i].trim().is_empty() {
+        if run >= min_run && !lines[i].trim().is_empty() && !must_keep(&lines[i]) {
             out.push(lines[i].clone());
             out.push(omitted(run - 1, "repeated line(s)"));
         } else {
@@ -74,6 +74,27 @@ pub fn collapse_repeats(lines: Vec<String>, min_run: usize) -> Vec<String> {
 /// Standard marker inserted where content was removed.
 pub fn omitted(count: usize, what: &str) -> String {
     format!("[tokpress: {count} {what} omitted]")
+}
+
+/// Whether a line carries information that must never be dropped by a
+/// heuristic: errors, warnings, panics, failures, source locations and rustc
+/// diagnostic source/caret lines.
+pub fn must_keep(line: &str) -> bool {
+    is_error_like(line) || is_diagnostic_line(line)
+}
+
+/// Rustc location and source/caret lines (`--> file:line:col`, `N | source`,
+/// and `| ^^^`) are meaningful even when they do not contain an error word.
+fn is_diagnostic_line(line: &str) -> bool {
+    let t = line.trim_start();
+    if t.starts_with("-->") {
+        return true;
+    }
+    let Some((number, _)) = t.split_once('|') else {
+        return false;
+    };
+    let number = number.trim();
+    number.is_empty() || number.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// Whether a line carries information that must never be dropped by a
@@ -152,6 +173,19 @@ mod tests {
     fn blank_runs_are_not_reported_as_repeats() {
         let input = owned(&["a", "", "", "", "b"]);
         assert_eq!(collapse_repeats(input.clone(), 3), input);
+    }
+
+    #[test]
+    fn critical_lines_are_not_collapsed() {
+        for line in [
+            "thread 'main' panicked at src/main.rs:1:1",
+            " --> src/main.rs:1:1",
+            " 1 | let value = wrong;",
+            "   |     ^^^^^",
+        ] {
+            let input = owned(&[line, line, line]);
+            assert_eq!(collapse_repeats(input.clone(), 3), input, "{line}");
+        }
     }
 
     #[test]

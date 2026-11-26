@@ -65,7 +65,7 @@ pub fn looks_like(text: &str) -> bool {
 }
 
 fn is_noise(line: &str) -> bool {
-    if util::is_error_like(line) {
+    if util::must_keep(line) {
         return false;
     }
     let t = line.trim_start();

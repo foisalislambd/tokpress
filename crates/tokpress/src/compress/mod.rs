@@ -138,10 +138,10 @@ pub fn compress(input: &str, options: &Options) -> Outcome {
 
 /// Pick a compressor from the content itself.
 pub fn detect(input: &str) -> Kind {
-    if diff::looks_like(input) {
-        Kind::Diff
-    } else if json::looks_like(input) {
+    if json::looks_like(input) {
         Kind::Json
+    } else if diff::looks_like(input) {
+        Kind::Diff
     } else if cargo::looks_like(input) {
         Kind::Cargo
     } else if stacktrace::looks_like(input) {
@@ -170,12 +170,45 @@ mod tests {
             Kind::Diff
         );
         assert_eq!(detect("{\n  \"a\": 1\n}\n"), Kind::Json);
+        assert_eq!(detect("true\n"), Kind::Json);
+        assert_eq!(
+            detect("{\n  \"snapshot\": \"diff --git a/x b/x\\n--- a/x\\n+++ b/x\"\n}\n"),
+            Kind::Json
+        );
         assert_eq!(detect("test result: ok. 1 passed; 0 failed\n"), Kind::Cargo);
         assert_eq!(detect("INFO started\n"), Kind::Log);
         assert_eq!(
             detect("thread 'main' panicked at src/main.rs:1:1:\n"),
             Kind::Stacktrace
         );
+    }
+
+    #[test]
+    fn cargo_output_with_an_embedded_diff_stays_cargo() {
+        let input = "\
+running 1 test
+test tests::snapshot ... FAILED
+---- tests::snapshot stdout ----
+thread 'tests::snapshot' panicked at tests/snapshot.rs:8:9:
+snapshot mismatch
+--- expected
++++ actual
+@@ -1 +1 @@
+-old
++new
+test result: FAILED. 0 passed; 1 failed
+";
+        assert_eq!(detect(input), Kind::Cargo);
+
+        let actual_diff = "\
+diff --git a/results.txt b/results.txt
+--- a/results.txt
++++ b/results.txt
+@@ -1 +1 @@
+-test result: ok. 1 passed; 0 failed
++test result: FAILED. 0 passed; 1 failed
+";
+        assert_eq!(detect(actual_diff), Kind::Diff);
     }
 
     #[test]

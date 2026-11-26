@@ -3,6 +3,12 @@
    Compiling quote v1.0.36
    Compiling syn v2.0.68
    Compiling demo v0.1.0 (/home/dev/demo)
+error[E0425]: cannot find value `missing` in this scope
+ --> src/lib.rs:12:5
+  |
+12 |     let total = missing + 1;
+  |                 ^^^^^^^ not found in this scope
+
 warning: unused variable: `unused`
  --> src/lib.rs:5:9
   |

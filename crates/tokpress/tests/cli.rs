@@ -8,6 +8,7 @@ use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
 const CARGO: &str = include_str!("fixtures/cargo_test_output.txt");
+const CARGO_EMBEDDED_DIFF: &str = include_str!("fixtures/cargo_test_embedded_diff.txt");
 const DIFF: &str = include_str!("fixtures/git_diff.txt");
 const RUST_BACKTRACE: &str = include_str!("fixtures/rust_backtrace.txt");
 const PYTHON_TRACEBACK: &str = include_str!("fixtures/python_traceback.txt");
@@ -42,7 +43,7 @@ fn cargo_output_keeps_errors_failures_and_locations() {
     let text = stdout(&output);
 
     // Errors, warnings, panic text, failing test names, result summary.
-    assert!(text.contains("error[E0425]") || text.contains("error: test failed"));
+    assert!(text.contains("error[E0425]: cannot find value `missing` in this scope"));
     assert!(text.contains("warning: unused variable: `unused`"));
     assert!(text.contains("attempt to divide by zero"));
     assert!(text.contains("tests::test_div_zero"));
@@ -61,6 +62,36 @@ fn cargo_output_keeps_errors_failures_and_locations() {
     assert!(!text.contains("/rustc/"));
 
     assert!(text.len() < CARGO.len(), "output must be smaller");
+}
+
+#[test]
+fn cargo_snapshot_diff_keeps_diagnostics_panic_and_user_frames() {
+    let output = run(&["trim", "--stats"], CARGO_EMBEDDED_DIFF.as_bytes());
+    assert!(output.status.success());
+    let text = stdout(&output);
+    let stats = String::from_utf8_lossy(&output.stderr);
+
+    assert!(stats.contains("kind=cargo"), "{stats}");
+    assert!(text.contains("snapshot mismatch: rendered page did not match expected output"));
+    assert!(text.contains("thread 'tests::snapshot_matches' panicked at tests/snapshot.rs:17:9:"));
+    assert!(text.contains("snapshot_app::tests::snapshot_matches"));
+    assert!(text.contains("./tests/snapshot.rs:17:9"));
+    assert!(text.contains("snapshot_app::render::render_page"));
+    assert!(text.contains("./src/render.rs:88:21"));
+    assert!(text.contains("error[E0308]: mismatched types"));
+    assert!(text.contains(" --> src/x.rs:42:13"));
+    assert!(text.contains("42 |     let count: u32 = \"many\";"));
+    assert!(text.contains("|                      ^^^^^ expected `u32`, found `&str`"));
+    assert!(text.contains("tests::snapshot_matches ... FAILED"));
+    assert!(text.contains("test result: FAILED. 2 passed; 1 failed"));
+
+    // The embedded snapshot is cargo output, not a standalone diff. Its
+    // unchanged context therefore must not be sent through diff elision.
+    assert!(text.contains("      <p>line three</p>"));
+    assert!(text.contains("      <p>line four</p>"));
+    assert!(text.contains("      <p>line five</p>"));
+    assert!(!text.contains("diff context line(s) omitted"));
+    assert!(text.len() < CARGO_EMBEDDED_DIFF.len());
 }
 
 #[test]
