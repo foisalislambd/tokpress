@@ -1,0 +1,216 @@
+//! The compression pipeline (design layer 1: tool-output trimming).
+//!
+//! [`compress`] takes raw text from a tool (or a proxy tool-result block) and
+//! returns a smaller text that keeps errors, failures and key data intact.
+//! The pipeline is deliberately conservative:
+//!
+//! 1. ANSI escape sequences are stripped (unless disabled, and never for JSON,
+//!    where they could be part of a string value).
+//! 2. A compressor is chosen: explicit [`Kind`] or auto-detection.
+//! 3. If the result is not smaller (by estimated tokens) than the input, the
+//!    original text is returned unchanged. Compression must never grow a
+//!    request.
+
+mod ansi;
+mod cargo;
+mod diff;
+mod json;
+mod log;
+mod stacktrace;
+mod util;
+
+use std::borrow::Cow;
+
+use crate::tokens;
+
+/// Which compressor to use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    /// Detect from the content (the default).
+    #[default]
+    Auto,
+    /// cargo / rustc build and test output.
+    Cargo,
+    /// Unified / `git diff` output.
+    Diff,
+    /// JSON or JSON Lines.
+    Json,
+    /// Rust or Python stack traces.
+    Stacktrace,
+    /// Anything else: generic log cleanup.
+    Log,
+}
+
+impl Kind {
+    /// Parse a `--kind` value.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "auto" => Some(Self::Auto),
+            "cargo" => Some(Self::Cargo),
+            "diff" => Some(Self::Diff),
+            "json" => Some(Self::Json),
+            "stacktrace" => Some(Self::Stacktrace),
+            "log" => Some(Self::Log),
+            _ => None,
+        }
+    }
+
+    /// Stable lower-case name, used in `--stats` output and help.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Cargo => "cargo",
+            Self::Diff => "diff",
+            Self::Json => "json",
+            Self::Stacktrace => "stacktrace",
+            Self::Log => "log",
+        }
+    }
+}
+
+/// Options for [`compress`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Options {
+    /// Compressor selection.
+    pub kind: Kind,
+    /// Strip ANSI escape sequences before compressing.
+    pub strip_ansi: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            kind: Kind::Auto,
+            strip_ansi: true,
+        }
+    }
+}
+
+/// Result of a compression pass.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Outcome {
+    /// Text to use (original text if compression would not help).
+    pub text: String,
+    /// Compressor that was selected.
+    pub kind: Kind,
+    /// Whether `text` differs from the input.
+    pub trimmed: bool,
+}
+
+/// Compress `input` according to `options`.
+pub fn compress(input: &str, options: &Options) -> Outcome {
+    let prepared: Cow<'_, str> = if options.strip_ansi && options.kind != Kind::Json {
+        ansi::strip(input)
+    } else {
+        Cow::Borrowed(input)
+    };
+
+    let kind = match options.kind {
+        Kind::Auto => detect(&prepared),
+        explicit => explicit,
+    };
+
+    let candidate = match kind {
+        Kind::Cargo => cargo::compress(&prepared),
+        Kind::Diff => diff::compress(&prepared),
+        Kind::Json => json::compress(&prepared).unwrap_or_else(|| prepared.to_string()),
+        Kind::Stacktrace => stacktrace::compress(&prepared),
+        Kind::Log => log::compress(&prepared),
+        Kind::Auto => unreachable!("auto detection always resolves to a concrete kind"),
+    };
+
+    let before = tokens::estimate(input);
+    let after = tokens::estimate(&candidate);
+    if after < before && candidate != input {
+        Outcome {
+            text: candidate,
+            kind,
+            trimmed: true,
+        }
+    } else {
+        Outcome {
+            text: input.to_string(),
+            kind,
+            trimmed: false,
+        }
+    }
+}
+
+/// Pick a compressor from the content itself.
+pub fn detect(input: &str) -> Kind {
+    if diff::looks_like(input) {
+        Kind::Diff
+    } else if json::looks_like(input) {
+        Kind::Json
+    } else if cargo::looks_like(input) {
+        Kind::Cargo
+    } else if stacktrace::looks_like(input) {
+        Kind::Stacktrace
+    } else {
+        Kind::Log
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kind_round_trips() {
+        for name in ["auto", "cargo", "diff", "json", "stacktrace", "log"] {
+            assert_eq!(Kind::parse(name).map(Kind::as_str), Some(name));
+        }
+        assert_eq!(Kind::parse("nope"), None);
+    }
+
+    #[test]
+    fn detects_diff_json_cargo_and_logs() {
+        assert_eq!(
+            detect("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n"),
+            Kind::Diff
+        );
+        assert_eq!(detect("{\n  \"a\": 1\n}\n"), Kind::Json);
+        assert_eq!(detect("test result: ok. 1 passed; 0 failed\n"), Kind::Cargo);
+        assert_eq!(detect("INFO started\n"), Kind::Log);
+        assert_eq!(
+            detect("thread 'main' panicked at src/main.rs:1:1:\n"),
+            Kind::Stacktrace
+        );
+    }
+
+    #[test]
+    fn never_grows_the_input() {
+        let input = "hi\n";
+        let out = compress(input, &Options::default());
+        assert_eq!(out.text, input);
+        assert!(!out.trimmed);
+    }
+
+    #[test]
+    fn reports_the_selected_kind() {
+        let out = compress(
+            "   Compiling demo v0.1.0\n   Compiling a v1.0.0\n   Finished dev\n",
+            &Options::default(),
+        );
+        assert_eq!(out.kind, Kind::Cargo);
+        assert!(out.trimmed);
+        assert!(!out.text.contains("Compiling demo"));
+    }
+
+    #[test]
+    fn no_ansi_option_keeps_escape_sequences() {
+        let input = "\x1b[31merror\x1b[0m: broken\n";
+        let keep = compress(
+            input,
+            &Options {
+                kind: Kind::Log,
+                strip_ansi: false,
+            },
+        );
+        assert!(keep.text.contains('\u{1b}'));
+
+        let strip = compress(input, &Options::default());
+        assert!(!strip.text.contains('\u{1b}'));
+        assert!(strip.text.contains("error: broken"));
+    }
+}

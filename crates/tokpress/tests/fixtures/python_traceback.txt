@@ -1,0 +1,12 @@
+Traceback (most recent call last):
+  File "/home/dev/app/main.py", line 10, in <module>
+    run()
+  File "/usr/lib/python3.11/site-packages/requests/api.py", line 59, in get
+    return request("get", url, params=params, **kwargs)
+  File "/usr/lib/python3.11/site-packages/requests/api.py", line 73, in request
+    resp = session.request(*args, **kwargs)
+  File "/usr/lib/python3.11/site-packages/urllib3/connectionpool.py", line 467, in urlopen
+    return self._make_request(conn, method, url, **httplib_request_kw)
+  File "/home/dev/app/client.py", line 42, in fetch
+    resp.raise_for_status()
+requests.exceptions.HTTPError: 404 Client Error: Not Found for url: http://localhost/api/items

@@ -1,0 +1,383 @@
+//! Command-line interface.
+//!
+//! Parsing is hand-written so the binary stays dependency-free. `run` takes
+//! generic readers/writers, which keeps it testable without spawning a process.
+
+use std::io::{self, Read, Write};
+
+use crate::compress::{self, Kind, Options};
+use crate::tokens;
+use crate::VERSION;
+
+const USAGE: &str = "\
+USAGE:
+  tokpress trim [--kind <kind>] [--no-ansi] [--stats]
+  tokpress count [--json]
+  tokpress --help | --version
+
+COMMANDS:
+  trim    Read stdin, write compressed text to stdout.
+  count   Read stdin, print the estimated token count.
+
+TRIM OPTIONS:
+  --kind <kind>   Force a compressor: auto, cargo, diff, json, stacktrace, log
+                  (default: auto).
+  --no-ansi       Keep ANSI escape sequences instead of stripping them.
+  --stats         Print token and byte counts before/after to stderr.
+
+COUNT OPTIONS:
+  --json          Print {\"tokens\":N,\"chars\":N,\"bytes\":N,\"lines\":N}.
+
+TOKEN ESTIMATE:
+  ASCII text is estimated at about one token per four characters; each
+  non-ASCII code point counts as one token. Approximate, deterministic, and
+  good for comparing before/after sizes.
+";
+
+#[derive(Debug, PartialEq, Eq)]
+enum Command {
+    Trim(TrimArgs),
+    Count(CountArgs),
+    Help,
+    Version,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct TrimArgs {
+    kind: Kind,
+    strip_ansi: bool,
+    stats: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct CountArgs {
+    json: bool,
+}
+
+/// Entry point used by `main`.
+pub fn main() -> i32 {
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let stderr = io::stderr();
+    run(
+        &args,
+        &mut stdin.lock(),
+        &mut stdout.lock(),
+        &mut stderr.lock(),
+    )
+}
+
+/// Run the CLI.
+pub fn run<R: Read, W: Write, E: Write>(
+    args: &[String],
+    stdin: &mut R,
+    stdout: &mut W,
+    stderr: &mut E,
+) -> i32 {
+    match parse(args) {
+        Ok(Command::Help) => write_text(stdout, &help_text()),
+        Ok(Command::Version) => write_text(stdout, &format!("tokpress {VERSION}\n")),
+        Ok(Command::Trim(args)) => run_trim(&args, stdin, stdout, stderr),
+        Ok(Command::Count(args)) => run_count(&args, stdin, stdout, stderr),
+        Err(message) => {
+            let _ = writeln!(stderr, "error: {message}");
+            let _ = writeln!(stderr, "Try 'tokpress --help' for usage.");
+            2
+        }
+    }
+}
+
+fn run_trim<R: Read, W: Write, E: Write>(
+    args: &TrimArgs,
+    stdin: &mut R,
+    stdout: &mut W,
+    stderr: &mut E,
+) -> i32 {
+    let raw = match read_all(stdin) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            let _ = writeln!(stderr, "error: failed to read stdin: {error}");
+            return 1;
+        }
+    };
+
+    // Never corrupt non-UTF-8 input: pass the bytes through untouched.
+    let Ok(input) = std::str::from_utf8(&raw) else {
+        return match stdout.write_all(&raw) {
+            Ok(()) => 0,
+            Err(_) => 1,
+        };
+    };
+
+    let options = Options {
+        kind: args.kind,
+        strip_ansi: args.strip_ansi,
+    };
+    let outcome = compress::compress(input, &options);
+    if stdout.write_all(outcome.text.as_bytes()).is_err() {
+        return 1;
+    }
+
+    if args.stats {
+        let before = tokens::measure(input);
+        let after = tokens::measure(&outcome.text);
+        let saved = before.tokens.saturating_sub(after.tokens);
+        let percent = if before.tokens == 0 {
+            0.0
+        } else {
+            saved as f64 * 100.0 / before.tokens as f64
+        };
+        let _ = writeln!(
+            stderr,
+            "tokpress: kind={} tokens {} -> {} ({percent:.1}% saved), bytes {} -> {}",
+            outcome.kind.as_str(),
+            before.tokens,
+            after.tokens,
+            before.bytes,
+            after.bytes
+        );
+    }
+    0
+}
+
+fn run_count<R: Read, W: Write, E: Write>(
+    args: &CountArgs,
+    stdin: &mut R,
+    stdout: &mut W,
+    stderr: &mut E,
+) -> i32 {
+    let raw = match read_all(stdin) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            let _ = writeln!(stderr, "error: failed to read stdin: {error}");
+            return 1;
+        }
+    };
+    let Ok(text) = std::str::from_utf8(&raw) else {
+        let _ = writeln!(stderr, "error: input is not valid UTF-8");
+        return 1;
+    };
+
+    let estimate = tokens::measure(text);
+    let result = if args.json {
+        writeln!(
+            stdout,
+            "{{\"tokens\":{},\"chars\":{},\"bytes\":{},\"lines\":{}}}",
+            estimate.tokens, estimate.chars, estimate.bytes, estimate.lines
+        )
+    } else {
+        writeln!(stdout, "{}", estimate.tokens)
+    };
+    match result {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}
+
+fn parse(args: &[String]) -> Result<Command, String> {
+    let Some(first) = args.first() else {
+        return Ok(Command::Help);
+    };
+    match first.as_str() {
+        "-h" | "--help" | "help" => Ok(Command::Help),
+        "-V" | "--version" | "version" => Ok(Command::Version),
+        "trim" => parse_trim(&args[1..]),
+        "count" => parse_count(&args[1..]),
+        other => Err(format!("unknown command `{other}`")),
+    }
+}
+
+fn parse_trim(args: &[String]) -> Result<Command, String> {
+    let mut kind = Kind::Auto;
+    let mut strip_ansi = true;
+    let mut stats = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--stats" => stats = true,
+            "--no-ansi" => strip_ansi = false,
+            "--kind" => {
+                i += 1;
+                let value = args
+                    .get(i)
+                    .ok_or_else(|| "--kind requires a value".to_string())?;
+                kind = parse_kind(value)?;
+            }
+            arg if arg.starts_with("--kind=") => {
+                kind = parse_kind(&arg["--kind=".len()..])?;
+            }
+            other => return Err(format!("unknown option `{other}` for trim")),
+        }
+        i += 1;
+    }
+    Ok(Command::Trim(TrimArgs {
+        kind,
+        strip_ansi,
+        stats,
+    }))
+}
+
+fn parse_count(args: &[String]) -> Result<Command, String> {
+    let mut json = false;
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--json" => json = true,
+            other => return Err(format!("unknown option `{other}` for count")),
+        }
+    }
+    Ok(Command::Count(CountArgs { json }))
+}
+
+fn parse_kind(value: &str) -> Result<Kind, String> {
+    Kind::parse(value).ok_or_else(|| {
+        format!("unknown kind `{value}` (expected auto, cargo, diff, json, stacktrace or log)")
+    })
+}
+
+fn read_all<R: Read>(reader: &mut R) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn write_text<W: Write>(writer: &mut W, text: &str) -> i32 {
+    match writer.write_all(text.as_bytes()) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}
+
+fn help_text() -> String {
+    format!("tokpress {VERSION}\nToken compression for LLM traffic.\n\n{USAGE}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    fn execute(items: &[&str], input: &[u8]) -> (i32, Vec<u8>, Vec<u8>) {
+        let mut stdin = Cursor::new(input.to_vec());
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let code = run(&args(items), &mut stdin, &mut stdout, &mut stderr);
+        (code, stdout, stderr)
+    }
+
+    #[test]
+    fn parses_trim_defaults() {
+        assert_eq!(
+            parse(&args(&["trim"])),
+            Ok(Command::Trim(TrimArgs {
+                kind: Kind::Auto,
+                strip_ansi: true,
+                stats: false,
+            }))
+        );
+    }
+
+    #[test]
+    fn parses_trim_options_in_both_kind_forms() {
+        let expected = Ok(Command::Trim(TrimArgs {
+            kind: Kind::Diff,
+            strip_ansi: false,
+            stats: true,
+        }));
+        assert_eq!(
+            parse(&args(&["trim", "--kind", "diff", "--no-ansi", "--stats"])),
+            expected
+        );
+        assert_eq!(
+            parse(&args(&["trim", "--kind=diff", "--no-ansi", "--stats"])),
+            expected
+        );
+    }
+
+    #[test]
+    fn rejects_bad_arguments() {
+        assert!(parse(&args(&["trim", "--kind"])).is_err());
+        assert!(parse(&args(&["trim", "--kind", "yaml"])).is_err());
+        assert!(parse(&args(&["trim", "--wat"])).is_err());
+        assert!(parse(&args(&["count", "--wat"])).is_err());
+        assert!(parse(&args(&["frobnicate"])).is_err());
+    }
+
+    #[test]
+    fn help_and_version_exit_zero() {
+        let (code, out, _) = execute(&[], b"");
+        assert_eq!(code, 0);
+        assert!(String::from_utf8_lossy(&out).contains("USAGE"));
+
+        let (code, out, _) = execute(&["--version"], b"");
+        assert_eq!(code, 0);
+        assert!(String::from_utf8_lossy(&out).contains(VERSION));
+    }
+
+    #[test]
+    fn bad_arguments_exit_two() {
+        let (code, _, err) = execute(&["trim", "--kind", "yaml"], b"");
+        assert_eq!(code, 2);
+        assert!(String::from_utf8_lossy(&err).contains("unknown kind"));
+    }
+
+    #[test]
+    fn count_prints_a_number_and_json() {
+        let (code, out, _) = execute(&["count"], b"hello world\n");
+        assert_eq!(code, 0);
+        assert_eq!(String::from_utf8_lossy(&out), "3\n");
+
+        let (code, out, _) = execute(&["count", "--json"], b"hello world\n");
+        assert_eq!(code, 0);
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.contains("\"tokens\":3"));
+        assert!(text.contains("\"lines\":1"));
+    }
+
+    #[test]
+    fn count_rejects_invalid_utf8() {
+        let (code, out, err) = execute(&["count"], &[0xff, 0xfe]);
+        assert_eq!(code, 1);
+        assert!(out.is_empty());
+        assert!(String::from_utf8_lossy(&err).contains("UTF-8"));
+    }
+
+    #[test]
+    fn trim_passes_invalid_utf8_through() {
+        let input = [0xff, 0xfe, 0x00, b'x'];
+        let (code, out, _) = execute(&["trim"], &input);
+        assert_eq!(code, 0);
+        assert_eq!(out, input);
+    }
+
+    #[test]
+    fn trim_stats_goes_to_stderr() {
+        let input = b"   Compiling demo v0.1.0\n   Compiling a v1.0.0\n   Finished dev\n";
+        let (code, out, err) = execute(&["trim", "--stats"], input);
+        assert_eq!(code, 0);
+        assert!(!out.is_empty());
+        let err = String::from_utf8_lossy(&err);
+        assert!(err.contains("kind=cargo"));
+        assert!(err.contains("saved"));
+        assert!(err.contains("bytes"));
+    }
+
+    #[test]
+    fn trim_without_arguments_uses_auto() {
+        let (code, out, _) = execute(&["trim"], b"{\n  \"error\": \"bad\",\n  \"code\": 500\n}\n");
+        assert_eq!(code, 0);
+        assert_eq!(
+            String::from_utf8_lossy(&out),
+            "{\"error\":\"bad\",\"code\":500}"
+        );
+    }
+}

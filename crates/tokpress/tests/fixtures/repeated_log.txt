@@ -1,0 +1,13 @@
+INFO starting worker pool with 8 workers
+INFO connecting to postgres://localhost:5432/app
+retrying request to upstream (attempt 1)
+retrying request to upstream (attempt 1)
+retrying request to upstream (attempt 1)
+retrying request to upstream (attempt 1)
+retrying request to upstream (attempt 1)
+ERROR job 42 failed: upstream returned 503 Service Unavailable
+WARN falling back to cached response
+INFO worker 3 finished job 42
+INFO worker 3 finished job 42
+INFO worker 3 finished job 42
+INFO shutdown complete

@@ -1,0 +1,5 @@
+[32mINFO[0m starting service v1.2.3
+[33mWARN[0m cache is cold
+Downloading [=====>    ] 45%Downloading [=========>] 90%Downloading [==========] 100%
+[31mERROR[0m failed to bind 127.0.0.1:8080: address already in use
+[1;31mfatal:[0m aborting

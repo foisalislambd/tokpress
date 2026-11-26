@@ -1,0 +1,164 @@
+//! Small shared helpers used by the compressors.
+//!
+//! Everything here operates on UTF-8 text and never slices in the middle of a
+//! character.
+
+use std::borrow::Cow;
+
+/// Normalise terminal carriage returns.
+///
+/// Terminal progress bars overwrite their own line with `\r`. Keeping only the
+/// text after the last `\r` preserves the final state (what the user saw) while
+/// dropping every intermediate frame. CRLF line endings are normalised to LF.
+pub fn normalize_carriage_returns(text: &str) -> Cow<'_, str> {
+    if !text.contains('\r') {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let line = line.trim_end_matches('\r');
+        let visible = match line.rfind('\r') {
+            Some(pos) => &line[pos + 1..],
+            None => line,
+        };
+        out.push_str(visible);
+    }
+    Cow::Owned(out)
+}
+
+/// Collapse runs of blank lines into a single blank line.
+pub fn collapse_blank_lines(lines: Vec<String>) -> Vec<String> {
+    let mut out = Vec::with_capacity(lines.len());
+    let mut previous_blank = false;
+    for line in lines {
+        let blank = line.trim().is_empty();
+        if blank && previous_blank {
+            continue;
+        }
+        previous_blank = blank;
+        out.push(line);
+    }
+    out
+}
+
+/// Collapse runs of identical consecutive lines.
+///
+/// The first line is kept verbatim and a marker records how many copies were
+/// removed, so the information (including repeated failures) is not lost.
+pub fn collapse_repeats(lines: Vec<String>, min_run: usize) -> Vec<String> {
+    if lines.len() < min_run {
+        return lines;
+    }
+    let mut out = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    while i < lines.len() {
+        let mut end = i + 1;
+        while end < lines.len() && lines[end] == lines[i] {
+            end += 1;
+        }
+        let run = end - i;
+        if run >= min_run && !lines[i].trim().is_empty() {
+            out.push(lines[i].clone());
+            out.push(omitted(run - 1, "repeated line(s)"));
+        } else {
+            out.extend(lines[i..end].iter().cloned());
+        }
+        i = end;
+    }
+    out
+}
+
+/// Standard marker inserted where content was removed.
+pub fn omitted(count: usize, what: &str) -> String {
+    format!("[tokpress: {count} {what} omitted]")
+}
+
+/// Whether a line carries information that must never be dropped by a
+/// heuristic: errors, warnings, panics, failures and similar signals.
+pub fn is_error_like(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    const SIGNALS: &[&str] = &[
+        "error",
+        "warning",
+        "panic",
+        "failed",
+        "failure",
+        "assert",
+        "exception",
+        "traceback",
+        "fatal",
+        "denied",
+        "cannot",
+        "abort",
+        "segfault",
+        "overflow",
+    ];
+    SIGNALS.iter().any(|signal| lower.contains(signal))
+}
+
+/// Turn text into lines, splitting on `\n`.
+///
+/// A trailing newline therefore yields a final empty element, which keeps the
+/// output byte-compatible with the input when lines are simply re-joined.
+pub fn lines(text: &str) -> Vec<String> {
+    text.split('\n').map(ToOwned::to_owned).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn owned(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn normalises_progress_overwrites() {
+        assert_eq!(
+            normalize_carriage_returns("10%\r50%\r100%\nnext"),
+            "100%\nnext"
+        );
+        assert_eq!(normalize_carriage_returns("a\r\nb\r\n"), "a\nb\n");
+        assert_eq!(normalize_carriage_returns("plain\n"), "plain\n");
+    }
+
+    #[test]
+    fn collapses_blank_line_runs() {
+        assert_eq!(
+            collapse_blank_lines(owned(&["a", "", "  ", "b", "", ""])),
+            owned(&["a", "", "b", ""])
+        );
+    }
+
+    #[test]
+    fn collapses_repeated_identical_lines() {
+        let result = collapse_repeats(owned(&["retry", "retry", "retry", "done"]), 3);
+        assert_eq!(result.len(), 3);
+        assert_eq!(result[0], "retry");
+        assert!(result[1].contains("2 repeated line(s) omitted"));
+        assert_eq!(result[2], "done");
+    }
+
+    #[test]
+    fn short_repeat_runs_are_untouched() {
+        let input = owned(&["retry", "retry", "done"]);
+        assert_eq!(collapse_repeats(input.clone(), 3), input);
+    }
+
+    #[test]
+    fn blank_runs_are_not_reported_as_repeats() {
+        let input = owned(&["a", "", "", "", "b"]);
+        assert_eq!(collapse_repeats(input.clone(), 3), input);
+    }
+
+    #[test]
+    fn error_detection_is_case_insensitive() {
+        assert!(is_error_like("error: nope"));
+        assert!(is_error_like("thread 'main' PANICKED"));
+        assert!(is_error_like("test result: FAILED"));
+        assert!(!is_error_like("Compiling serde v1.0.0"));
+    }
+}

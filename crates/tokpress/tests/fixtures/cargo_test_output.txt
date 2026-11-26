@@ -1,0 +1,49 @@
+   Compiling proc-macro2 v1.0.86
+   Compiling unicode-ident v1.0.12
+   Compiling quote v1.0.36
+   Compiling syn v2.0.68
+   Compiling demo v0.1.0 (/home/dev/demo)
+warning: unused variable: `unused`
+ --> src/lib.rs:5:9
+  |
+5 |     let unused = 41;
+  |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_unused`
+  |
+  = note: `#[warn(unused_variables)]` on by default
+
+warning: `demo` (lib) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.20s
+     Running unittests src/lib.rs (target/debug/deps/demo-9f8e7d6c5b4a3210)
+
+running 6 tests
+test tests::test_add ... ok
+test tests::test_sub ... ok
+test tests::test_mul ... ok
+test tests::test_div_zero ... FAILED
+test tests::test_parse ... ok
+test tests::test_render ... ok
+
+failures:
+
+---- tests::test_div_zero stdout ----
+thread 'tests::test_div_zero' panicked at src/lib.rs:12:5:
+attempt to divide by zero
+stack backtrace:
+   0: rust_begin_unwind
+             at /rustc/90c8f3a/library/std/src/panicking.rs:647:5
+   1: core::panicking::panic_fmt
+             at /rustc/90c8f3a/library/core/src/panicking.rs:72:14
+   2: demo::tests::test_div_zero
+             at ./src/lib.rs:12:5
+   3: demo::tests::test_div_zero::{{closure}}
+             at ./src/lib.rs:8:19
+   4: core::ops::function::FnOnce::call_once
+             at /rustc/90c8f3a/library/core/src/ops/function.rs:150:5
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+
+failures:
+    tests::test_div_zero
+
+test result: FAILED. 5 passed; 1 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `--lib`

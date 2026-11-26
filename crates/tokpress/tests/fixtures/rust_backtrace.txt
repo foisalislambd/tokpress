@@ -1,0 +1,20 @@
+thread 'main' panicked at src/main.rs:10:5:
+attempt to divide by zero
+stack backtrace:
+   0: rust_begin_unwind
+             at /rustc/90c8f3a/library/std/src/panicking.rs:647:5
+   1: core::panicking::panic_fmt
+             at /rustc/90c8f3a/library/core/src/panicking.rs:72:14
+   2: core::panicking::panic
+             at /rustc/90c8f3a/library/core/src/panicking.rs:146:5
+   3: demo::main
+             at ./src/main.rs:10:5
+   4: demo::calculate
+             at ./src/math.rs:44:9
+   5: std::rt::lang_start::{{closure}}
+             at /rustc/90c8f3a/library/std/src/rt.rs:159:18
+   6: std::rt::lang_start_internal
+             at /rustc/90c8f3a/library/std/src/rt.rs:141:13
+   7: main
+   8: __libc_start_main
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
