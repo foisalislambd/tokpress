@@ -27,7 +27,18 @@ cat prompt.txt | tokpress count --json
 
 # See what was saved (stderr only, stdout stays pipeable).
 cargo test 2>&1 | tokpress trim --stats > test.txt
+
+# Keep selected lossy categories instead of using their defaults.
+cargo test 2>&1 | tokpress trim --no-drop-passing-tests
+git diff | tokpress trim --no-elide-diff-context
+tokpress trim --kind stacktrace --no-drop-std-frames < backtrace.txt
+tokpress trim --kind log --no-collapse-repeats < repeated.log
 ```
+
+By default, `trim` strips ANSI escapes, drops passing test lines, elides long unchanged diff
+context, drops standard-library stack frames, and collapses consecutive repeated lines. Each
+lossy category has an independent opt-out flag shown above; error and diagnostic retention
+checks remain active in every configuration.
 
 `trim` never makes output larger: if compression cannot help (or the input is malformed,
 unknown, or not UTF-8), the original text is passed through unchanged. Errors, failing test

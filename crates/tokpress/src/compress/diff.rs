@@ -6,12 +6,18 @@
 //! a change so the reader still sees what surrounds it.
 
 use super::util;
+use super::Options;
 
 /// Number of context lines kept at each side of an omitted run.
 const KEEP_CONTEXT: usize = 2;
 
-/// Compress a unified diff.
-pub fn compress(text: &str) -> String {
+#[cfg(test)]
+fn compress(text: &str) -> String {
+    compress_with_options(text, &Options::default())
+}
+
+/// Compress a unified diff using the selected lossy filters.
+pub fn compress_with_options(text: &str, options: &Options) -> String {
     let normalized = util::normalize_carriage_returns(text);
     let lines = util::lines(&normalized);
     let mut out: Vec<String> = Vec::with_capacity(lines.len());
@@ -46,7 +52,7 @@ pub fn compress(text: &str) -> String {
             }
             let run = &lines[start..i];
             let min_omittable = 2 * KEEP_CONTEXT + 2;
-            if run.len() < min_omittable {
+            if !options.elide_diff_context || run.len() < min_omittable {
                 out.extend(run.iter().cloned());
             } else {
                 // Keep the edges plus any context line that carries an error
@@ -173,6 +179,24 @@ index 1234567..89abcde 100644
         assert!(out.contains(" line 10\n"));
         assert!(!out.contains(" line 5\n"));
         assert!(out.contains("-old\n+new"));
+    }
+
+    #[test]
+    fn context_elision_can_be_disabled() {
+        let mut input = String::from("--- a/x\n+++ b/x\n@@ -1,12 +1,12 @@\n");
+        for n in 1..=10 {
+            input.push_str(&format!(" line {n}\n"));
+        }
+        input.push_str("-old\n+new\n");
+        let out = compress_with_options(
+            &input,
+            &Options {
+                elide_diff_context: false,
+                ..Options::default()
+            },
+        );
+        assert_eq!(out, input);
+        assert!(!out.contains("diff context line(s) omitted"));
     }
 
     #[test]

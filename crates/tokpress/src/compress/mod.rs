@@ -69,12 +69,24 @@ impl Kind {
 }
 
 /// Options for [`compress`].
+///
+/// All lossy filters default to enabled for CLI compatibility. Each can be
+/// disabled independently; disabling one never disables the safety checks for
+/// diagnostics, failures, or user source locations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
     /// Compressor selection.
     pub kind: Kind,
-    /// Strip ANSI escape sequences before compressing.
+    /// Strip ANSI escape sequences before compressing (default: `true`).
     pub strip_ansi: bool,
+    /// Omit passing `test ... ok` lines from cargo output (default: `true`).
+    pub drop_passing_tests: bool,
+    /// Elide long runs of unchanged diff context (default: `true`).
+    pub elide_diff_context: bool,
+    /// Omit standard-library stack frames (default: `true`).
+    pub drop_std_frames: bool,
+    /// Collapse consecutive repeated lines with a count (default: `true`).
+    pub collapse_repeats: bool,
 }
 
 impl Default for Options {
@@ -82,6 +94,10 @@ impl Default for Options {
         Self {
             kind: Kind::Auto,
             strip_ansi: true,
+            drop_passing_tests: true,
+            elide_diff_context: true,
+            drop_std_frames: true,
+            collapse_repeats: true,
         }
     }
 }
@@ -111,11 +127,11 @@ pub fn compress(input: &str, options: &Options) -> Outcome {
     };
 
     let candidate = match kind {
-        Kind::Cargo => cargo::compress(&prepared),
-        Kind::Diff => diff::compress(&prepared),
+        Kind::Cargo => cargo::compress_with_options(&prepared, options),
+        Kind::Diff => diff::compress_with_options(&prepared, options),
         Kind::Json => json::compress(&prepared).unwrap_or_else(|| prepared.to_string()),
-        Kind::Stacktrace => stacktrace::compress(&prepared),
-        Kind::Log => log::compress(&prepared),
+        Kind::Stacktrace => stacktrace::compress_with_options(&prepared, options),
+        Kind::Log => log::compress_with_options(&prepared, options),
         Kind::Auto => unreachable!("auto detection always resolves to a concrete kind"),
     };
 
@@ -238,6 +254,7 @@ diff --git a/results.txt b/results.txt
             &Options {
                 kind: Kind::Log,
                 strip_ansi: false,
+                ..Options::default()
             },
         );
         assert!(keep.text.contains('\u{1b}'));

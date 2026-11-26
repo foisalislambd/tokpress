@@ -9,15 +9,21 @@
 
 use super::stacktrace;
 use super::util;
+use super::Options;
 
-/// Compress cargo/rustc output.
-pub fn compress(text: &str) -> String {
+#[cfg(test)]
+fn compress(text: &str) -> String {
+    compress_with_options(text, &Options::default())
+}
+
+/// Compress cargo/rustc output using the selected lossy filters.
+pub fn compress_with_options(text: &str, options: &Options) -> String {
     let normalized = util::normalize_carriage_returns(text);
     let mut out: Vec<String> = Vec::new();
     let mut omitted = 0usize;
 
     for line in normalized.split('\n') {
-        if is_noise(line) {
+        if is_noise(line, options.drop_passing_tests) {
             omitted += 1;
             continue;
         }
@@ -32,11 +38,15 @@ pub fn compress(text: &str) -> String {
     }
 
     let out = util::collapse_blank_lines(out);
-    let out = util::collapse_repeats(out, 3);
+    let out = if options.collapse_repeats {
+        util::collapse_repeats(out, 3)
+    } else {
+        out
+    };
     let joined = out.join("\n");
 
     if stacktrace::looks_like(&joined) {
-        stacktrace::compress(&joined)
+        stacktrace::compress_with_options(&joined, options)
     } else {
         joined
     }
@@ -64,7 +74,7 @@ pub fn looks_like(text: &str) -> bool {
     false
 }
 
-fn is_noise(line: &str) -> bool {
+fn is_noise(line: &str, drop_passing_tests: bool) -> bool {
     if util::must_keep(line) {
         return false;
     }
@@ -91,7 +101,7 @@ fn is_noise(line: &str) -> bool {
     }
     // Passing tests. Failing tests end in "... FAILED" and are kept, and the
     // `is_error_like` guard above protects names that mention errors.
-    if t.starts_with("test ") && t.ends_with(" ... ok") {
+    if drop_passing_tests && t.starts_with("test ") && t.ends_with(" ... ok") {
         return true;
     }
     if t.starts_with("Building [") && t.ends_with(']') {
@@ -143,6 +153,35 @@ error: test failed, to rerun pass `--lib`
         assert!(out.contains("error: test failed"));
         assert!(!out.contains("tests::works"));
         assert!(!out.contains("Compiling demo"));
+    }
+
+    #[test]
+    fn passing_tests_can_be_kept() {
+        let input =
+            "   Compiling demo v1.0.0\ntest tests::works ... ok\ntest tests::breaks ... FAILED\n";
+        let out = compress_with_options(
+            input,
+            &Options {
+                drop_passing_tests: false,
+                ..Options::default()
+            },
+        );
+        assert!(!out.contains("Compiling demo"));
+        assert!(out.contains("test tests::works ... ok"));
+        assert!(out.contains("test tests::breaks ... FAILED"));
+    }
+
+    #[test]
+    fn repeated_cargo_lines_can_be_kept() {
+        let input = "note: using cached artifact\nnote: using cached artifact\nnote: using cached artifact\n";
+        let out = compress_with_options(
+            input,
+            &Options {
+                collapse_repeats: false,
+                ..Options::default()
+            },
+        );
+        assert_eq!(out, input);
     }
 
     #[test]

@@ -95,6 +95,37 @@ fn cargo_snapshot_diff_keeps_diagnostics_panic_and_user_frames() {
 }
 
 #[test]
+fn each_lossy_step_has_an_independent_cli_opt_out() {
+    let cargo = run(&["trim", "--no-drop-passing-tests"], CARGO.as_bytes());
+    assert!(cargo.status.success());
+    let cargo_text = stdout(&cargo);
+    assert!(cargo_text.contains("test tests::test_add ... ok"));
+    assert!(cargo_text.contains("error[E0425]: cannot find value `missing`"));
+    assert!(!cargo_text.contains("Compiling proc-macro2"));
+
+    let diff = run(&["trim", "--no-elide-diff-context"], DIFF.as_bytes());
+    assert!(diff.status.success());
+    assert_eq!(stdout(&diff), DIFF);
+    assert!(stdout(&diff).contains(" pub host: String,"));
+
+    let trace = run(
+        &["trim", "--kind", "stacktrace", "--no-drop-std-frames"],
+        RUST_BACKTRACE.as_bytes(),
+    );
+    assert!(trace.status.success());
+    let trace_text = stdout(&trace);
+    assert!(trace_text.contains("rust_begin_unwind"));
+    assert!(trace_text.contains("/rustc/"));
+    assert!(trace_text.contains("demo::calculate"));
+    assert!(trace_text.contains("attempt to divide by zero"));
+
+    let log = run(&["trim", "--no-collapse-repeats"], LOG.as_bytes());
+    assert!(log.status.success());
+    assert_eq!(stdout(&log), LOG);
+    assert!(!stdout(&log).contains("repeated line(s) omitted"));
+}
+
+#[test]
 fn diff_keeps_every_change_and_marks_omitted_context() {
     let output = run(&["trim"], DIFF.as_bytes());
     assert!(output.status.success());
