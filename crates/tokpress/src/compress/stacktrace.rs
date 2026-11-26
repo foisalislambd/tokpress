@@ -10,6 +10,7 @@
 //! * Python tracebacks (`Traceback (most recent call last):`).
 
 use super::util;
+use super::Options;
 
 /// Whether `text` looks like a stack trace we know how to compress.
 pub fn looks_like(text: &str) -> bool {
@@ -18,14 +19,19 @@ pub fn looks_like(text: &str) -> bool {
         || text.contains("panicked at ")
 }
 
-/// Compress a stack trace, leaving unrecognised text untouched.
-pub fn compress(text: &str) -> String {
+#[cfg(test)]
+fn compress(text: &str) -> String {
+    compress_with_options(text, &Options::default())
+}
+
+/// Compress a stack trace using the selected lossy filters.
+pub fn compress_with_options(text: &str, options: &Options) -> String {
     let normalized = util::normalize_carriage_returns(text);
     let s = normalized.as_ref();
     if s.contains("Traceback (most recent call last)") {
-        compress_python(s)
+        compress_python(s, options)
     } else if s.contains("stack backtrace:") || s.contains("panicked at ") || has_rust_frame(s) {
-        compress_rust(s)
+        compress_rust(s, options)
     } else {
         s.to_string()
     }
@@ -35,7 +41,7 @@ fn has_rust_frame(text: &str) -> bool {
     text.lines().any(is_rust_frame_header)
 }
 
-fn compress_rust(text: &str) -> String {
+fn compress_rust(text: &str, options: &Options) -> String {
     let lines = util::lines(text);
     let mut out: Vec<String> = Vec::with_capacity(lines.len());
     let mut omitted = 0usize;
@@ -59,7 +65,7 @@ fn compress_rust(text: &str) -> String {
             end -= 1;
         }
 
-        if is_stdlib_rust_frame(&lines[start..end]) {
+        if options.drop_std_frames && is_stdlib_rust_frame(&lines[start..end]) {
             omitted += 1;
         } else {
             flush(&mut out, &mut omitted, "std frame(s)");
@@ -72,7 +78,7 @@ fn compress_rust(text: &str) -> String {
     util::collapse_blank_lines(out).join("\n")
 }
 
-fn compress_python(text: &str) -> String {
+fn compress_python(text: &str, options: &Options) -> String {
     let lines = util::lines(text);
     let mut out: Vec<String> = Vec::with_capacity(lines.len());
     let mut omitted = 0usize;
@@ -106,7 +112,7 @@ fn compress_python(text: &str) -> String {
 
         // Drop library internals, but always keep the innermost frame because
         // that is where the exception actually happened.
-        if stdlib && later_frame {
+        if options.drop_std_frames && stdlib && later_frame {
             omitted += 1;
         } else {
             flush(&mut out, &mut omitted, "stdlib frame(s)");
@@ -259,6 +265,33 @@ note: Some details are omitted
     }
 
     #[test]
+    fn stdlib_frame_removal_can_be_disabled() {
+        let rust = "\
+thread 'main' panicked at src/main.rs:10:5:
+attempt to divide by zero
+stack backtrace:
+   0: rust_begin_unwind
+             at /rustc/90c8f3a/library/std/src/panicking.rs:647:5
+   1: demo::main
+             at ./src/main.rs:10:5
+";
+        let python = "\
+Traceback (most recent call last):
+  File \"/usr/lib/python3.11/runpy.py\", line 198, in _run_module_as_main
+    return _run_code(code, main_globals)
+  File \"/home/dev/app/main.py\", line 10, in <module>
+    run()
+ValueError: bad setting
+";
+        let options = Options {
+            drop_std_frames: false,
+            ..Options::default()
+        };
+        assert_eq!(compress_with_options(rust, &options), rust);
+        assert_eq!(compress_with_options(python, &options), python);
+    }
+
+    #[test]
     fn python_keeps_user_frames_and_the_innermost_library_frame() {
         let input = "\
 Traceback (most recent call last):
@@ -279,6 +312,37 @@ requests.exceptions.HTTPError: 404 Client Error: Not Found
         assert!(out.contains("2 stdlib frame(s) omitted"));
         assert!(!out.contains("requests/api.py\", line 59"));
         assert!(!out.contains("requests/api.py\", line 73"));
+    }
+
+    #[test]
+    fn python_application_lib_directory_is_not_stdlib() {
+        let input = "\
+Traceback (most recent call last):
+  File \"/usr/lib/python3.11/runpy.py\", line 198, in _run_module_as_main
+    return _run_code(code, main_globals)
+  File \"/home/dev/app/lib/python/helpers.py\", line 27, in load
+    raise ValueError(\"bad application setting\")
+ValueError: bad application setting
+";
+        let out = compress(input);
+        assert!(out.contains("1 stdlib frame(s) omitted"));
+        assert!(out.contains("/home/dev/app/lib/python/helpers.py\", line 27"));
+        assert!(out.contains("ValueError: bad application setting"));
+        assert!(!out.contains("/usr/lib/python3.11/runpy.py"));
+    }
+
+    #[test]
+    fn python_stdlib_paths_require_a_known_layout() {
+        assert!(!is_stdlib_path("/home/dev/app/lib/python/helpers.py"));
+        assert!(!is_stdlib_path("/home/dev/app/lib/python3/helpers.py"));
+        assert!(!is_stdlib_path("/home/dev/app/lib/python3.11"));
+        assert!(is_stdlib_path("/usr/lib/python3.11/runpy.py"));
+        assert!(is_stdlib_path("/usr/lib/python3.11/site-packages/pkg.py"));
+        assert!(is_stdlib_path("/usr/lib/python3.11/dist-packages/pkg.py"));
+        assert!(is_stdlib_path(
+            "C:\\Users\\dev\\venv\\Lib\\site-packages\\pkg.py"
+        ));
+        assert!(is_stdlib_path("<frozen importlib._bootstrap>"));
     }
 
     #[test]

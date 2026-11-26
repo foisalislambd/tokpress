@@ -6,9 +6,15 @@
 //! run leaves a marker with its count.
 
 use super::util;
+use super::Options;
 
-/// Compress a generic log.
-pub fn compress(text: &str) -> String {
+#[cfg(test)]
+fn compress(text: &str) -> String {
+    compress_with_options(text, &Options::default())
+}
+
+/// Compress a generic log using the selected lossy filters.
+pub fn compress_with_options(text: &str, options: &Options) -> String {
     let normalized = util::normalize_carriage_returns(text);
     let mut out: Vec<String> = Vec::new();
     let mut omitted = 0usize;
@@ -29,7 +35,11 @@ pub fn compress(text: &str) -> String {
     }
 
     let out = util::collapse_blank_lines(out);
-    let out = util::collapse_repeats(out, 3);
+    let out = if options.collapse_repeats {
+        util::collapse_repeats(out, 3)
+    } else {
+        out
+    };
     out.join("\n")
 }
 
@@ -83,6 +93,20 @@ mod tests {
         let out = compress(input);
         assert!(out.contains("[tokpress: 3 repeated line(s) omitted]"));
         assert!(out.contains("final status: failed"));
+    }
+
+    #[test]
+    fn repeat_collapsing_can_be_disabled() {
+        let input = "retrying\nretrying\nretrying\nretrying\nfinal status: failed\n";
+        let out = compress_with_options(
+            input,
+            &Options {
+                collapse_repeats: false,
+                ..Options::default()
+            },
+        );
+        assert_eq!(out, input);
+        assert!(!out.contains("repeated line(s) omitted"));
     }
 
     #[test]

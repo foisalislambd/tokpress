@@ -84,17 +84,12 @@ fn escape_end(bytes: &[u8], start: usize) -> Option<usize> {
             None
         }
         _ => {
-            // Two-byte escape such as ESC ( or ESC =. Skip ESC plus one whole
-            // character so we never land inside a UTF-8 sequence.
-            let ch = text_char_at(bytes, i)?;
-            Some(i + ch.len_utf8())
+            // Do not guess that ESC plus an ordinary character is a complete
+            // escape. If ESC is stray, consuming the following character would
+            // delete real log text. Keep both bytes verbatim instead.
+            None
         }
     }
-}
-
-fn text_char_at(bytes: &[u8], index: usize) -> Option<char> {
-    let text = std::str::from_utf8(&bytes[index..]).ok()?;
-    text.chars().next()
 }
 
 #[cfg(test)]
@@ -123,9 +118,8 @@ mod tests {
 
     #[test]
     fn keeps_text_after_malformed_escape() {
-        // ESC followed by a normal character is treated as a 2-byte escape;
-        // everything after it still survives.
-        assert_eq!(strip("\x1bXstill here"), "still here");
+        // A stray ESC must not swallow the ordinary character after it.
+        assert_eq!(strip("\x1bXstill here"), "\x1bXstill here");
         assert_eq!(strip("before\x1b[31m after"), "before after");
     }
 

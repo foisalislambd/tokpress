@@ -6,12 +6,18 @@
 //! a change so the reader still sees what surrounds it.
 
 use super::util;
+use super::Options;
 
 /// Number of context lines kept at each side of an omitted run.
 const KEEP_CONTEXT: usize = 2;
 
-/// Compress a unified diff.
-pub fn compress(text: &str) -> String {
+#[cfg(test)]
+fn compress(text: &str) -> String {
+    compress_with_options(text, &Options::default())
+}
+
+/// Compress a unified diff using the selected lossy filters.
+pub fn compress_with_options(text: &str, options: &Options) -> String {
     let normalized = util::normalize_carriage_returns(text);
     let lines = util::lines(&normalized);
     let mut out: Vec<String> = Vec::with_capacity(lines.len());
@@ -46,7 +52,7 @@ pub fn compress(text: &str) -> String {
             }
             let run = &lines[start..i];
             let min_omittable = 2 * KEEP_CONTEXT + 2;
-            if run.len() < min_omittable {
+            if !options.elide_diff_context || run.len() < min_omittable {
                 out.extend(run.iter().cloned());
             } else {
                 // Keep the edges plus any context line that carries an error
@@ -176,6 +182,24 @@ index 1234567..89abcde 100644
     }
 
     #[test]
+    fn context_elision_can_be_disabled() {
+        let mut input = String::from("--- a/x\n+++ b/x\n@@ -1,12 +1,12 @@\n");
+        for n in 1..=10 {
+            input.push_str(&format!(" line {n}\n"));
+        }
+        input.push_str("-old\n+new\n");
+        let out = compress_with_options(
+            &input,
+            &Options {
+                elide_diff_context: false,
+                ..Options::default()
+            },
+        );
+        assert_eq!(out, input);
+        assert!(!out.contains("diff context line(s) omitted"));
+    }
+
+    #[test]
     fn error_like_context_lines_are_never_elided() {
         let mut input = String::from("--- a/x\n+++ b/x\n@@ -1,12 +1,12 @@\n");
         for n in 1..=10 {
@@ -207,6 +231,27 @@ index 1234567..89abcde 100644
         assert!(out.contains("--> src/x.rs:9:5"));
         assert!(out.contains("9 |     let value = wrong;"));
         assert!(out.contains("|             ^^^^^ help: fix this value"));
+        assert!(out.contains("diff context line(s) omitted"));
+    }
+
+    #[test]
+    fn stack_frames_in_context_are_never_elided() {
+        let mut input = String::from("--- a/x\n+++ b/x\n@@ -1,14 +1,14 @@\n");
+        for n in 1..=14 {
+            match n {
+                4 => input.push_str("    2: demo::render::render_page\n"),
+                5 => input.push_str("              at ./src/render.rs:88:21\n"),
+                6 => input.push_str(
+                    "    File \"/home/dev/app/lib/python/helpers.py\", line 27, in load\n",
+                ),
+                _ => input.push_str(&format!(" line {n}\n")),
+            }
+        }
+        input.push_str("-old\n+new\n");
+        let out = compress(&input);
+        assert!(out.contains("2: demo::render::render_page"));
+        assert!(out.contains("at ./src/render.rs:88:21"));
+        assert!(out.contains("/home/dev/app/lib/python/helpers.py\", line 27"));
         assert!(out.contains("diff context line(s) omitted"));
     }
 

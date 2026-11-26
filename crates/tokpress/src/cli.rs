@@ -10,6 +10,9 @@ use crate::proxy::{self, Proxy, ProxyConfig};
 use crate::tokens;
 use crate::VERSION;
 
+/// Maximum bytes read from stdin by `trim` or `count`.
+const MAX_STDIN_BYTES: usize = 16 * 1024 * 1024;
+
 const USAGE: &str = "\
 USAGE:
   tokpress trim [--kind <kind>] [--no-ansi] [--stats]
@@ -27,10 +30,21 @@ TRIM OPTIONS:
   --kind <kind>   Force a compressor: auto, cargo, diff, json, stacktrace, log
                   (default: auto).
   --no-ansi       Keep ANSI escape sequences instead of stripping them.
+  --no-drop-passing-tests
+                  Keep passing `test ... ok` lines (default: drop them).
+  --no-elide-diff-context
+                  Keep all unchanged diff context (default: elide long runs).
+  --no-drop-std-frames
+                  Keep standard-library stack frames (default: drop them).
+  --no-collapse-repeats
+                  Keep consecutive repeated lines (default: collapse with counts).
   --stats         Print token and byte counts before/after to stderr.
 
 COUNT OPTIONS:
   --json          Print {\"tokens\":N,\"chars\":N,\"bytes\":N,\"lines\":N}.
+
+STDIN LIMIT:
+  trim and count reject input larger than 16777216 bytes (16 MiB).
 
 SERVE OPTIONS:
   --listen <addr>        Local address (default 127.0.0.1:8787; env TOKPRESS_LISTEN).
@@ -58,8 +72,7 @@ enum Command {
 
 #[derive(Debug, PartialEq, Eq)]
 struct TrimArgs {
-    kind: Kind,
-    strip_ansi: bool,
+    options: Options,
     stats: bool,
 }
 
@@ -137,11 +150,7 @@ fn run_trim<R: Read, W: Write, E: Write>(
         };
     };
 
-    let options = Options {
-        kind: args.kind,
-        strip_ansi: args.strip_ansi,
-    };
-    let outcome = compress::compress(input, &options);
+    let outcome = compress::compress(input, &args.options);
     if stdout.write_all(outcome.text.as_bytes()).is_err() {
         return 1;
     }
@@ -288,34 +297,33 @@ fn parse(args: &[String]) -> Result<Command, String> {
 }
 
 fn parse_trim(args: &[String]) -> Result<Command, String> {
-    let mut kind = Kind::Auto;
-    let mut strip_ansi = true;
+    let mut options = Options::default();
     let mut stats = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "-h" | "--help" => return Ok(Command::Help),
             "--stats" => stats = true,
-            "--no-ansi" => strip_ansi = false,
+            "--no-ansi" => options.strip_ansi = false,
+            "--no-drop-passing-tests" => options.drop_passing_tests = false,
+            "--no-elide-diff-context" => options.elide_diff_context = false,
+            "--no-drop-std-frames" => options.drop_std_frames = false,
+            "--no-collapse-repeats" => options.collapse_repeats = false,
             "--kind" => {
                 i += 1;
                 let value = args
                     .get(i)
                     .ok_or_else(|| "--kind requires a value".to_string())?;
-                kind = parse_kind(value)?;
+                options.kind = parse_kind(value)?;
             }
             arg if arg.starts_with("--kind=") => {
-                kind = parse_kind(&arg["--kind=".len()..])?;
+                options.kind = parse_kind(&arg["--kind=".len()..])?;
             }
             other => return Err(format!("unknown option `{other}` for trim")),
         }
         i += 1;
     }
-    Ok(Command::Trim(TrimArgs {
-        kind,
-        strip_ansi,
-        stats,
-    }))
+    Ok(Command::Trim(TrimArgs { options, stats }))
 }
 
 fn parse_count(args: &[String]) -> Result<Command, String> {
@@ -400,8 +408,22 @@ fn parse_kind(value: &str) -> Result<Kind, String> {
 }
 
 fn read_all<R: Read>(reader: &mut R) -> io::Result<Vec<u8>> {
+    read_all_limited(reader, MAX_STDIN_BYTES)
+}
+
+fn read_all_limited<R: Read>(reader: &mut R, limit: usize) -> io::Result<Vec<u8>> {
+    // Read at most one byte beyond the cap so oversized or unbounded streams
+    // are rejected without buffering their complete contents.
     let mut bytes = Vec::new();
-    reader.read_to_end(&mut bytes)?;
+    reader
+        .take((limit as u64).saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("stdin exceeds the {limit}-byte limit"),
+        ));
+    }
     Ok(bytes)
 }
 
@@ -438,8 +460,7 @@ mod tests {
         assert_eq!(
             parse(&args(&["trim"])),
             Ok(Command::Trim(TrimArgs {
-                kind: Kind::Auto,
-                strip_ansi: true,
+                options: Options::default(),
                 stats: false,
             }))
         );
@@ -448,8 +469,11 @@ mod tests {
     #[test]
     fn parses_trim_options_in_both_kind_forms() {
         let expected = Ok(Command::Trim(TrimArgs {
-            kind: Kind::Diff,
-            strip_ansi: false,
+            options: Options {
+                kind: Kind::Diff,
+                strip_ansi: false,
+                ..Options::default()
+            },
             stats: true,
         }));
         assert_eq!(
@@ -459,6 +483,29 @@ mod tests {
         assert_eq!(
             parse(&args(&["trim", "--kind=diff", "--no-ansi", "--stats"])),
             expected
+        );
+    }
+
+    #[test]
+    fn parses_switches_for_individual_lossy_steps() {
+        assert_eq!(
+            parse(&args(&[
+                "trim",
+                "--no-drop-passing-tests",
+                "--no-elide-diff-context",
+                "--no-drop-std-frames",
+                "--no-collapse-repeats",
+            ])),
+            Ok(Command::Trim(TrimArgs {
+                options: Options {
+                    drop_passing_tests: false,
+                    elide_diff_context: false,
+                    drop_std_frames: false,
+                    collapse_repeats: false,
+                    ..Options::default()
+                },
+                stats: false,
+            }))
         );
     }
 
@@ -565,6 +612,28 @@ mod tests {
         let (code, out, _) = execute(&["trim"], &input);
         assert_eq!(code, 0);
         assert_eq!(out, input);
+    }
+
+    #[test]
+    fn limited_stdin_reader_accepts_the_cap_and_rejects_one_byte_more() {
+        let mut exact = Cursor::new(b"12345".to_vec());
+        assert_eq!(read_all_limited(&mut exact, 5).unwrap(), b"12345");
+
+        let mut oversized = Cursor::new(b"123456".to_vec());
+        let error = read_all_limited(&mut oversized, 5).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("5-byte limit"));
+    }
+
+    #[test]
+    fn trim_rejects_oversized_stdin_without_copying_it_to_stdout() {
+        let input = vec![b'x'; MAX_STDIN_BYTES + 1];
+        let (code, out, err) = execute(&["trim"], &input);
+        assert_eq!(code, 1);
+        assert!(out.is_empty());
+        let err = String::from_utf8_lossy(&err);
+        assert!(err.contains("stdin exceeds"), "{err}");
+        assert!(err.contains("16777216-byte limit"), "{err}");
     }
 
     #[test]
