@@ -12,6 +12,7 @@ use crate::proxy::{self, CacheConfig, Proxy, ProxyConfig, PruneConfig};
 use crate::setup::{self, SetupOptions, UninstallOptions};
 use crate::stats::{self, Source, StatsEntry, StatsFilter, StatsStore};
 use crate::tokens;
+use crate::wrap::{self, Tool, WrapOptions};
 use crate::VERSION;
 
 /// Maximum bytes read from stdin by `trim` or `count`.
@@ -24,6 +25,9 @@ USAGE:
   tokpress uninstall [--no-stop] [--no-commands]
   tokpress doctor [--listen <addr>] [--no-commands]
   tokpress install [--listen <addr>] [--no-start] [--no-commands]
+  tokpress wrap <tool> [--listen <addr>] [--command <exe>]
+                 [--no-start-proxy] [-- <tool args...>]
+  tokpress unwrap <tool>
   tokpress trim [--kind <kind>] [--no-ansi] [--stats] [--record|--no-record]
   tokpress count [--json]
   tokpress serve [--listen <addr>] [--upstream <url>] [--no-compress]
@@ -50,6 +54,12 @@ COMMANDS:
   doctor  Show binary, service state, listen address, env vars, tool configs
           and a local health check. Never prints keys or tokens.
   install Only install or enable the persistent background service.
+  wrap    Start the proxy if needed, point one tool at it for this session,
+          launch the tool, then undo session-only changes when it exits.
+          Tools: opencode, claude, codex, cline, aider, continue, goose.
+          `wrap cursor` prints copy-paste settings instead of launching it.
+  unwrap  Restore a tool config after an interrupted wrap (normally wrap
+          cleans up by itself; this is the crash recovery path).
   trim    Read stdin, write compressed text to stdout.
   count   Read stdin, print the estimated token count.
   serve   Run the local OpenAI/Anthropic-compatible HTTP proxy in the
@@ -65,6 +75,19 @@ SETUP OPTIONS:
   --no-commands    Never run systemctl/launchctl (also env
                    TOKPRESS_SETUP_NO_COMMANDS=1). Files are still written.
   --undo           Same as `tokpress uninstall`.
+
+WRAP OPTIONS:
+  --listen <addr>  Address the temporary proxy uses (default 127.0.0.1:8787;
+                   config [serve] listen). An already-running tokpress proxy is
+                   reused and left running.
+  --command <exe>  Launch this executable instead of searching PATH for the
+                   tool (useful for wrappers and tests).
+  --no-start-proxy Do not start a proxy; only inject env/config and launch.
+  -- <args...>     Pass the remaining arguments to the tool.
+  wrap is session-scoped: it never installs the login service and never writes
+  persistent environment variables. Durable tool config edits are backed up
+  under the private tokpress state directory and restored on exit; `unwrap`
+  restores them if the wrapper was killed.
 
 TRIM OPTIONS:
   --kind <kind>   Force a compressor: auto, cargo, test, search, install, diff,
@@ -164,6 +187,8 @@ enum Command {
     Uninstall(UninstallArgs),
     Doctor(DoctorArgs),
     Install(InstallArgs),
+    Wrap(WrapArgs),
+    Unwrap(UnwrapArgs),
     Trim(TrimArgs),
     Count(CountArgs),
     Serve(ServeArgs),
@@ -263,6 +288,20 @@ struct InstallArgs {
     listen: Option<String>,
     start: Option<bool>,
     no_commands: bool,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct WrapArgs {
+    tool: Option<String>,
+    listen: Option<String>,
+    command: Option<String>,
+    start_proxy: Option<bool>,
+    args: Vec<String>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct UnwrapArgs {
+    tool: Option<String>,
 }
 
 /// Environment-variable defaults, read once per command.
@@ -375,6 +414,8 @@ pub fn run<R: Read, W: Write, E: Write>(
         Ok(Command::Uninstall(args)) => run_uninstall(&args, stdout, stderr),
         Ok(Command::Doctor(args)) => run_doctor(&args, &config, stdout, stderr),
         Ok(Command::Install(args)) => run_install(&args, &config, stdout, stderr),
+        Ok(Command::Wrap(args)) => run_wrap(&args, &config, stdout, stderr),
+        Ok(Command::Unwrap(args)) => run_unwrap(&args, stdout, stderr),
         Ok(Command::Trim(args)) => run_trim(&args, &config, stdin, stdout, stderr),
         Ok(Command::Count(args)) => run_count(&args, stdin, stdout, stderr),
         Ok(Command::Serve(args)) => run_serve(&args, &config, stderr),
@@ -545,6 +586,73 @@ fn run_install<W: Write, E: Write>(
         }
         Err(message) => {
             let _ = writeln!(stderr, "error: install failed: {message}");
+            1
+        }
+    }
+}
+
+fn run_wrap<W: Write, E: Write>(
+    args: &WrapArgs,
+    config: &Config,
+    stdout: &mut W,
+    stderr: &mut E,
+) -> i32 {
+    let Some(name) = args.tool.as_deref() else {
+        let _ = writeln!(stderr, "error: wrap requires a tool name");
+        return 2;
+    };
+    let Some(tool) = Tool::parse(name) else {
+        let _ = writeln!(
+            stderr,
+            "error: unknown tool `{name}` for wrap (supported: {})",
+            wrap::supported_tools_text()
+        );
+        let _ = writeln!(
+            stderr,
+            "hint: Cursor cannot be launched from a terminal; `tokpress wrap cursor` prints its base URLs."
+        );
+        return 2;
+    };
+    let listen = args
+        .listen
+        .clone()
+        .unwrap_or_else(|| config.serve.listen.clone());
+    let options = WrapOptions {
+        listen,
+        command: args.command.clone(),
+        args: args.args.clone(),
+        start_proxy: args.start_proxy.unwrap_or(true),
+    };
+    match wrap::wrap(tool, &options, stdout, stderr) {
+        Ok(outcome) => outcome.exit_code,
+        Err(message) => {
+            let _ = writeln!(stderr, "error: wrap failed: {message}");
+            1
+        }
+    }
+}
+
+fn run_unwrap<W: Write, E: Write>(args: &UnwrapArgs, stdout: &mut W, stderr: &mut E) -> i32 {
+    let Some(name) = args.tool.as_deref() else {
+        let _ = writeln!(stderr, "error: unwrap requires a tool name");
+        return 2;
+    };
+    let Some(tool) = Tool::parse(name) else {
+        let _ = writeln!(
+            stderr,
+            "error: unknown tool `{name}` for unwrap (supported: {})",
+            wrap::supported_tools_text()
+        );
+        let _ = writeln!(
+            stderr,
+            "hint: Cursor cannot be launched from a terminal; `tokpress wrap cursor` prints its base URLs."
+        );
+        return 2;
+    };
+    match wrap::unwrap(tool, stdout, stderr) {
+        Ok(()) => 0,
+        Err(message) => {
+            let _ = writeln!(stderr, "error: unwrap failed: {message}");
             1
         }
     }
@@ -1084,6 +1192,8 @@ fn parse(args: &[String]) -> Result<Command, String> {
         "uninstall" | "remove" => parse_uninstall(&args[1..]),
         "doctor" => parse_doctor(&args[1..]),
         "install" => parse_install(&args[1..]),
+        "wrap" => parse_wrap(&args[1..]),
+        "unwrap" => parse_unwrap(&args[1..]),
         other => Err(format!("unknown command `{other}`")),
     }
 }
@@ -1289,6 +1399,77 @@ fn parse_install(args: &[String]) -> Result<Command, String> {
         i += 1;
     }
     Ok(Command::Install(parsed))
+}
+
+fn parse_unwrap(args: &[String]) -> Result<Command, String> {
+    let mut parsed = UnwrapArgs::default();
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            other if other.starts_with('-') => {
+                return Err(format!("unknown option `{other}` for unwrap"));
+            }
+            other => {
+                if parsed.tool.is_some() {
+                    return Err(format!(
+                        "unwrap accepts one tool name, unexpected `{other}`"
+                    ));
+                }
+                parsed.tool = Some(other.to_string());
+            }
+        }
+    }
+    Ok(Command::Unwrap(parsed))
+}
+
+fn parse_wrap(args: &[String]) -> Result<Command, String> {
+    let mut parsed = WrapArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--" => {
+                parsed.args.extend(args[i + 1..].iter().cloned());
+                break;
+            }
+            "--no-start-proxy" => parsed.start_proxy = Some(false),
+            "--start-proxy" => parsed.start_proxy = Some(true),
+            "--listen" => {
+                i += 1;
+                parsed.listen = Some(option_value(args, i, "--listen")?.to_string());
+            }
+            "--command" => {
+                i += 1;
+                parsed.command = Some(option_value(args, i, "--command")?.to_string());
+            }
+            _ if arg.starts_with("--listen=") => {
+                parsed.listen = Some(arg["--listen=".len()..].to_string());
+            }
+            _ if arg.starts_with("--command=") => {
+                parsed.command = Some(arg["--command=".len()..].to_string());
+            }
+            other if other.starts_with('-') => {
+                return Err(format!("unknown option `{other}` for wrap"));
+            }
+            other => {
+                if parsed.tool.is_some() {
+                    return Err(format!(
+                        "wrap accepts one tool name; put tool arguments after `--` (unexpected `{other}`)"
+                    ));
+                }
+                parsed.tool = Some(other.to_string());
+            }
+        }
+        i += 1;
+    }
+    if parsed.tool.is_none() {
+        return Err(format!(
+            "wrap requires a tool name (supported: {})",
+            wrap::supported_tools_text()
+        ));
+    }
+    Ok(Command::Wrap(parsed))
 }
 
 fn parse_serve(args: &[String]) -> Result<Command, String> {
@@ -1639,6 +1820,56 @@ mod tests {
             parse(&args(&["trim", "--kind=install"])),
             parse(&args(&["trim", "--kind", "install"]))
         );
+    }
+
+    #[test]
+    fn parses_wrap_tool_options_and_passthrough_args() {
+        assert_eq!(
+            parse(&args(&[
+                "wrap",
+                "claude",
+                "--listen",
+                "127.0.0.1:9999",
+                "--command",
+                "/tmp/fake-claude",
+                "--no-start-proxy",
+                "--",
+                "--model",
+                "fast"
+            ])),
+            Ok(Command::Wrap(WrapArgs {
+                tool: Some("claude".to_string()),
+                listen: Some("127.0.0.1:9999".to_string()),
+                command: Some("/tmp/fake-claude".to_string()),
+                start_proxy: Some(false),
+                args: args(&["--model", "fast"]),
+            }))
+        );
+        assert_eq!(
+            parse(&args(&["wrap", "opencode", "--listen=127.0.0.1:8788"])),
+            Ok(Command::Wrap(WrapArgs {
+                tool: Some("opencode".to_string()),
+                listen: Some("127.0.0.1:8788".to_string()),
+                ..WrapArgs::default()
+            }))
+        );
+    }
+
+    #[test]
+    fn wrap_and_unwrap_reject_missing_or_extra_arguments() {
+        assert!(parse(&args(&["wrap"])).is_err());
+        assert!(parse(&args(&["wrap", "claude", "extra"])).is_err());
+        assert!(parse(&args(&["wrap", "claude", "--bogus"])).is_err());
+        let (code, _, err) = execute(&["unwrap"], b"");
+        assert_eq!(code, 2);
+        assert!(String::from_utf8_lossy(&err).contains("requires a tool name"));
+        assert_eq!(
+            parse(&args(&["unwrap", "codex"])),
+            Ok(Command::Unwrap(UnwrapArgs {
+                tool: Some("codex".to_string()),
+            }))
+        );
+        assert!(parse(&args(&["unwrap", "codex", "goose"])).is_err());
     }
 
     #[test]

@@ -33,6 +33,9 @@ That one command is the recommended path:
 
 It is safe to run twice: existing output is rewritten only when it differs.
 
+Prefer not to install anything persistent? `tokpress wrap <tool>` points one tool at a
+temporary proxy for a single session (see method 2 below) and undoes its changes on exit.
+
 | Variable / client | Local base URL |
 | --- | --- |
 | `OPENAI_BASE_URL`, `OPENAI_API_BASE` | `http://127.0.0.1:8787/v1` |
@@ -73,13 +76,43 @@ Other software and your own settings are left alone. A second uninstall reports
 | # | Method | Command |
 | --- | --- | --- |
 | 1 | One-command setup (recommended) | `tokpress setup` |
-| 2 | Persistent service only | `tokpress install` |
-| 3 | Foreground proxy + manual base URL | `tokpress serve` and set the URL yourself |
-| 4 | Rust crate API (library/SDK) | depend on the `tokpress` crate |
-| 5 | Pipe filter, no proxy | `tokpress trim` |
+| 2 | Session-scoped wrapper | `tokpress wrap opencode` (or `claude`, `codex`, `cline`, `aider`, `continue`, `goose`) |
+| 3 | Persistent service only | `tokpress install` |
+| 4 | Foreground proxy + manual base URL | `tokpress serve` and set the URL yourself |
+| 5 | Rust crate API (library/SDK) | depend on the `tokpress` crate |
+| 6 | Pipe filter, no proxy | `tokpress trim` |
 
-Session-scoped `tokpress wrap`/`tokpress unwrap` is the next milestone (M7b); until
-then use `tokpress setup` or the foreground `tokpress serve` path.
+### Session-scoped wrapping and unwrapping
+
+Use `wrap` when you want tokpress for one session without installing a background
+service or changing anything permanently (a container, a shared machine, a quick
+experiment):
+
+```sh
+tokpress wrap codex                 # start a temporary proxy, then launch Codex
+tokpress wrap aider -- --model gpt-4o-mini   # pass arguments after `--`
+tokpress wrap opencode --listen 127.0.0.1:9000
+```
+
+`wrap` starts a session proxy if nothing answers `/health` on the listen address,
+injects base URLs into the tool's process tree (OpenAI, Anthropic, OpenRouter, Gemini,
+Groq, DeepSeek and Together variables), and launches the tool. Session-only changes are
+undone when the tool exits:
+
+* A proxy that `wrap` started is stopped again; a proxy that was already running is left
+  alone and reused.
+* Durable config edits (for example Cline's `openAiBaseUrl`) are backed up under the
+  private tokpress state directory and restored byte for byte. Continue gets a temporary
+  `CONTINUE_GLOBAL_DIR` instead of a rewritten user config.
+* No login service is installed and no persistent environment variables are changed.
+
+If the wrapper is killed, `tokpress unwrap <tool>` restores the recorded files. Running
+`wrap` for the same tool also restores a stale session first, so recovery is automatic.
+`wrap` works with `opencode`, `claude`, `codex`, `cline`, `aider`, `continue` and
+`goose`. Cursor cannot be launched from a terminal, so `tokpress wrap cursor` prints the
+base URLs to paste into Cursor's settings. An unknown tool name exits non-zero and lists
+the supported tools. See `tokpress --help` for `--command`, `--no-start-proxy` and the
+other wrap options.
 
 Useful setup flags: `--listen <addr>` (also `[serve] listen`), `--no-env`,
 `--no-tools`, `--no-start` (write files but do not enable/start the service),
