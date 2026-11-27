@@ -13,6 +13,7 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 - [x] Layer 1 extension: non-Rust test reports (pytest, `go test`, Jest/Vitest) via `--kind test`
 - [x] Layer 1 extension: grep/ripgrep result lists via `--kind search` (path regrouping, diagnostics verbatim)
 - [x] Layer 1 extension: package-manager install logs (npm, pip, Yarn, pnpm) via `--kind install`
+- [x] M12 Layer 1 extension: container build/pull/push logs (Docker, BuildKit, Compose, Podman) via `--kind container` (requested 2026-11-28)
 - [x] M7 Easy setup for beginners: one-command `tokpress setup` (background service, base-URL env, auto-config of known tools), `tokpress uninstall` / `tokpress setup --undo`, and `tokpress doctor`. Also expose the persistent-service command (`tokpress install` or `tokpress service install`).
 - [x] M7b Session wrap: `tokpress wrap <tool>` / `tokpress unwrap <tool>` (opencode, claude, codex, cline, aider, continue, goose; Cursor gets printed instructions)
 - [x] M8 Packaging and install methods: npm package `tokpress` (per-platform optionalDependencies + thin JS launcher), `cargo install tokpress`, curl|sh and PowerShell install scripts, Homebrew formula/tap, and release binaries for linux/mac/windows on x64 and arm64. Document the Rust crate API.
@@ -210,6 +211,30 @@ Acceptance:
   `cargo test --workspace`, and `cargo clippy --workspace --all-targets -- -D warnings`.
   Update this file with what was fixed.
 
+### M12 — Layer 1 extension: container build and image-transfer logs
+
+Requested 2026-11-28 after M0–M11 were complete.
+
+Acceptance (all met):
+
+- A new `--kind container` compressor auto-detects Docker/BuildKit, `docker compose build`,
+  `docker pull`/`push`, classic builder and Podman/buildah output. Detection needs a real
+  container-tool marker plus at least two removable progress lines, so application logs that
+  merely mention Docker stay with the generic log compressor.
+- Only transient progress is removed (layer download/extract/verify meters, waiting/already
+  existing layers, internal build-definition/metadata loading, cache-hit banners, `DONE`
+  timings, intermediate image/container IDs, export-layer progress, Podman signature and
+  blob-copy lines, per-layer push status). A counted marker at the top reports the total removed
+  (BuildKit interleaves single progress lines between retained steps, so one marker keeps the
+  saving instead of spending it on per-run markers).
+- Dockerfile `Step N/M : ...` / `STEP N/M: ...` instructions, compose `=> [...]` steps,
+  BuildKit command output, warnings, compiler/test diagnostics, `file:line` locations,
+  `ERROR` / `failed to solve` / `exit code`, final image tags and `Digest:` / `Status:` lines
+  are kept verbatim. Rust/Python tracebacks inside build output get the stack-trace cleanup.
+- Tests use project-written fixtures (`docker_build_output.txt`, `docker_build_success.txt`,
+  `docker_pull_output.txt`), unit + CLI + benchmark floors, and a negative test proving a
+  Docker-mentioning application log is not reclassified.
+
 ## Owner review follow-ups (requested 2026-11-26, completed 2026-11-27)
 - [x] Auto-detection validates JSON before selecting JSON, keeps cargo/test output with embedded
   snapshot diffs on the cargo compressor, and only auto-selects diff for input that starts as a
@@ -233,6 +258,37 @@ Acceptance:
   Entries retain their recorded Unix timestamp; exports contain only labels, sizes and counts.
 
 ## Log
+- 2026-11-28: **M12 complete — container build and image-transfer logs (owner-requested).**
+  Added a `container` compressor and `--kind container` (also accepted by TOML
+  `trim.kind` and `TOKPRESS_KIND`) for Docker/BuildKit, `docker compose build`,
+  classic `docker build`, `docker pull`/`push` and Podman/buildah output. It removes
+  only transient progress: internal build-definition/`.dockerignore`/metadata loading,
+  transferring/resolve lines, layer download/extract/verify meters and waiting or
+  already-existing layers, cache-hit banners, `DONE` timings, intermediate image and
+  container IDs, export-layer progress, Podman signature/blob-copy lines and
+  per-layer push status. A counted marker at the top reports the total removed
+  (BuildKit interleaves single progress lines between retained steps, so per-run
+  markers would spend the saving). Dockerfile `Step N/M : ...` and
+  `STEP N/M: ...` instructions, compose `=> [...]` steps, BuildKit command
+  output, warnings, compiler/test diagnostics, `ERROR` / `failed to solve` /
+  `exit code`, final tags, `writing image`/`naming to` and `Digest:`/`Status:`
+  lines are kept verbatim; Rust/Python tracebacks embedded in build output still
+  get stack-trace cleanup. Detection requires a strong container marker plus at least two removable
+  progress lines, so Docker-mentioning application logs remain generic logs. Auto-
+  detection runs before cargo/test (a build step can contain their output) while
+  JSON and diff keep precedence. New project-written fixtures
+  `docker_build_output.txt` (BuildKit failure), `docker_build_success.txt` and
+  `docker_pull_output.txt` back unit tests, CLI tests (auto, forced kind, unknown-text
+  pass-through, Docker-mentioning log negative case) and benchmark floors. Measured
+  with `cargo run --release --example bench`: build failure 354 → 275 tokens
+  (−22.3%), successful multi-stage build 456 → 253 (−44.5%), pull 248 → 54
+  (−78.2%); full corpus **6,034 → 3,966 estimated tokens (−34.3%)** and
+  **23,977 → 15,832 bytes (−34.0%)**. Suite now has **386 tests** (275 unit,
+  2 benchmark, 31 CLI, 20 packaging, 21 proxy, 11 release, 8 setup, 1 smoke,
+  5 transparent, 11 wrap, 1 doctest). `cargo fmt --all --check`,
+  `cargo build --workspace`, `cargo test --workspace`, clippy with `-D warnings`
+  and `sh scripts/test-all.sh` (including the loopback e2e) are green; fixtures use
+  fake data only and no secrets are printed or stored.
 - 2026-11-28: **M11 complete — deep audit and production readiness.** Audited the proxy
   server (header forwarding, hop-by-hop filtering, body limits, streaming flush, keep-alive),
   cache-prefix protection, conversation pruning, config/env precedence, setup/uninstall
@@ -649,13 +705,16 @@ Acceptance:
     `cargo clippy --workspace --all-targets -- -D warnings`.
 
 ## Next
-- All numbered milestones are complete. Future work should be explicitly requested by the
-  owner; do not start unnumbered follow-up work on your own.
+- All numbered milestones (M0–M12) are complete. Future work should be explicitly requested by
+  the owner; do not start unnumbered follow-up work on your own.
+- Candidates if the owner asks for more (in rough order of value): exact tokenizer support behind
+  the existing estimator, provider-reported usage accounting/calibration for `stats`, and an
+  optional Python SDK built on the HTTP API. None is started.
 - For a release, bump `VERSION.md`, the workspace crate version, the npm packages and
   `Formula/tokpress.rb` together, push to `main`, and let the workflow build the six targets,
   tag `vX.Y.Z`, attach archives/checksums, and publish npm/crates.io only when the optional
   tokens exist.
 - Keep `sh scripts/test-all.sh`, the full suite, the measured-savings floors in
-  `tests/bench.rs`, the secret-free stats assertions and the release-policy tests green.
-  Re-run `cargo run --release --example bench` after any compressor change and update the
-  measured numbers in README/ROADMAP with the real output.
+  `tests/bench.rs` (including the container fixtures), the secret-free stats assertions and the
+  release-policy tests green. Re-run `cargo run --release --example bench` after any compressor
+  change and update the measured numbers in README/ROADMAP with the real output.

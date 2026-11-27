@@ -1,0 +1,25 @@
+latest: Pulling from library/postgres
+a2abf6c4d29d: Pulling fs layer
+7d2b0f0e1c2d: Pulling fs layer
+9c1e5d8a7b6f: Pulling fs layer
+4e3d2c1b0a9f: Pulling fs layer
+a2abf6c4d29d: Waiting
+7d2b0f0e1c2d: Waiting
+9c1e5d8a7b6f: Downloading [====>       ]  1.2MB/16.4MB
+4e3d2c1b0a9f: Downloading [>           ]  512kB/5.8MB
+a2abf6c4d29d: Downloading [=========>  ]  8.1MB/16.4MB
+a2abf6c4d29d: Verifying Checksum
+a2abf6c4d29d: Download complete
+7d2b0f0e1c2d: Extracting [===>        ]  2.1MB/12.0MB
+7d2b0f0e1c2d: Extracting [==========> ]  11.8MB/12.0MB
+9c1e5d8a7b6f: Downloading [============]  16.4MB/16.4MB
+9c1e5d8a7b6f: Download complete
+4e3d2c1b0a9f: Extracting [=====>      ]  1.9MB/5.8MB
+4e3d2c1b0a9f: Already exists
+a2abf6c4d29d: Pull complete
+7d2b0f0e1c2d: Pull complete
+9c1e5d8a7b6f: Pull complete
+4e3d2c1b0a9f: Pull complete
+Digest: sha256:9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f0e9d8c7b6a5f4e3d2c1b0a9f8e
+Status: Downloaded newer image for postgres:latest
+docker.io/library/postgres:latest

@@ -7,7 +7,7 @@ and LLM APIs (OpenAI-compatible and Anthropic-compatible, streaming included). Y
 the base URL. It also works as a **CLI filter** (`cargo test 2>&1 | tokpress trim`).
 
 Layers:
-1. Tool output trimming (build/test logs, package-manager install logs, grep results, git diffs, stack traces, JSON, repeated lines, ANSI noise), keeping errors intact.
+1. Tool output trimming (build/test logs, package-manager install logs, container build/pull logs, grep results, git diffs, stack traces, JSON, repeated lines, ANSI noise), keeping errors intact.
 2. Conversation pruning (old large tool results become short stubs; repeated file reads are deduplicated).
 3. Cache-friendly ordering (stable prompt prefixes stay byte-identical so provider prompt caching hits).
 4. Measurement (tokens before/after per request, `tokpress stats`).
@@ -319,12 +319,14 @@ steps. See [packaging/README.md](packaging/README.md#release-workflow).
 
 ```sh
 # Compress whatever a tool printed. Auto-detects cargo output, pytest / go test /
-# Jest reports, npm / pip / Yarn / pnpm install logs, grep/ripgrep results,
-# diffs, JSON, Rust/Python stack traces, and generic logs.
+# Jest reports, npm / pip / Yarn / pnpm install logs, Docker/BuildKit/Podman
+# build and image-transfer logs, grep/ripgrep results, diffs, JSON, Rust/Python
+# stack traces, and generic logs.
 cargo test 2>&1 | tokpress trim
 pytest 2>&1 | tokpress trim --kind test
 npm install 2>&1 | tokpress trim
 pip install -r requirements.txt 2>&1 | tokpress trim --kind install
+docker build . 2>&1 | tokpress trim --kind container
 rg -n "fetch_user" src | tokpress trim
 git diff | tokpress trim --kind diff
 curl -s localhost:8080/api | tokpress trim --kind json
@@ -356,7 +358,10 @@ its full path. Package-manager install logs keep every `WARN`/`ERR!`/`ERROR`/`WA
 deprecation and peer-dependency notice, collected package, existing installation, dependency
 summary and final result; only transient progress (registry fetches, cache hits, download
 meters, step banners, spinner frames, release notices) is replaced by a counted marker, and a
-failed registry fetch with an HTTP 4xx/5xx status is retained as diagnostic context.
+failed registry fetch with an HTTP 4xx/5xx status is retained as diagnostic context. Container
+build/pull logs keep every Dockerfile step, BuildKit command output, warning or compiler
+diagnostic, failing instruction and final image tag/digest; only layer meters, cache banners,
+internal loading, export-layer progress and intermediate IDs are counted and removed.
 
 `trim` never makes output larger in estimated tokens or bytes: if compression cannot help (or
 the input is malformed, unknown, or not UTF-8), the original text is passed through unchanged.
@@ -639,6 +644,9 @@ includes two inputs that layer 1 deliberately cannot shrink, so the total is not
 | `grep_output.txt` | search | 339 → 283 | 16.5% | 1353 → 1131 | 16.4% |
 | `npm_install_output.txt` | install | 692 → 223 | 67.8% | 2739 → 890 | 67.5% |
 | `pip_install_output.txt` | install | 657 → 323 | 50.8% | 2538 → 1291 | 49.1% |
+| `docker_build_output.txt` | container | 354 → 275 | 22.3% | 1413 → 1100 | 22.2% |
+| `docker_build_success.txt` | container | 456 → 253 | 44.5% | 1824 → 1009 | 44.7% |
+| `docker_pull_output.txt` | container | 248 → 54 | 78.2% | 991 → 214 | 78.4% |
 | `git_diff.txt` | diff | 365 → 309 | 15.3% | 1457 → 1234 | 15.3% |
 | `rust_backtrace.txt` | stacktrace | 200 → 100 | 50.0% | 799 → 400 | 49.9% |
 | `python_traceback.txt` | stacktrace | 173 → 78 | 54.9% | 691 → 311 | 55.0% |
@@ -647,7 +655,7 @@ includes two inputs that layer 1 deliberately cannot shrink, so the total is not
 | `pretty.json` | json | 59 → 44 | 25.4% | 233 → 175 | 24.9% |
 | `invalid.json` | log (unchanged) | 15 → 15 | 0.0% | 60 → 60 | 0.0% |
 | `repeated_file_read.txt` | log (unchanged) | 479 → 479 | 0.0% | 1913 → 1913 | 0.0% |
-| **Total** | | **4976 → 3384** | **32.0%** | **19749 → 13509** | **31.6%** |
+| **Total** | | **6034 → 3966** | **34.3%** | **23977 → 15832** | **34.0%** |
 
 Layer-2 pruning and repeated-read deduplication are measured separately in the M4 notes in
 [ROADMAP.md](ROADMAP.md); layer 3 intentionally claims no token savings, only byte-identical
@@ -702,9 +710,11 @@ Status: M1 (CLI filter), M2 (OpenAI-compatible proxy), M3 (Anthropic-compatible 
 (conversation pruning + repeated-read dedup), M5 (cache-friendly ordering), M6 (stats, config
 docs, client usage, measured benchmark), M7 (one-command setup, doctor, uninstall), M7b
 (session wrap/unwrap), M8 (packaging and install methods), M9 (`VERSION.md` + release workflow),
-M10 (optional transparent mode) and M11 (deep audit and production readiness) complete. Layer 1
-additionally handles pytest, `go test`, Jest/Vitest reports (the `test` compressor), grep/ripgrep
-result lists (the `search` compressor) and npm/pip/Yarn/pnpm install logs (the `install`
-compressor), with the savings measured in the table above.
+M10 (optional transparent mode), M11 (deep audit and production readiness) and M12
+(container build/pull/push logs) complete. Layer 1 additionally handles pytest, `go test`,
+Jest/Vitest reports (the `test` compressor), grep/ripgrep result lists (the `search`
+compressor), npm/pip/Yarn/pnpm install logs (the `install` compressor) and
+Docker/BuildKit/Compose/Podman build and image-transfer logs (the `container` compressor),
+with the savings measured in the table above.
 
 License: Apache-2.0.

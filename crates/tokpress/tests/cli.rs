@@ -24,6 +24,8 @@ const JEST: &str = include_str!("fixtures/jest_output.txt");
 const GREP: &str = include_str!("fixtures/grep_output.txt");
 const NPM_INSTALL: &str = include_str!("fixtures/npm_install_output.txt");
 const PIP_INSTALL: &str = include_str!("fixtures/pip_install_output.txt");
+const DOCKER_BUILD: &str = include_str!("fixtures/docker_build_output.txt");
+const DOCKER_PULL: &str = include_str!("fixtures/docker_pull_output.txt");
 
 fn run(args: &[&str], input: &[u8]) -> Output {
     run_with(args, input, &[])
@@ -389,6 +391,65 @@ fn install_kind_can_be_forced_and_unknown_text_passes_through() {
     let log = run(&["trim"], generic);
     assert!(log.status.success());
     assert_eq!(log.stdout, generic);
+}
+
+#[test]
+fn container_logs_are_compressed_and_keep_failures_and_digests() {
+    let build = run(&["trim", "--stats"], DOCKER_BUILD.as_bytes());
+    assert!(build.status.success());
+    let text = stdout(&build);
+    assert!(
+        stderr(&build).contains("kind=container"),
+        "{}",
+        stderr(&build)
+    );
+    assert!(!text.contains("[internal] load build definition"));
+    assert!(!text.contains("transferring dockerfile"));
+    assert!(!text.contains("resolve docker.io"));
+    assert!(!text.contains("#4 CACHED"));
+    assert!(text.contains("container progress line(s) omitted"));
+    assert!(text.contains("#3 [1/6] FROM docker.io/library/node:20-alpine"));
+    assert!(text.contains(
+        "src/server.ts(42,18): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'."
+    ));
+    assert!(text.contains(
+        "ERROR: failed to solve: process \"/bin/sh -c npm run build\" did not complete successfully: exit code: 1"
+    ));
+    assert!(text.len() < DOCKER_BUILD.len(), "output must be smaller");
+
+    let pull = run(&["trim", "--stats"], DOCKER_PULL.as_bytes());
+    assert!(pull.status.success());
+    let text = stdout(&pull);
+    assert!(
+        stderr(&pull).contains("kind=container"),
+        "{}",
+        stderr(&pull)
+    );
+    assert!(!text.contains("Waiting"));
+    assert!(!text.contains("Downloading ["));
+    assert!(!text.contains("Pull complete"));
+    assert!(text.contains("Digest: sha256:"));
+    assert!(text.contains("Status: Downloaded newer image for postgres:latest"));
+    assert!(text.len() < DOCKER_PULL.len(), "output must be smaller");
+}
+
+#[test]
+fn container_kind_can_be_forced_and_unknown_text_passes_through() {
+    let forced = run(&["trim", "--kind", "container"], DOCKER_BUILD.as_bytes());
+    assert!(forced.status.success());
+    let text = stdout(&forced);
+    assert!(!text.contains("transferring dockerfile"));
+    assert!(text.contains("ERROR: failed to solve:"));
+
+    let unknown = run(&["trim", "--kind", "container"], b"just a plain line\n");
+    assert!(unknown.status.success());
+    assert_eq!(stdout(&unknown), "just a plain line\n");
+
+    // An application log that mentions Docker is not container build output.
+    let app = b"INFO docker socket connected\nINFO serving\n";
+    let log = run(&["trim"], app);
+    assert!(log.status.success());
+    assert_eq!(log.stdout, app);
 }
 
 #[test]
