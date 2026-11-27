@@ -6,25 +6,7 @@
 
 use serde_json::{Map, Value};
 
-use crate::compress::{self, Options};
-use crate::tokens;
-
-/// Result of compressing a request body.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BodyCompression {
-    /// The new request body (valid JSON, compact serialisation).
-    pub text: String,
-    /// Estimated tokens before compression.
-    pub before_tokens: usize,
-    /// Estimated tokens after compression.
-    pub after_tokens: usize,
-    /// Request body size before compression.
-    pub before_bytes: usize,
-    /// Request body size after compression.
-    pub after_bytes: usize,
-    /// Number of tool/function text fields that actually shrank.
-    pub tool_outputs: usize,
-}
+use super::body::{compress_text, compressed_json, BodyCompression};
 
 /// Which OpenAI-compatible request shape a path uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,26 +46,7 @@ pub fn compress_request_body(path: &str, body: &str) -> Option<BodyCompression> 
         Endpoint::Responses => compress_responses(&mut value),
         Endpoint::Other => 0,
     };
-    if tool_outputs == 0 {
-        return None;
-    }
-
-    let text = serde_json::to_string(&value).ok()?;
-    let before_tokens = tokens::estimate(body);
-    let after_tokens = tokens::estimate(&text);
-    let before_bytes = body.len();
-    let after_bytes = text.len();
-    if text == body || after_tokens >= before_tokens || after_bytes >= before_bytes {
-        return None;
-    }
-    Some(BodyCompression {
-        text,
-        before_tokens,
-        after_tokens,
-        before_bytes,
-        after_bytes,
-        tool_outputs,
-    })
+    compressed_json(body, &value, tool_outputs)
 }
 
 fn compress_chat(root: &mut Value) -> usize {
@@ -163,16 +126,6 @@ fn compress_part(object: &mut Map<String, Value>) -> usize {
     match object.get_mut("text") {
         Some(Value::String(text)) => compress_text(text) as usize,
         _ => 0,
-    }
-}
-
-fn compress_text(text: &mut String) -> bool {
-    let outcome = compress::compress(text, &Options::default());
-    if outcome.trimmed {
-        *text = outcome.text;
-        true
-    } else {
-        false
     }
 }
 

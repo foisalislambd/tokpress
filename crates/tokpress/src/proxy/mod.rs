@@ -1,10 +1,11 @@
-//! Design layer 1 applied to LLM HTTP traffic (milestone M2).
+//! Design layer 1 applied to LLM HTTP traffic (milestones M2 and M3).
 //!
 //! `tokpress serve` runs a local HTTP proxy. Requests are forwarded to a
 //! configurable upstream with headers (including API keys) untouched. For
-//! OpenAI-compatible chat and responses requests, tool/function result text is
-//! run through the same conservative compressors as `tokpress trim` before it
-//! goes upstream. Streaming responses are passed through chunk by chunk.
+//! OpenAI-compatible chat/responses and Anthropic-compatible messages requests,
+//! tool result text is run through the same conservative compressors as
+//! `tokpress trim` before it goes upstream. Streaming responses are passed
+//! through chunk by chunk.
 //!
 //! Safety rules:
 //!
@@ -13,6 +14,8 @@
 //! * Request and response bodies, headers and credentials are never logged.
 //! * An upstream failure produces a clear `502` instead of a broken request.
 
+mod anthropic;
+mod body;
 mod openai;
 mod server;
 
@@ -32,7 +35,7 @@ pub struct ProxyConfig {
     /// appended verbatim, so `/v1/chat/completions` becomes
     /// `<upstream>/v1/chat/completions`.
     pub upstream: String,
-    /// Apply layer-1 compression to tool/function results in request bodies.
+    /// Apply layer-1 compression to tool results in supported request bodies.
     pub compress: bool,
     /// Largest accepted request body in bytes. Larger requests get a `413`.
     pub max_body_bytes: usize,

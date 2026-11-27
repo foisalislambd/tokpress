@@ -24,7 +24,7 @@ USAGE:
 COMMANDS:
   trim    Read stdin, write compressed text to stdout.
   count   Read stdin, print the estimated token count.
-  serve   Run the local OpenAI-compatible HTTP proxy.
+  serve   Run the local OpenAI/Anthropic-compatible HTTP proxy.
 
 TRIM OPTIONS:
   --kind <kind>   Force a compressor: auto, cargo, diff, json, stacktrace, log

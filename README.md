@@ -46,33 +46,38 @@ Errors, failing test names, panic messages, exception types and `file:line` loca
 preserved by design; removed runs are replaced with `[tokpress: N ... omitted]` markers.
 `trim` and `count` reject stdin larger than 16 MiB (16,777,216 bytes) to bound memory use.
 
-## Local OpenAI-compatible proxy (available now)
+## Local HTTP proxy: OpenAI + Anthropic (available now)
 
 ```sh
 # Listen locally and forward to OpenAI (the default upstream).
 tokpress serve --stats
 
-# Or select another OpenAI-compatible upstream and local address.
+# Or select an Anthropic or other compatible upstream and local address.
+tokpress serve --upstream https://api.anthropic.com --stats
 tokpress serve --listen 127.0.0.1:8787 --upstream https://api.example.com
 ```
 
 Point the client's base URL at `http://127.0.0.1:8787/v1`. The proxy supports
-`/v1/chat/completions`, `/v1/responses`, and `/v1/models`; other paths are forwarded unchanged.
-Both ordinary responses and streaming SSE responses are passed through, with streamed chunks
-flushed as they arrive. API keys, other end-to-end headers, and query strings are forwarded to
-the upstream and are never logged.
+`/v1/chat/completions`, `/v1/responses`, `/v1/models`, and Anthropic `/v1/messages`; other paths
+are forwarded unchanged. Both ordinary responses and streaming SSE responses are passed through,
+with streamed chunks flushed as they arrive. Anthropic event streams (including `message_start`,
+content-block deltas, and `message_stop`) are forwarded without rewriting. API keys, other
+end-to-end headers, and query strings are forwarded to the upstream and are never logged.
 
-On supported chat/responses requests, only tool/function result text is compressed. Invalid
-JSON, unsupported request shapes, and requests that would not shrink are forwarded byte for
-byte. Use `--no-compress` to disable rewriting completely. Request bodies are capped at 16 MiB
-by default (`--max-body-bytes <n>`); `TOKPRESS_LISTEN`, `TOKPRESS_UPSTREAM`, and
-`TOKPRESS_MAX_BODY_BYTES` provide environment-variable defaults. `GET /health` is a local health
-check and does not contact the upstream.
+On supported OpenAI requests, only tool/function result text is compressed. On Anthropic messages
+requests, only string `tool_result` content and text blocks inside `tool_result` content arrays
+are compressed. System prompts, ordinary messages, tool definitions, tool-use inputs, images,
+documents, `cache_control` markers, and other fields are left semantically untouched. Invalid JSON,
+unsupported request shapes, and requests that would not shrink are forwarded byte for byte. Use
+`--no-compress` to disable rewriting completely. Request bodies are capped at 16 MiB by default
+(`--max-body-bytes <n>`); `TOKPRESS_LISTEN`, `TOKPRESS_UPSTREAM`, and `TOKPRESS_MAX_BODY_BYTES`
+provide environment-variable defaults. `GET /health` is a local health check and does not contact
+the upstream.
 
 Token estimates use a documented heuristic (ASCII ≈ 4 characters/token, non-ASCII one token
 per code point); an exact tokenizer may be added later.
 
-Status: M1 (CLI filter) and M2 (OpenAI-compatible proxy) complete. See
-[ROADMAP.md](ROADMAP.md) for upcoming Anthropic proxy and pruning work.
+Status: M1 (CLI filter), M2 (OpenAI-compatible proxy), and M3 (Anthropic-compatible proxy)
+complete. See [ROADMAP.md](ROADMAP.md) for upcoming conversation pruning and cache-ordering work.
 
 License: Apache-2.0.

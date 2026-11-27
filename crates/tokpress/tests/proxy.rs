@@ -1,4 +1,4 @@
-//! Integration tests for the local proxy (milestone M2).
+//! Integration tests for the local proxy (milestones M2 and M3).
 //!
 //! All upstreams are loopback mock servers written here. No real network calls
 //! and no real credentials: the fake key below exists only to prove headers are
@@ -16,6 +16,32 @@ use tokpress::proxy::{Proxy, ProxyConfig};
 
 const CARGO: &str = include_str!("fixtures/cargo_test_output.txt");
 const FAKE_KEY: &str = "sk-test-tokpress-not-real";
+const ANTHROPIC_FAKE_KEY: &str = "ant-test-tokpress-not-real";
+
+const ANTHROPIC_FIRST_EVENT: &[u8] = br#"event: message_start
+data: {"type":"message_start","message":{"id":"msg_anthropic_test","type":"message","role":"assistant","model":"claude-test","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":1}}}
+
+"#;
+
+const ANTHROPIC_REMAINING_EVENTS: &[u8] = br#"event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+event: ping
+data: {"type":"ping"}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Done"}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0}
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":2}}
+
+event: message_stop
+data: {"type":"message_stop"}
+
+"#;
 
 struct MockRequest {
     method: String,
@@ -381,6 +407,36 @@ fn chat_request(tool_content: &str, stream: bool) -> String {
             {"role": "system", "content": "You are a terse assistant."},
             {"role": "user", "content": "run the tests"},
             {"role": "tool", "tool_call_id": "call_1", "content": tool_content}
+        ],
+        "stream": stream
+    })
+    .to_string()
+}
+
+fn anthropic_request(tool_content: &str, stream: bool) -> String {
+    json!({
+        "model": "claude-test",
+        "max_tokens": 128,
+        "system": [{
+            "type": "text",
+            "text": "You are a terse assistant.",
+            "cache_control": {"type": "ephemeral"}
+        }],
+        "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "run the tests"}]},
+            {"role": "assistant", "content": [{
+                "type": "tool_use",
+                "id": "toolu_1",
+                "name": "shell",
+                "input": {"command": "cargo test"}
+            }]},
+            {"role": "user", "content": [{
+                "type": "tool_result",
+                "tool_use_id": "toolu_1",
+                "is_error": true,
+                "content": tool_content,
+                "cache_control": {"type": "ephemeral"}
+            }]}
         ],
         "stream": stream
     })
@@ -901,6 +957,166 @@ fn streams_sse_events_as_they_arrive() {
     assert!(text.contains("\"hel\""), "{text}");
     assert!(text.contains("\"lo\""), "{text}");
     assert!(text.contains("data: [DONE]"), "{text}");
+
+    mock.join().expect("mock thread");
+    proxy.finish();
+}
+
+#[test]
+fn anthropic_tool_results_compress_and_preserve_headers_and_errors() {
+    let (mock_address, mock) = spawn_mock(|request, mut stream| {
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.path, "/v1/messages?trace=1");
+        assert_eq!(request.header("x-api-key"), Some(ANTHROPIC_FAKE_KEY));
+        assert_eq!(request.header("anthropic-version"), Some("2023-06-01"));
+        assert_eq!(request.header("anthropic-beta"), Some("tools-2024-05-16"));
+        assert_eq!(request.header("x-request-id"), Some("req-anthropic-1"));
+
+        let body: Value = serde_json::from_slice(&request.body).expect("forwarded JSON");
+        let content = body["messages"][2]["content"][0]["content"]
+            .as_str()
+            .expect("tool result content is a string");
+        assert!(content.len() < CARGO.len(), "tool result must shrink");
+        assert!(!content.contains("Compiling proc-macro2"));
+        assert!(content.contains("error[E0425]: cannot find value `missing` in this scope"));
+        assert!(content.contains("test tests::test_div_zero ... FAILED"));
+        assert!(content.contains("test result: FAILED. 5 passed; 1 failed"));
+        assert!(content.contains("src/lib.rs:5:9"));
+        assert!(content.contains("attempt to divide by zero"));
+        assert_eq!(body["model"], "claude-test");
+        assert_eq!(body["max_tokens"], 128);
+        assert_eq!(body["system"][0]["text"], "You are a terse assistant.");
+        assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(body["messages"][0]["content"][0]["text"], "run the tests");
+        assert_eq!(body["messages"][1]["content"][0]["type"], "tool_use");
+        assert_eq!(
+            body["messages"][1]["content"][0]["input"]["command"],
+            "cargo test"
+        );
+        assert_eq!(body["messages"][2]["content"][0]["tool_use_id"], "toolu_1");
+        assert_eq!(body["messages"][2]["content"][0]["is_error"], true);
+        assert_eq!(
+            body["messages"][2]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+        assert_eq!(body["stream"], false);
+
+        respond(
+            &mut stream,
+            200,
+            "OK",
+            &[
+                ("Content-Type", "application/json"),
+                ("request-id", "req-anthropic-1"),
+            ],
+            br#"{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}"#,
+        );
+    });
+
+    let proxy = start_proxy(format!("http://{mock_address}"), true, true);
+    let body = anthropic_request(CARGO, false);
+    let mut client = send_request(
+        proxy.address,
+        "POST",
+        "/v1/messages?trace=1",
+        &[
+            ("Content-Type", "application/json"),
+            ("X-Api-Key", ANTHROPIC_FAKE_KEY),
+            ("Anthropic-Version", "2023-06-01"),
+            ("Anthropic-Beta", "tools-2024-05-16"),
+            ("X-Request-Id", "req-anthropic-1"),
+        ],
+        body.as_bytes(),
+    );
+    let raw = read_all(&mut client);
+    let (status, headers, response_body) = parse_response(&raw);
+    assert_eq!(status, 200);
+    assert_eq!(
+        header_value(&headers, "request-id"),
+        Some("req-anthropic-1")
+    );
+    assert_eq!(
+        response_body,
+        br#"{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}"#
+    );
+
+    mock.join().expect("mock thread");
+    let logs = proxy.finish().join("\n");
+    assert!(logs.contains("POST /v1/messages tool output"), "{logs}");
+    assert!(logs.contains("tokens"), "{logs}");
+    assert!(logs.contains("bytes"), "{logs}");
+    assert!(!logs.contains(ANTHROPIC_FAKE_KEY), "API keys never logged");
+    assert!(
+        !logs.contains("x-api-key"),
+        "header names need not be logged"
+    );
+    assert!(!logs.contains("cargo test"), "request bodies never logged");
+}
+
+#[test]
+fn anthropic_sse_events_stream_as_they_arrive_without_rewriting() {
+    let (sender, receiver) = mpsc::channel::<()>();
+    let (mock_address, mock) = spawn_mock(move |request, mut stream| {
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.path, "/v1/messages");
+        let body: Value = serde_json::from_slice(&request.body).expect("forwarded JSON");
+        assert_eq!(body["stream"], true);
+        let content = body["messages"][2]["content"][0]["content"]
+            .as_str()
+            .expect("tool result content");
+        assert!(content.len() < CARGO.len());
+        assert!(content.contains("error[E0425]"));
+        assert!(content.contains("src/lib.rs:5:9"));
+        assert!(content.contains("attempt to divide by zero"));
+
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+        )
+        .expect("write Anthropic SSE headers");
+        write_chunk(&mut stream, ANTHROPIC_FIRST_EVENT);
+
+        // Receiving this signal proves the proxy flushed message_start before
+        // the upstream had sent any of the remaining events.
+        receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("proxy streamed the first Anthropic event without buffering");
+        write_chunk(&mut stream, ANTHROPIC_REMAINING_EVENTS);
+        stream.write_all(b"0\r\n\r\n").expect("finish chunked body");
+        stream.flush().expect("flush Anthropic SSE");
+    });
+
+    let proxy = start_proxy(format!("http://{mock_address}"), true, false);
+    let body = anthropic_request(CARGO, true);
+    let mut client = send_request(
+        proxy.address,
+        "POST",
+        "/v1/messages",
+        &[
+            ("Content-Type", "application/json"),
+            ("X-Api-Key", ANTHROPIC_FAKE_KEY),
+            ("Anthropic-Version", "2023-06-01"),
+        ],
+        body.as_bytes(),
+    );
+
+    let mut received = Vec::new();
+    read_until_contains(&mut client, &mut received, b"msg_anthropic_test");
+    sender.send(()).expect("tell mock to continue");
+    received.extend_from_slice(&read_all(&mut client));
+
+    let (status, headers, response_body) = parse_response(&received);
+    assert_eq!(status, 200);
+    assert_eq!(
+        header_value(&headers, "content-type"),
+        Some("text/event-stream")
+    );
+    assert_eq!(header_value(&headers, "cache-control"), Some("no-cache"));
+    let expected = [ANTHROPIC_FIRST_EVENT, ANTHROPIC_REMAINING_EVENTS].concat();
+    assert_eq!(
+        response_body, expected,
+        "SSE events must pass through verbatim"
+    );
 
     mock.join().expect("mock thread");
     proxy.finish();
