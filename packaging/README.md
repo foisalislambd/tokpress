@@ -1,8 +1,16 @@
 # Packaging and release layout
 
 This directory is the single source of truth for release targets. Binaries are
-built by the M9 GitHub Actions matrix and attached to GitHub Releases; **no
+built by the GitHub Actions release matrix and attached to GitHub Releases; **no
 binary is ever committed to git**.
+
+The release version lives in [`../VERSION.md`](../VERSION.md). Its first
+non-empty, non-comment line is the semver value; `scripts/version.sh` reads and
+validates it. `VERSION.md` is the single source of truth: keep the workspace
+crate version, the npm packages (`npm/tokpress`, every
+`npm/platforms/tokpress-*` package and their `optionalDependencies`) and
+`Formula/tokpress.rb` in sync with it. `crates/tokpress/tests/release.rs`
+enforces that sync and tests the release policy.
 
 ## Targets
 
@@ -20,11 +28,13 @@ and the packaging tests.
 
 ## Asset names
 
-For every target the release carries exactly two files:
+For every target the release carries two files, plus one aggregated
+`SHA256SUMS` covering all of them:
 
 ```text
 tokpress-<target>.tar.gz          # tokpress[-.exe], LICENSE, NOTICE, README.md
 tokpress-<target>.tar.gz.sha256   # "<sha256>  tokpress-<target>.tar.gz"
+SHA256SUMS                        # all six checksum lines, for `sha256sum -c`
 ```
 
 Names are unversioned so GitHub's
@@ -87,17 +97,52 @@ cargo install tokpress
 ```
 
 The crate is publishable: `crates/tokpress/Cargo.toml` carries the description,
-license, repository, readme, keywords, categories and `rust-version`. The M9
+license, repository, readme, keywords, categories and `rust-version`. The release
 workflow runs `cargo publish` only when `CARGO_REGISTRY_TOKEN` is present.
 
-## Release checklist for M9
+## Release workflow
 
-1. Bump the crate version, `npm/tokpress/package.json`, every platform
-   package, `optionalDependencies`, and `VERSION.md`.
-2. Run `scripts/update-homebrew.sh --version <X.Y.Z>`.
-3. Build and package all six targets with `scripts/package-release.sh`.
-4. Collect the `.sha256` files, create the `vX.Y.Z` tag and GitHub Release.
-5. `scripts/pack-npm.sh --release-dir <assets>` then publish npm and crates.io
-   only if their tokens are configured.
-6. Never commit `dist/`, binaries, npm tarballs or generated `LICENSE` copies
+`.github/workflows/release.yml` runs on every push to `main` (and can be
+triggered manually). It is intentionally gated by a tested version policy:
+
+1. The `version` job reads `VERSION.md` with `scripts/version.sh read`, finds
+   the greatest existing `vX.Y.Z` tag with `scripts/version.sh latest`, and asks
+   `scripts/version.sh decide` whether the version is **strictly greater**.
+   Same, lower or malformed versions never release; the workflow still succeeds
+   for same/lower.
+2. The `check` job always runs `cargo fmt --all --check`,
+   `cargo clippy --workspace --all-targets -- -D warnings` and
+   `cargo test --workspace`.
+3. When the version increased, the `build` job builds and packages all six
+   targets from `packaging/targets.json`, and the `release` job runs only when
+   both `check` and every matrix build passed.
+4. The `release` job creates and pushes tag `vX.Y.Z`, then creates the GitHub
+   Release with the six archives, their `.sha256` files and an aggregated
+   `SHA256SUMS`. Re-running the job is safe: an existing tag/release is reused
+   and assets are re-uploaded with `--clobber`.
+
+### Optional publishing secrets
+
+Publishing never blocks a release. Add either repository secret to enable the
+matching step; when it is absent that step is skipped:
+
+| Secret | Publishes |
+| --- | --- |
+| `CARGO_REGISTRY_TOKEN` | `cargo publish --locked --package tokpress` |
+| `NPM_TOKEN` | all six platform packages, then the `tokpress` launcher |
+
+The workflow writes the npm token only to a private temporary `.npmrc`; it is
+never echoed. Never commit tokens or `.npmrc` files.
+
+## Release checklist
+
+1. Bump the workspace version in `Cargo.toml`, every npm package version and
+   `optionalDependencies`, `Formula/tokpress.rb` and `VERSION.md`.
+2. Run `scripts/update-homebrew.sh --version <X.Y.Z>` to rewrite the formula
+   version and tag.
+3. Locally verify `sh scripts/version.sh read` and `sh scripts/version.sh decide
+   <X.Y.Z> <latest-tag>`; commit and push to `main`.
+4. The release workflow builds the six targets, creates `vX.Y.Z`, attaches the
+   archives/checksums, and publishes npm/crates.io only if their tokens exist.
+5. Never commit `dist/`, binaries, npm tarballs or generated `LICENSE` copies
    under `npm/`.

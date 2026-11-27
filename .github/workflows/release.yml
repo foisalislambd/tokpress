@@ -1,0 +1,220 @@
+name: release
+
+# Release policy lives in scripts/version.sh and is covered by
+# crates/tokpress/tests/release.rs. A tag and GitHub Release are created only
+# when VERSION.md is strictly newer than the greatest existing `vX.Y.Z` tag and
+# every check/build job succeeds. A missing npm or crates.io token only skips
+# that publish step; the workflow still succeeds.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: decide release version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.policy.outputs.version }}
+      tag: ${{ steps.policy.outputs.tag }}
+      release: ${{ steps.policy.outputs.release }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Read VERSION.md and compare with the latest tag
+        id: policy
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(sh scripts/version.sh read)
+          # Ask the tested version script for the greatest existing tag, so
+          # ordering is real semver rather than shell string comparison.
+          latest=$(git tag --list 'v*' | sh scripts/version.sh latest)
+          release=$(sh scripts/version.sh decide "$version" "${latest:-}")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          if [ -n "$latest" ]; then
+            echo "VERSION.md is $version; greatest tag is $latest; release=$release"
+          else
+            echo "VERSION.md is $version; no release tag exists yet; release=$release"
+          fi
+
+  check:
+    name: format, clippy, tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: cargo fmt
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: cargo test
+        run: cargo test --workspace
+
+  build:
+    name: build ${{ matrix.target }}
+    needs: [version, check]
+    if: needs.version.outputs.release == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+          - target: aarch64-apple-darwin
+            os: macos-15
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build release binary
+        shell: bash
+        run: cargo build --release --locked --package tokpress --target "${{ matrix.target }}"
+
+      - name: Package archive and checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${{ matrix.target }}" in
+            *windows*) bin="target/${{ matrix.target }}/release/tokpress.exe" ;;
+            *) bin="target/${{ matrix.target }}/release/tokpress" ;;
+          esac
+          sh scripts/package-release.sh \
+            --target "${{ matrix.target }}" \
+            --bin "$bin" \
+            --out dist \
+            --version "${{ needs.version.outputs.version }}"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tokpress-${{ matrix.target }}
+          path: |
+            dist/tokpress-${{ matrix.target }}.tar.gz
+            dist/tokpress-${{ matrix.target }}.tar.gz.sha256
+          if-no-files-found: error
+
+  release:
+    name: tag and publish v${{ needs.version.outputs.version }}
+    needs: [version, check, build]
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Verify VERSION.md is in sync with the packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ needs.version.outputs.version }}"
+          [ "$(sh scripts/version.sh read)" = "$version" ] || {
+            echo "VERSION.md changed during the run" >&2
+            exit 1
+          }
+          formula=$(sed -n 's/^  version "\(.*\)"$/\1/p' Formula/tokpress.rb)
+          [ "$formula" = "$version" ] || {
+            echo "Formula/tokpress.rb is '$formula' but VERSION.md is '$version'" >&2
+            exit 1
+          }
+
+      - name: Create and push the release tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${{ needs.version.outputs.tag }}"
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "Tag $tag already exists."
+          else
+            git tag "$tag" "$GITHUB_SHA"
+            git push origin "$tag"
+          fi
+
+      - name: Create the GitHub Release with binaries and checksums
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${{ needs.version.outputs.tag }}"
+          version="${{ needs.version.outputs.version }}"
+          (cd dist && cat ./*.sha256 > SHA256SUMS)
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/*.tar.gz dist/*.sha256 dist/SHA256SUMS --clobber
+          else
+            gh release create "$tag" \
+              --title "tokpress v$version" \
+              --generate-notes \
+              dist/*.tar.gz dist/*.sha256 dist/SHA256SUMS
+          fi
+
+      - name: Publish the crate to crates.io when a token is available
+        if: ${{ secrets.CARGO_REGISTRY_TOKEN != '' }}
+        shell: bash
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: cargo publish --locked --package tokpress
+
+      - name: Publish the npm packages when a token is available
+        if: ${{ secrets.NPM_TOKEN != '' }}
+        shell: bash
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          npmrc="${RUNNER_TEMP}/npmrc"
+          trap 'rm -f "$npmrc"' EXIT
+          # The token is written to a private file and never echoed.
+          (umask 077 && printf '//registry.npmjs.org/:_authToken=%s\n' "$NODE_AUTH_TOKEN" > "$npmrc")
+          umask 022
+          export NPM_CONFIG_USERCONFIG="$npmrc"
+          sh scripts/pack-npm.sh --release-dir dist
+          for package in npm/platforms/*; do
+            (cd "$package" && npm publish --access public)
+          done
+          (cd npm/tokpress && npm publish --access public)

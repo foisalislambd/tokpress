@@ -77,6 +77,13 @@ checksum, extract `tokpress` (or `tokpress.exe` on Windows) and put it on your
 `PATH`. Supported targets are Linux, macOS and Windows on x64 and arm64; asset
 names are listed in [packaging/README.md](packaging/README.md).
 
+Release versions live in [`VERSION.md`](VERSION.md), the single source of truth.
+A push to `main` creates a `vX.Y.Z` tag and release only when that version is
+strictly newer than the greatest existing tag and every format, clippy, test and
+build job passes. The optional `NPM_TOKEN` / `CARGO_REGISTRY_TOKEN` secrets
+enable npm and crates.io publishing; without them the workflow skips those
+steps. See [packaging/README.md](packaging/README.md#release-workflow).
+
 ## Quick start for beginners
 
 ```sh
