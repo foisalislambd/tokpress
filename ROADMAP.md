@@ -13,6 +13,202 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 - [x] Layer 1 extension: non-Rust test reports (pytest, `go test`, Jest/Vitest) via `--kind test`
 - [x] Layer 1 extension: grep/ripgrep result lists via `--kind search` (path regrouping, diagnostics verbatim)
 - [x] Layer 1 extension: package-manager install logs (npm, pip, Yarn, pnpm) via `--kind install`
+- [ ] M7 Easy setup for beginners: one-command `tokpress setup` (background service, base-URL env, auto-config of known tools), `tokpress uninstall` / `tokpress setup --undo`, and `tokpress doctor`. Also expose the persistent-service command (`tokpress install` or `tokpress service install`).
+- [ ] M7b Session wrap: `tokpress wrap <tool>` / `tokpress unwrap <tool>` (opencode, claude, codex, cline, aider, continue, goose; Cursor gets printed instructions)
+- [ ] M8 Packaging and install methods: npm package `tokpress` (per-platform optionalDependencies + thin JS launcher), `cargo install tokpress`, curl|sh and PowerShell install scripts, Homebrew formula/tap, and release binaries for linux/mac/windows on x64 and arm64. Document the Rust crate API.
+- [ ] M9 Root `VERSION.md` + GitHub Actions release workflow (tag `vX.Y.Z` and a GitHub release only when the version increases and fmt/clippy/test/build all pass; skip npm/crates.io publish gracefully when a token is absent)
+- [ ] M10 Optional transparent mode (local CA + DNS/hosts redirect for apps that ignore env vars; opt-in, per-host, skip pinned apps, secure CA key, clean rollback)
+- [ ] M11 Deep audit and production readiness: fix any design/security/reliability issue, e2e test script, CI, README "Quick start for beginners" documenting every setup method with the easiest first, production-readiness checklist
+
+## Upcoming milestones (M7–M11)
+
+Owner-requested work, in this order. Pick the next unchecked milestone, or the next
+coherent chunk of it if it is large (suggested chunks are listed under each milestone).
+Do not start unnumbered follow-up work while any of these is unchecked. Do not edit
+AGENTS.md, LICENSE, or NOTICE. Adding `.github/workflows` and npm packaging files is
+allowed and expected for M8–M9. Do not change GitHub billing or repository settings.
+Never commit binaries or files ≥ 1 MB. Never print, echo or log API keys or tokens
+(redact as `***`). Compression and proxy code must stay original (no RTK / Headroom /
+LLMLingua source); setup UX may offer Headroom-like *methods* (setup, wrap, serve,
+install, library, trim) but the implementation is our own. `tokpress serve` and
+`tokpress trim` already work — keep them working and document them, do not rewrite
+them from scratch.
+
+README and docs must present every method, easiest first, with `tokpress setup` as
+the recommended path:
+
+1. `tokpress setup` (recommended, one command)
+2. `tokpress wrap` / `tokpress unwrap` (one session)
+3. `tokpress install` / persistent background service
+4. `tokpress serve` plus a manual base URL (already available)
+5. library / SDK (Rust crate API now; optional npm/Python SDK later)
+6. `tokpress trim` (already available; pipe filter, no proxy)
+
+### M7 — Easy setup, doctor, uninstall
+
+Goal: a non-technical ("vibe coder") user installs tokpress and runs `tokpress setup`
+once. After that, their AI tools send traffic through the local proxy with no extra
+per-app setup.
+
+Acceptance:
+
+- `tokpress setup` is the default, recommended command.
+  - Installs a background service that starts the proxy on login/boot: systemd user
+    unit on Linux, launchd on macOS, Windows service or Startup task.
+  - Sets user-level environment variables (system-level only if the user opted in and
+    has permission) so clients point at the local proxy:
+    `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, and the usual OpenRouter / Gemini /
+    compatible variables. Document the exact URLs, including that OpenAI-style clients
+    typically need `http://127.0.0.1:8787/v1` while Anthropic SDKs use the root
+    `http://127.0.0.1:8787`.
+  - Auto-writes config for known tools that need a file, not only env: at least
+    opencode, Claude Code, Cline, Continue, and Aider. Back up every file that is
+    changed, and restore it on uninstall.
+  - One proxy process routes upstream by the original provider (Host, path, or a
+    stored route table) so a single local listener can serve OpenAI, Anthropic,
+    OpenRouter and similar APIs.
+  - Idempotent: running `setup` twice is safe and does not duplicate services or
+    corrupt config.
+- `tokpress uninstall` and `tokpress setup --undo` restore everything exactly: stop
+  and remove the service tokpress installed, unset only the env vars tokpress set,
+  restore backed-up tool configs, and leave other software untouched. This rollback
+  must be tested.
+- `tokpress doctor` reports the binary, service state, listen address, env vars, tool
+  configs, and (if the proxy is running) a local health check. It never prints keys
+  or tokens.
+- `tokpress install` (or `tokpress service install` if the `install` subcommand is
+  too easy to confuse with `trim --kind install`) installs or enables only the
+  persistent background service, without rewriting tool configs. `tokpress setup`
+  may call this internally. Document both. Do not break the existing foreground
+  `tokpress serve` path.
+- Tests (Linux at least): point writers at a temp HOME / XDG / fake unit directory
+  so CI does not need a real systemd, launchd, or admin session. Prove setup writes
+  the unit, env and tool config; doctor distinguishes missing vs healthy state;
+  uninstall restores prior env and config bytes exactly; setup is idempotent;
+  setup after uninstall works again; secrets never appear in logs or doctor output;
+  existing `serve` tests still pass.
+
+Suggested cycle chunks, in this order: (1) CLI + Linux systemd user unit + doctor +
+uninstall, (2) env vars + multi-provider routing + tool auto-config, (3) macOS
+launchd and Windows service/startup parity. Start the beginner README section as
+soon as chunk 1 lands; keep `tokpress setup` first.
+
+### M7b — Session wrap / unwrap
+
+Headroom-style, session-scoped alternative for users who do not want a login service.
+
+Acceptance:
+
+- `tokpress wrap <tool>` starts the proxy if it is not already running, injects env
+  and/or a temporary config for that tool, and launches the tool. When the tool
+  exits, session-only changes are undone (process-tree env is enough; if a config
+  file was edited, unwrap or process-exit cleanup must restore it).
+- `tokpress unwrap <tool>` restores that tool's previous config if wrap left a
+  durable file change.
+- Supported launchers in this milestone: `opencode`, `claude`, `codex`, `cline`,
+  `aider`, `continue`, `goose`.
+- Cursor (and any tool that cannot be launched this way): print clear copy-paste
+  instructions for the base URL and do not silently fail.
+- Unknown tool name: non-zero exit, a short list of supported tools, and the Cursor
+  hint.
+- Session-scoped only: wrap must not permanently change login/system env or install
+  the background service (that is `setup`'s job).
+- Tests with fake tool binaries and temp configs for at least two tools, plus the
+  Cursor-instructions path and the unknown-tool error. Never print secrets.
+- README documents wrap/unwrap as method 2, after `tokpress setup`.
+
+### M8 — Packaging and install methods
+
+Acceptance:
+
+- npm package named `tokpress`, in the esbuild/biome style: a thin JS launcher plus
+  per-platform `optionalDependencies` that supply the prebuilt binary. Do not
+  commit binaries or other files ≥ 1 MB to git; binaries are attached to GitHub
+  Releases (M9) and the npm wrapper downloads or unpacks the matching one.
+- `cargo install tokpress` works from this crate (the crate should be publishable;
+  the actual crates.io upload is M9 when a token is present).
+- A `curl | sh` script and a PowerShell install script: detect OS and arch, download
+  the matching release binary, place it on PATH, then tell the user to run
+  `tokpress setup`.
+- A Homebrew formula or tap.
+- Release binary matrix (built in M9, packaged here): linux, macOS, Windows × x64
+  and arm64.
+- Document the existing Rust crate API for library/SDK users. An optional thin npm
+  and/or Python SDK may be added later and must not block this milestone.
+- README install section lists every method, with the beginner-friendly one-liner
+  or `npm install -g tokpress` first, then cargo, then Homebrew.
+
+Suggested cycle chunks: (1) release-binary layout + curl|sh and PowerShell scripts,
+(2) npm package + launcher, (3) Homebrew formula and crate-API docs.
+
+### M9 — VERSION.md and release workflow
+
+Acceptance:
+
+- Add a root `VERSION.md` whose first non-empty, non-comment line is the semver
+  `X.Y.Z` (a leading `v` is normalized). Keep it in sync with the crate version, or
+  make one of them the single source of truth and document which.
+- A GitHub Actions workflow on push to `main` that: reads `VERSION.md`, compares it
+  with the latest existing tag using semver, and runs `cargo fmt --all --check`,
+  `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`,
+  and the release build matrix.
+- Create tag `vX.Y.Z` and a GitHub Release with the binaries and checksums only if
+  both are true: (a) the version is strictly greater than the latest tag (same or
+  lower → no release, and the workflow still succeeds); (b) every fmt, clippy, test
+  and build job passed (any failure → no tag and no release).
+- If `NPM_TOKEN` / `CARGO_REGISTRY_TOKEN` (or the repository's equivalent secrets)
+  are present, publish to npm and crates.io. If a token is missing, skip that
+  publish gracefully; the workflow must not fail only because a publish token is
+  absent. Never print tokens.
+- Adding `.github/workflows` in this repository is allowed and required here. Do not
+  change GitHub billing, repository settings, or secrets; add the workflow file and
+  document which optional secrets enable publishing.
+- Include a dry-run or unit/script test of the version-comparison rules (greater /
+  same / lower / malformed) so the policy is not only in YAML.
+
+### M10 — Optional transparent mode
+
+Later, opt-in milestone. Not part of default `tokpress setup`.
+
+Acceptance:
+
+- Enabled only by an explicit command (for example `tokpress setup --transparent`
+  or `tokpress transparent enable`), and only for hosts the user listed.
+- A local CA is installed as trusted, and DNS/hosts or a firewall redirect is
+  applied only to those AI API hosts. All other traffic is untouched.
+- Certificate-pinned apps are skipped (not intercepted) and this limit is
+  documented.
+- The CA key is stored with tight permissions and is never logged.
+- Clean rollback: `tokpress transparent disable` and uninstall restore hosts/DNS,
+  the trust store, and service state exactly.
+- Tests cover the host policy, pinned-app skip, and rollback without requiring a
+  real system CA install in CI (use a fake trust/hosts directory).
+
+### M11 — Deep audit and production readiness
+
+Start only after M7, M7b, M8 and M9 are done. If M10 is still open it may stay
+deferred; do not block this audit on transparent mode.
+
+Acceptance:
+
+- Deep audit of security (keys, logs, file permissions, CA key if M10 landed),
+  system design, error handling, concurrency, streaming, cache-prefix stability,
+  config/env, setup/uninstall rollback, wrap session isolation, and docs.
+- Fix every problem found, including design issues. Do not weaken or delete tests.
+- Add `scripts/test-all.sh` (or equivalent) that runs fmt, clippy, the workspace
+  tests, and an e2e path: start a loopback mock upstream, run `tokpress serve`
+  (and, where it can be tested without root, setup/doctor/uninstall against a fake
+  prefix), and assert a compressed request plus a pass-through or rollback case.
+  CI must run this script.
+- README has a "Quick start for beginners" section first, documents every setup
+  method in the order listed above, keeps measured savings up to date, and shows
+  exact `setup` / `uninstall` / `wrap` / `doctor` examples.
+- A production-readiness checklist in the README or docs: the usual cargo checks,
+  the release workflow, secret redaction, rollback, supported OS, and known limits
+  (including Cursor/Copilot subscription traffic and certificate pinning).
+- Stay green on `cargo fmt --all --check`, `cargo build --workspace`,
+  `cargo test --workspace`, and `cargo clippy --workspace --all-targets -- -D warnings`.
+  Update this file with what was fixed.
 
 ## Owner review follow-ups (requested 2026-11-26, completed 2026-11-27)
 - [x] Auto-detection validates JSON before selecting JSON, keeps cargo/test output with embedded
@@ -37,6 +233,14 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
   Entries retain their recorded Unix timestamp; exports contain only labels, sizes and counts.
 
 ## Log
+- 2026-11-27: **Roadmap extended with M7–M11 (owner request).** Added beginner-friendly
+  easy setup (`tokpress setup`, doctor, uninstall, persistent service), session
+  `wrap`/`unwrap` (M7b), packaging (npm, cargo, curl|sh, PowerShell, Homebrew,
+  release binaries), `VERSION.md` plus a GitHub release workflow, optional later
+  transparent mode, and a final deep audit / production-readiness milestone.
+  README must document every method with `tokpress setup` first. Details are under
+  "Upcoming milestones" above. These items are unchecked; implementation is left
+  for later cycles.
 - 2026-11-27: **package-manager install-log compression complete (next layer-1 chunk).** All
   milestones and owner follow-ups were already ticked, so this is the next coherent chunk of
   layer 1: `tokpress trim` now auto-detects npm, pip, Yarn (classic and Berry step banners) and
@@ -251,9 +455,9 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
     `cargo clippy --workspace --all-targets -- -D warnings`.
 
 ## Next
-- M1–M6, the stats filtering/export follow-up and the non-Rust test-report, grep search and
-  package-manager install compressors are complete. Next is owner review; keep the full suite, the
-  measured-savings floors in `tests/bench.rs` and the secret-free stats assertions green. Remaining
-  candidate follow-ups (not started, no commitment): optional exact tokenizer and release
-  packaging. Re-run `cargo run --release --example bench` after any compressor change and update
-  the measured numbers in README/ROADMAP with the real output.
+- Start M7 (easy `tokpress setup`, then the remaining M7 chunks, then M7b wrap/unwrap,
+  then M8–M11 in order). Do not start unnumbered follow-up work while these milestones
+  are unchecked. Keep the full suite, the measured-savings floors in `tests/bench.rs`
+  and the secret-free stats assertions green. Re-run
+  `cargo run --release --example bench` after any compressor change and update the
+  measured numbers in README/ROADMAP with the real output.
