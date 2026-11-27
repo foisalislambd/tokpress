@@ -46,6 +46,14 @@ const CASES: &[Case] = &[
         text: include_str!("../tests/fixtures/grep_output.txt"),
     },
     Case {
+        name: "npm_install_output.txt",
+        text: include_str!("../tests/fixtures/npm_install_output.txt"),
+    },
+    Case {
+        name: "pip_install_output.txt",
+        text: include_str!("../tests/fixtures/pip_install_output.txt"),
+    },
+    Case {
         name: "git_diff.txt",
         text: include_str!("../tests/fixtures/git_diff.txt"),
     },

@@ -126,9 +126,14 @@ pub fn is_error_like(line: &str) -> bool {
     {
         return true;
     }
+    // npm prints its own diagnostic prefixes, including codes such as
+    // `ERESOLVE` that contain none of the generic signals.
+    if t.starts_with("npm err!") || t.starts_with("npm error") || t.starts_with("npm warn") {
+        return true;
+    }
     const SIGNALS: &[&str] = &[
         "error",
-        "warning",
+        "warn",
         "panic",
         "failed",
         "failure",
@@ -230,5 +235,22 @@ mod tests {
         assert!(is_error_like("--- FAIL: TestServerStart (0.02s)"));
         assert!(is_error_like("  ✕ surfaces timeout error"));
         assert!(!is_error_like("Compiling serde v1.0.0"));
+    }
+
+    #[test]
+    fn package_manager_diagnostics_are_protected() {
+        for line in [
+            "npm ERR! code ERESOLVE",
+            "npm error code ERESOLVE",
+            "npm WARN optional SKIPPING OPTIONAL DEPENDENCY: fsevents@2.3.3",
+            "npm warn deprecated inflight@1.0.6",
+            "WARN: peer dependency missing",
+            "warning \"vite@5.4.0\" has unmet peer dependency",
+        ] {
+            assert!(is_error_like(line), "{line}");
+        }
+        assert!(!is_error_like(
+            "npm http fetch GET 200 https://registry.npmjs.org/a"
+        ));
     }
 }

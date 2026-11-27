@@ -12,6 +12,7 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 - [x] M6 stats / config / docs / benchmarks (measured savings)
 - [x] Layer 1 extension: non-Rust test reports (pytest, `go test`, Jest/Vitest) via `--kind test`
 - [x] Layer 1 extension: grep/ripgrep result lists via `--kind search` (path regrouping, diagnostics verbatim)
+- [x] Layer 1 extension: package-manager install logs (npm, pip, Yarn, pnpm) via `--kind install`
 
 ## Owner review follow-ups (requested 2026-11-26, completed 2026-11-27)
 - [x] Auto-detection validates JSON before selecting JSON, keeps cargo/test output with embedded
@@ -36,6 +37,36 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
   Entries retain their recorded Unix timestamp; exports contain only labels, sizes and counts.
 
 ## Log
+- 2026-11-27: **package-manager install-log compression complete (next layer-1 chunk).** All
+  milestones and owner follow-ups were already ticked, so this is the next coherent chunk of
+  layer 1: `tokpress trim` now auto-detects npm, pip, Yarn (classic and Berry step banners) and
+  pnpm install logs, and `--kind install` forces the compressor (also accepted in `[trim] kind`,
+  `TOKPRESS_KIND` and `stats --kind` filters). Detection needs a strong ecosystem marker
+  (`npm http fetch`, `npm WARN`/`npm warn`, `Requirement already satisfied:`,
+  `Looking in indexes:`, `Successfully installed`, `Installing collected packages:`,
+  `yarn install v`, `[1/4] Resolving packages` or `Progress: resolved`) plus at least two
+  removable progress lines, so a generic log that merely says "downloading" stays with the log
+  compressor. Only transient progress is removed: successful registry fetches, npm timings/sill/verb
+  traces, release notices, spinner frames, pip download/cache/metadata/wheel-storage lines and
+  rich/tqdm meters, Yarn step banners and pnpm progress rows. Every `WARN`/`ERR!`/`ERROR`/
+  `WARNING` line, deprecation, engine mismatch, peer-dependency warning, collected package,
+  existing installation, uninstall result, dependency list and final summary survives; a registry
+  fetch with HTTP 4xx/5xx is treated as diagnostic and kept. `util::is_error_like` now protects
+  `npm ERR!`/`npm error`/`npm WARN` prefixes and bare `WARN` too, so conversation pruning uses the
+  same rules. Removed runs become a counted `[tokpress: N install progress line(s) omitted]`
+  marker, CRLF/progress overwrites are normalised, and a surviving pip traceback still goes
+  through the stack-trace rules. New fixtures `npm_install_output.txt` and
+  `pip_install_output.txt` (written for this project) are covered by unit, CLI, proxy and
+  benchmark tests, including detection negatives, forced kind, unknown pass-through, failed
+  fetches, npm/pip failure lines, kept repeat mode and never-grow checks. Real measured savings
+  with the default pipeline: npm **692 → 223 estimated tokens (−67.8%)** and **2739 → 890 bytes
+  (−67.5%)**; pip **657 → 323 (−50.8%)** and **2538 → 1291 bytes (−49.1%)**. The whole
+  16-fixture corpus now measures **4976 → 3384 estimated tokens (−32.0%)** and
+  **19749 → 13509 bytes (−31.6%)**; README table and `tests/bench.rs` floors (60% npm, 45% pip,
+  30% aggregate) match those real numbers. Suite now has **254 tests** (201 unit, 2 benchmark,
+  29 CLI, 21 proxy, 1 smoke). `cargo fmt --all --check`, `cargo build --workspace`,
+  `cargo test --workspace` and clippy with `-D warnings` are green; no secrets or credentials
+  appear in new code, fixtures or logs.
 - 2026-11-27: **grep/ripgrep search-result compression complete (next layer-1 chunk).** Finished and
   wired the in-tree `search` compressor that had been left unconnected. `tokpress trim` now
   auto-detects `path:line:content` result lists and `--kind search` forces the compressor (also
@@ -220,9 +251,9 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
     `cargo clippy --workspace --all-targets -- -D warnings`.
 
 ## Next
-- M1–M6, the stats filtering/export follow-up and the non-Rust test-report and grep search
-  compressors are complete. Next is owner review; keep the full suite, the measured-savings floors
-  in `tests/bench.rs` and the secret-free stats assertions green. Remaining candidate follow-ups
-  (not started, no commitment): optional exact tokenizer and release packaging. Re-run
-  `cargo run --release --example bench` after any compressor change and update the measured numbers
-  in README/ROADMAP with the real output.
+- M1–M6, the stats filtering/export follow-up and the non-Rust test-report, grep search and
+  package-manager install compressors are complete. Next is owner review; keep the full suite, the
+  measured-savings floors in `tests/bench.rs` and the secret-free stats assertions green. Remaining
+  candidate follow-ups (not started, no commitment): optional exact tokenizer and release
+  packaging. Re-run `cargo run --release --example bench` after any compressor change and update
+  the measured numbers in README/ROADMAP with the real output.
