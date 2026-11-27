@@ -12,7 +12,238 @@ Layers:
 3. Cache-friendly ordering (stable prompt prefixes stay byte-identical so provider prompt caching hits).
 4. Measurement (tokens before/after per request, `tokpress stats`).
 
-## Install
+## Quick start for beginners
+
+Get the binary once (the npm one-liner is shown here; every install method is
+listed under [Install the binary](#install-the-binary)):
+
+```sh
+npm install -g tokpress
+```
+
+Then run the one recommended command:
+
+```sh
+tokpress setup
+```
+
+That one command is the recommended path:
+
+1. Installs a **per-user background service** that starts the proxy on login: a
+   systemd user unit on Linux, a launchd agent on macOS, or a Startup entry on
+   Windows. It runs `tokpress serve --listen 127.0.0.1:8787`; the foreground
+   `tokpress serve` command keeps working exactly as before.
+2. Writes **base-URL environment variables** into a managed `env.sh` and sources it
+   from your shell profile (`~/.profile`, plus an existing `.bashrc`/`.zshrc`/
+   `.zprofile`). Open a new shell afterwards, or source the file.
+3. Updates the **config files** of opencode, Claude Code, Cline, Continue and Aider.
+   Every file that changes is backed up first, and user settings are merged, never
+   replaced. Invalid JSON/YAML is left untouched with a warning.
+
+It is safe to run twice: existing output is rewritten only when it differs.
+
+Prefer not to install anything persistent? `tokpress wrap <tool>` points one tool at a
+temporary proxy for a single session (see method 2 below) and undoes its changes on exit.
+
+| Variable / client | Local base URL |
+| --- | --- |
+| `OPENAI_BASE_URL`, `OPENAI_API_BASE` | `http://127.0.0.1:8787/v1` |
+| `ANTHROPIC_BASE_URL` | `http://127.0.0.1:8787` |
+| `OPENROUTER_BASE_URL`, `OPENROUTER_API_BASE` | `http://127.0.0.1:8787/openrouter/v1` |
+| `GEMINI_BASE_URL`, `GEMINI_API_BASE`, `GOOGLE_GEMINI_BASE_URL` | `http://127.0.0.1:8787/gemini/v1beta/openai` |
+| `GROQ_BASE_URL` | `http://127.0.0.1:8787/groq/v1` |
+| `DEEPSEEK_BASE_URL` | `http://127.0.0.1:8787/deepseek/v1` |
+| `TOGETHER_BASE_URL` | `http://127.0.0.1:8787/together/v1` |
+
+OpenAI-style clients need the `/v1` suffix; Anthropic SDKs use the root because they
+append `/v1/messages` themselves. One listener serves every provider: request paths
+are matched against the built-in route table (`/openai`, `/anthropic`, `/openrouter`,
+`/gemini`, `/groq`, `/deepseek`, `/together`), the matching prefix is removed and the
+rest is forwarded to that provider. Requests without a route prefix use the default
+upstream. Keys and other headers are forwarded untouched and never logged.
+
+Check the installation (binary, service state, listen address, env vars, tool
+configs, and a local `/health` check if the proxy is running):
+
+```sh
+tokpress doctor
+```
+
+The report never contains API keys or tokens. To undo everything:
+
+```sh
+tokpress uninstall          # same as: tokpress setup --undo
+```
+
+Uninstall stops and removes only the service tokpress installed, removes the managed
+env file and profile block, and restores every backed-up tool config byte for byte.
+Other software and your own settings are left alone. A second uninstall reports
+`nothing to remove`.
+
+### Setup methods, easiest first
+
+| # | Method | Command |
+| --- | --- | --- |
+| 1 | One-command setup (recommended) | `tokpress setup` |
+| 2 | Session-scoped wrapper | `tokpress wrap opencode` (or `claude`, `codex`, `cline`, `aider`, `continue`, `goose`) |
+| 3 | Persistent service only | `tokpress install` |
+| 4 | Foreground proxy + manual base URL | `tokpress serve` and set the URL yourself |
+| 5 | Rust crate API (library/SDK) | depend on the `tokpress` crate |
+| 6 | Pipe filter, no proxy | `tokpress trim` |
+
+### 1. One-command setup (recommended)
+
+This is the [Quick start](#quick-start-for-beginners) above:
+
+```sh
+tokpress setup       # service + base-URL env vars + known tool configs
+tokpress doctor      # verify every piece without printing keys
+tokpress uninstall   # undo everything, byte for byte
+```
+
+`setup` is safe to run twice. Prefer not to install anything persistent? Use
+method 2 for a single session.
+
+### 2. Session-scoped wrapping and unwrapping
+
+Use `wrap` when you want tokpress for one session without installing a background
+service or changing anything permanently (a container, a shared machine, a quick
+experiment):
+
+```sh
+tokpress wrap codex                 # start a temporary proxy, then launch Codex
+tokpress wrap aider -- --model gpt-4o-mini   # pass arguments after `--`
+tokpress wrap opencode --listen 127.0.0.1:9000
+```
+
+`wrap` starts a session proxy if nothing answers `/health` on the listen address,
+injects base URLs into the tool's process tree (OpenAI, Anthropic, OpenRouter, Gemini,
+Groq, DeepSeek and Together variables), and launches the tool. Session-only changes are
+undone when the tool exits:
+
+* A proxy that `wrap` started is stopped again; a proxy that was already running is left
+  alone and reused.
+* Durable config edits (for example Cline's `openAiBaseUrl`) are backed up under the
+  private tokpress state directory and restored byte for byte. Continue gets a temporary
+  `CONTINUE_GLOBAL_DIR` instead of a rewritten user config.
+* No login service is installed and no persistent environment variables are changed.
+
+If the wrapper is killed, `tokpress unwrap <tool>` restores the recorded files. Running
+`wrap` for the same tool also restores a stale session first, so recovery is automatic.
+`wrap` works with `opencode`, `claude`, `codex`, `cline`, `aider`, `continue` and
+`goose`. Cursor cannot be launched from a terminal, so `tokpress wrap cursor` prints the
+base URLs to paste into Cursor's settings. An unknown tool name exits non-zero and lists
+the supported tools. See `tokpress --help` for `--command`, `--no-start-proxy` and the
+other wrap options.
+
+### 3. Persistent service only
+
+Install or enable just the background service, without writing environment
+variables or touching any tool configuration:
+
+```sh
+tokpress install
+tokpress install --listen 127.0.0.1:9000
+tokpress install --no-commands --no-start   # write files, run nothing (containers/CI)
+tokpress uninstall
+```
+
+`tokpress setup` calls the same service code and adds the env vars and tool
+configs on top. Use `install` when you manage client settings yourself.
+
+### 4. Foreground proxy plus a manual base URL
+
+Run the proxy in the current terminal and point clients at it yourself:
+
+```sh
+tokpress serve --upstream https://api.openai.com --record --stats
+tokpress serve --upstream https://api.anthropic.com --record --stats
+```
+
+Then use `http://127.0.0.1:8787/v1` for OpenAI-style clients and
+`http://127.0.0.1:8787` for Anthropic SDKs. This is a good first experiment and
+needs no service; see [Local HTTP proxy](#local-http-proxy-openai--anthropic-available-now)
+and [Use with opencode, Cursor and scripts](#use-with-opencode-cursor-and-scripts).
+
+### 5. Library / Rust crate API
+
+Use the same compressors and proxy in-process from Rust:
+
+```toml
+[dependencies]
+tokpress = "0.0.1"
+```
+
+See [Library / Rust crate API](#library--rust-crate-api) for a runnable example
+and the public modules.
+
+### 6. Pipe filter, no proxy
+
+Compress one command's output through stdin/stdout, with no listener or
+configuration at all:
+
+```sh
+cargo test 2>&1 | tokpress trim
+git diff | tokpress trim --kind diff
+rg -n "fetch_user" src | tokpress trim --kind search
+```
+
+See [CLI](#cli-available-now) for every kind and opt-out flag.
+
+### Optional transparent mode (advanced, opt-in)
+
+Some applications ignore base-URL environment variables and always call
+`https://api.openai.com` or `https://api.anthropic.com` directly. Transparent mode
+redirects only the hosts you list to a local TLS listener, then forwards the
+decrypted request to the same tokpress proxy used by `setup` and `wrap`. It is
+**off by default** and is never enabled by plain `tokpress setup`.
+
+```sh
+# Usually needs sudo: it edits the hosts file and the system trust store.
+tokpress transparent enable
+tokpress transparent status
+tokpress transparent run        # foreground TLS listener on 127.0.0.1:443
+```
+
+`tokpress setup --transparent` enables it after the normal setup. Use
+`--host <host>` one or more times to replace the built-in AI host list, and
+`--port` / `--proxy` if the listener or local proxy uses non-default addresses:
+
+```sh
+tokpress transparent enable --host api.example.com --port 443 --proxy 127.0.0.1:8787
+```
+
+What it changes, and how rollback works:
+
+* A local CA is generated for the listed hosts. The private CA and leaf keys live
+  in a private `0700` state directory as `0600` files and are never logged. The
+  CA certificate is copied into the platform trust directory (on Linux
+  `/usr/local/share/ca-certificates`, refreshed with `update-ca-certificates`).
+* A clearly marked `127.0.0.1 <host>` block is added to the hosts file. The original
+  bytes are backed up first; all other hosts and lines are left untouched.
+* `tokpress transparent disable` restores the original hosts file and trust-store
+  certificate byte for byte, removes the generated keys/state and refreshes the
+  trust store. `tokpress uninstall` and `tokpress setup --undo` also run this
+  rollback, so there is no separate cleanup step.
+
+Certificate-pinned applications cannot be intercepted by a local CA. Known pinned
+hosts (`api2.cursor.sh`, `api.githubcopilot.com`, `chatgpt.com`, …) are always
+skipped, even if passed with `--host`; Cursor, Copilot and similar tools should use
+`tokpress wrap cursor` or a manual base URL instead. Transparent mode also
+advertises HTTP/1.1 only, because HTTP/2-only clients cannot be terminated this
+way; use `tokpress serve` / `wrap` for those. Tests use fake hosts and trust
+directories, so CI never installs a real CA.
+
+Useful setup flags: `--listen <addr>` (also `[serve] listen`), `--no-env`,
+`--no-tools`, `--no-start` (write files but do not enable/start the service),
+`--no-commands` (never run `systemctl`/`launchctl`; useful in containers and tests),
+and `--undo`. `TOKPRESS_SETUP_NO_COMMANDS=1` has the same effect as `--no-commands`.
+For test sandboxes the locations can be redirected with `TOKPRESS_CONFIG_DIR`,
+`TOKPRESS_STATE_DIR`, `TOKPRESS_ENV_FILE`, `TOKPRESS_PROFILE`, `TOKPRESS_SYSTEMD_DIR`,
+`TOKPRESS_LAUNCHD_DIR` and `TOKPRESS_STARTUP_DIR`, together with `HOME`,
+`XDG_CONFIG_HOME` and `XDG_STATE_HOME`.
+
+## Install the binary
 
 Every method installs the same single binary. Pick the easiest one for your
 machine; afterwards run [`tokpress setup`](#quick-start-for-beginners) once.
@@ -83,161 +314,6 @@ strictly newer than the greatest existing tag and every format, clippy, test and
 build job passes. The optional `NPM_TOKEN` / `CARGO_REGISTRY_TOKEN` secrets
 enable npm and crates.io publishing; without them the workflow skips those
 steps. See [packaging/README.md](packaging/README.md#release-workflow).
-
-## Quick start for beginners
-
-```sh
-tokpress setup
-```
-
-That one command is the recommended path:
-
-1. Installs a **per-user background service** that starts the proxy on login: a
-   systemd user unit on Linux, a launchd agent on macOS, or a Startup entry on
-   Windows. It runs `tokpress serve --listen 127.0.0.1:8787`; the foreground
-   `tokpress serve` command keeps working exactly as before.
-2. Writes **base-URL environment variables** into a managed `env.sh` and sources it
-   from your shell profile (`~/.profile`, plus an existing `.bashrc`/`.zshrc`/
-   `.zprofile`). Open a new shell afterwards, or source the file.
-3. Updates the **config files** of opencode, Claude Code, Cline, Continue and Aider.
-   Every file that changes is backed up first, and user settings are merged, never
-   replaced. Invalid JSON/YAML is left untouched with a warning.
-
-It is safe to run twice: existing output is rewritten only when it differs.
-
-Prefer not to install anything persistent? `tokpress wrap <tool>` points one tool at a
-temporary proxy for a single session (see method 2 below) and undoes its changes on exit.
-
-| Variable / client | Local base URL |
-| --- | --- |
-| `OPENAI_BASE_URL`, `OPENAI_API_BASE` | `http://127.0.0.1:8787/v1` |
-| `ANTHROPIC_BASE_URL` | `http://127.0.0.1:8787` |
-| `OPENROUTER_BASE_URL`, `OPENROUTER_API_BASE` | `http://127.0.0.1:8787/openrouter/v1` |
-| `GEMINI_BASE_URL`, `GEMINI_API_BASE`, `GOOGLE_GEMINI_BASE_URL` | `http://127.0.0.1:8787/gemini/v1beta/openai` |
-| `GROQ_BASE_URL` | `http://127.0.0.1:8787/groq/v1` |
-| `DEEPSEEK_BASE_URL` | `http://127.0.0.1:8787/deepseek/v1` |
-| `TOGETHER_BASE_URL` | `http://127.0.0.1:8787/together/v1` |
-
-OpenAI-style clients need the `/v1` suffix; Anthropic SDKs use the root because they
-append `/v1/messages` themselves. One listener serves every provider: request paths
-are matched against the built-in route table (`/openai`, `/anthropic`, `/openrouter`,
-`/gemini`, `/groq`, `/deepseek`, `/together`), the matching prefix is removed and the
-rest is forwarded to that provider. Requests without a route prefix use the default
-upstream. Keys and other headers are forwarded untouched and never logged.
-
-Check the installation (binary, service state, listen address, env vars, tool
-configs, and a local `/health` check if the proxy is running):
-
-```sh
-tokpress doctor
-```
-
-The report never contains API keys or tokens. To undo everything:
-
-```sh
-tokpress uninstall          # same as: tokpress setup --undo
-```
-
-Uninstall stops and removes only the service tokpress installed, removes the managed
-env file and profile block, and restores every backed-up tool config byte for byte.
-Other software and your own settings are left alone. A second uninstall reports
-`nothing to remove`.
-
-### Setup methods, easiest first
-
-| # | Method | Command |
-| --- | --- | --- |
-| 1 | One-command setup (recommended) | `tokpress setup` |
-| 2 | Session-scoped wrapper | `tokpress wrap opencode` (or `claude`, `codex`, `cline`, `aider`, `continue`, `goose`) |
-| 3 | Persistent service only | `tokpress install` |
-| 4 | Foreground proxy + manual base URL | `tokpress serve` and set the URL yourself |
-| 5 | Rust crate API (library/SDK) | depend on the `tokpress` crate |
-| 6 | Pipe filter, no proxy | `tokpress trim` |
-
-### Session-scoped wrapping and unwrapping
-
-Use `wrap` when you want tokpress for one session without installing a background
-service or changing anything permanently (a container, a shared machine, a quick
-experiment):
-
-```sh
-tokpress wrap codex                 # start a temporary proxy, then launch Codex
-tokpress wrap aider -- --model gpt-4o-mini   # pass arguments after `--`
-tokpress wrap opencode --listen 127.0.0.1:9000
-```
-
-`wrap` starts a session proxy if nothing answers `/health` on the listen address,
-injects base URLs into the tool's process tree (OpenAI, Anthropic, OpenRouter, Gemini,
-Groq, DeepSeek and Together variables), and launches the tool. Session-only changes are
-undone when the tool exits:
-
-* A proxy that `wrap` started is stopped again; a proxy that was already running is left
-  alone and reused.
-* Durable config edits (for example Cline's `openAiBaseUrl`) are backed up under the
-  private tokpress state directory and restored byte for byte. Continue gets a temporary
-  `CONTINUE_GLOBAL_DIR` instead of a rewritten user config.
-* No login service is installed and no persistent environment variables are changed.
-
-If the wrapper is killed, `tokpress unwrap <tool>` restores the recorded files. Running
-`wrap` for the same tool also restores a stale session first, so recovery is automatic.
-`wrap` works with `opencode`, `claude`, `codex`, `cline`, `aider`, `continue` and
-`goose`. Cursor cannot be launched from a terminal, so `tokpress wrap cursor` prints the
-base URLs to paste into Cursor's settings. An unknown tool name exits non-zero and lists
-the supported tools. See `tokpress --help` for `--command`, `--no-start-proxy` and the
-other wrap options.
-
-### Optional transparent mode (advanced, opt-in)
-
-Some applications ignore base-URL environment variables and always call
-`https://api.openai.com` or `https://api.anthropic.com` directly. Transparent mode
-redirects only the hosts you list to a local TLS listener, then forwards the
-decrypted request to the same tokpress proxy used by `setup` and `wrap`. It is
-**off by default** and is never enabled by plain `tokpress setup`.
-
-```sh
-# Usually needs sudo: it edits the hosts file and the system trust store.
-tokpress transparent enable
-tokpress transparent status
-tokpress transparent run        # foreground TLS listener on 127.0.0.1:443
-```
-
-`tokpress setup --transparent` enables it after the normal setup. Use
-`--host <host>` one or more times to replace the built-in AI host list, and
-`--port` / `--proxy` if the listener or local proxy uses non-default addresses:
-
-```sh
-tokpress transparent enable --host api.example.com --port 443 --proxy 127.0.0.1:8787
-```
-
-What it changes, and how rollback works:
-
-* A local CA is generated for the listed hosts. The private CA and leaf keys live
-  in a private `0700` state directory as `0600` files and are never logged. The
-  CA certificate is copied into the platform trust directory (on Linux
-  `/usr/local/share/ca-certificates`, refreshed with `update-ca-certificates`).
-* A clearly marked `127.0.0.1 <host>` block is added to the hosts file. The original
-  bytes are backed up first; all other hosts and lines are left untouched.
-* `tokpress transparent disable` restores the original hosts file and trust-store
-  certificate byte for byte, removes the generated keys/state and refreshes the
-  trust store. `tokpress uninstall` and `tokpress setup --undo` also run this
-  rollback, so there is no separate cleanup step.
-
-Certificate-pinned applications cannot be intercepted by a local CA. Known pinned
-hosts (`api2.cursor.sh`, `api.githubcopilot.com`, `chatgpt.com`, …) are always
-skipped, even if passed with `--host`; Cursor, Copilot and similar tools should use
-`tokpress wrap cursor` or a manual base URL instead. Transparent mode also
-advertises HTTP/1.1 only, because HTTP/2-only clients cannot be terminated this
-way; use `tokpress serve` / `wrap` for those. Tests use fake hosts and trust
-directories, so CI never installs a real CA.
-
-Useful setup flags: `--listen <addr>` (also `[serve] listen`), `--no-env`,
-`--no-tools`, `--no-start` (write files but do not enable/start the service),
-`--no-commands` (never run `systemctl`/`launchctl`; useful in containers and tests),
-and `--undo`. `TOKPRESS_SETUP_NO_COMMANDS=1` has the same effect as `--no-commands`.
-For test sandboxes the locations can be redirected with `TOKPRESS_CONFIG_DIR`,
-`TOKPRESS_STATE_DIR`, `TOKPRESS_ENV_FILE`, `TOKPRESS_PROFILE`, `TOKPRESS_SYSTEMD_DIR`,
-`TOKPRESS_LAUNCHD_DIR` and `TOKPRESS_STARTUP_DIR`, together with `HOME`,
-`XDG_CONFIG_HOME` and `XDG_STATE_HOME`.
 
 ## CLI (available now)
 
@@ -577,13 +653,58 @@ Layer-2 pruning and repeated-read deduplication are measured separately in the M
 [ROADMAP.md](ROADMAP.md); layer 3 intentionally claims no token savings, only byte-identical
 prefixes.
 
+## Production readiness checklist
+
+Use this list before deploying tokpress or cutting a release:
+
+- **Cargo gates.** `cargo fmt --all --check`, `cargo build --workspace`,
+  `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings`
+  must all pass. `sh scripts/test-all.sh` runs them in that order.
+- **End-to-end gate.** The same script starts a loopback mock upstream and
+  `tokpress serve`, proves that a cargo tool result is compressed while its error
+  and failing-test lines survive, proves that invalid JSON and credentials are
+  forwarded untouched, and runs `setup` → `doctor` → `uninstall` against a
+  disposable prefix with byte-for-byte rollback assertions. CI runs the script on
+  every push to `main`.
+- **Release workflow.** `VERSION.md` is the single source of truth. A push to
+  `main` tags and releases only when the version is strictly greater than the
+  latest `vX.Y.Z` tag and every check passes; the six platform archives,
+  checksums and `SHA256SUMS` are attached to the GitHub release. npm and
+  crates.io publishing run only when `NPM_TOKEN` / `CARGO_REGISTRY_TOKEN` exist,
+  and tokens are never echoed.
+- **Secret redaction.** API keys and `Authorization` headers are forwarded to the
+  upstream untouched but never logged, stored in stats, written to configs or
+  printed by `doctor`. The stats store contains only timestamps, labels, sizes
+  and counts and is created as a private `0600` file on Unix. Tests use fake keys
+  only and assert that no output contains them.
+- **Rollback.** `tokpress uninstall` / `tokpress setup --undo` stop and remove only
+  the service tokpress installed, remove the managed env file and profile block,
+  and restore every changed tool config byte for byte. `tokpress unwrap <tool>` (or
+  the next `wrap`) restores an interrupted session. `tokpress transparent disable`
+  restores the hosts file and trust-store certificate exactly. A second uninstall
+  is a harmless `nothing to remove`.
+- **Supported platforms.** Linux, macOS and Windows on x64 and arm64 (prebuilt,
+  npm, Cargo, Homebrew from source). `setup` uses a systemd user unit on Linux, a
+  launchd agent on macOS and a Startup entry on Windows. Rust 1.82 or newer is
+  required to build from source. Transparent mode is an advanced opt-in path and
+  normally needs administrator rights.
+- **Known limits.** Cursor and GitHub Copilot subscription traffic often goes to
+  certificate-pinned endpoints and is not interceptable by a local CA; use
+  `tokpress wrap cursor` for copy-paste settings, Cursor's OpenAI base-URL
+  override where available, or a custom OpenAI-compatible endpoint. Transparent
+  mode skips pinned hosts and advertises HTTP/1.1 only, so HTTP/2-only clients
+  need `serve`/`wrap` instead. Token counts use the documented heuristic, not an
+  exact model tokenizer. `trim` and `count` cap stdin at 16 MiB, and the proxy
+  caps request bodies at 16 MiB by default. Conversation pruning and read dedup
+  are opt-in because they can reduce a provider prompt-cache hit.
+
 Status: M1 (CLI filter), M2 (OpenAI-compatible proxy), M3 (Anthropic-compatible proxy), M4
 (conversation pruning + repeated-read dedup), M5 (cache-friendly ordering), M6 (stats, config
 docs, client usage, measured benchmark), M7 (one-command setup, doctor, uninstall), M7b
-(session wrap/unwrap), M8 (packaging and install methods), M9 (`VERSION.md` + release workflow)
-and M10 (optional transparent mode) complete. Layer 1 additionally handles pytest, `go test`,
-Jest/Vitest reports (the `test` compressor), grep/ripgrep result lists (the `search` compressor)
-and npm/pip/Yarn/pnpm install logs (the `install` compressor), with the savings measured in the
-table above. M11 (deep audit and production readiness) is next.
+(session wrap/unwrap), M8 (packaging and install methods), M9 (`VERSION.md` + release workflow),
+M10 (optional transparent mode) and M11 (deep audit and production readiness) complete. Layer 1
+additionally handles pytest, `go test`, Jest/Vitest reports (the `test` compressor), grep/ripgrep
+result lists (the `search` compressor) and npm/pip/Yarn/pnpm install logs (the `install`
+compressor), with the savings measured in the table above.
 
 License: Apache-2.0.

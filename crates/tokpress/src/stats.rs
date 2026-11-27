@@ -212,8 +212,12 @@ impl StatsStore {
             options.mode(0o600);
         }
         let mut file = options.open(&self.path)?;
-        file.write_all(line.as_bytes())?;
-        file.write_all(b"\n")?;
+        // Append the record and its newline in one write. With `O_APPEND` this
+        // keeps a line from being split by another process or thread writing at
+        // the same time, which would otherwise produce two corrupt JSONL lines.
+        let mut record = line;
+        record.push('\n');
+        file.write_all(record.as_bytes())?;
         file.flush()
     }
 
@@ -823,5 +827,41 @@ mod tests {
         }
         assert_eq!(cutoff(1_000, 600), 400);
         assert_eq!(cutoff(10, 100), 0);
+    }
+
+    #[test]
+    fn concurrent_records_keep_every_jsonl_line_intact() {
+        let dir = temp_dir();
+        let path = dir.join("stats.jsonl");
+        let writers = 8;
+        let per_writer = 25;
+        let mut handles = Vec::new();
+        for writer in 0..writers {
+            let store = StatsStore::new(&path);
+            handles.push(std::thread::spawn(move || {
+                for index in 0..per_writer {
+                    let kind = format!("worker-{writer}-{index}");
+                    store
+                        .record(&entry(Source::Proxy, &kind, writer + index + 1, index))
+                        .expect("append");
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("writer thread");
+        }
+
+        let text = fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), writers * per_writer);
+        for line in &lines {
+            let value: Value = serde_json::from_str(line)
+                .unwrap_or_else(|error| panic!("corrupt JSONL line {line:?}: {error}"));
+            assert_eq!(value["v"], STORE_VERSION);
+        }
+        let outcome = StatsStore::new(&path).read().unwrap();
+        assert_eq!(outcome.summary.totals.requests, writers * per_writer);
+        assert_eq!(outcome.summary.skipped, 0);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

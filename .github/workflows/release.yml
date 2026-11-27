@@ -52,7 +52,7 @@ jobs:
           fi
 
   check:
-    name: format, clippy, tests
+    name: format, clippy, tests and e2e
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -61,14 +61,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: cargo fmt
-        run: cargo fmt --all --check
-
-      - name: cargo clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: cargo test
-        run: cargo test --workspace
+      - name: Format, clippy, tests and end-to-end checks
+        run: sh scripts/test-all.sh
 
   build:
     name: build ${{ matrix.target }}
