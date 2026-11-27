@@ -6,7 +6,8 @@
 
 use serde_json::{Map, Value};
 
-use super::body::{compress_text, compressed_json, BodyCompression};
+use super::body::{compress_text, compressed_json, BodyCompression, Edits};
+use super::prune::{self, PruneConfig};
 
 /// Which OpenAI-compatible request shape a path uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,19 +35,46 @@ fn endpoint_for(path: &str) -> Endpoint {
 /// valid JSON, no tool output shrank, or the rewritten body would not be
 /// smaller in both estimated tokens and bytes. Callers must then forward the
 /// original bytes unchanged.
+#[cfg(test)]
 pub fn compress_request_body(path: &str, body: &str) -> Option<BodyCompression> {
+    compress_request_body_with_prune(path, body, &PruneConfig::default())
+}
+
+/// Like [`compress_request_body`], but also applies optional layer-2 pruning
+/// and repeated-read deduplication.
+pub(crate) fn compress_request_body_with_prune(
+    path: &str,
+    body: &str,
+    prune_config: &PruneConfig,
+) -> Option<BodyCompression> {
     let endpoint = endpoint_for(path);
     if endpoint == Endpoint::Other {
         return None;
     }
 
     let mut value: Value = serde_json::from_str(body).ok()?;
+    let (deduped_reads, pruned_results) = match endpoint {
+        Endpoint::Chat => (
+            prune::dedup_chat(&mut value, prune_config),
+            prune::prune_chat(&mut value, prune_config),
+        ),
+        Endpoint::Responses => (
+            prune::dedup_responses(&mut value, prune_config),
+            prune::prune_responses(&mut value, prune_config),
+        ),
+        Endpoint::Other => (0, 0),
+    };
     let tool_outputs = match endpoint {
         Endpoint::Chat => compress_chat(&mut value),
         Endpoint::Responses => compress_responses(&mut value),
         Endpoint::Other => 0,
     };
-    compressed_json(body, &value, tool_outputs)
+    let edits = Edits {
+        tool_outputs,
+        pruned_results,
+        deduped_reads,
+    };
+    compressed_json(body, &value, edits)
 }
 
 fn compress_chat(root: &mut Value) -> usize {

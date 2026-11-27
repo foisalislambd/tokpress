@@ -17,8 +17,10 @@
 mod anthropic;
 mod body;
 mod openai;
+mod prune;
 mod server;
 
+pub use prune::PruneConfig;
 pub use server::{Proxy, ProxyError};
 
 use std::sync::Arc;
@@ -37,6 +39,8 @@ pub struct ProxyConfig {
     pub upstream: String,
     /// Apply layer-1 compression to tool results in supported request bodies.
     pub compress: bool,
+    /// Optional layer-2 conversation pruning and repeated-read deduplication.
+    pub prune: PruneConfig,
     /// Largest accepted request body in bytes. Larger requests get a `413`.
     pub max_body_bytes: usize,
     /// Log a safe, secret-free measurement line per request.
@@ -51,6 +55,7 @@ impl Default for ProxyConfig {
             listen: "127.0.0.1:8787".to_string(),
             upstream: "https://api.openai.com".to_string(),
             compress: true,
+            prune: PruneConfig::default(),
             max_body_bytes: 16 * 1024 * 1024,
             stats: false,
             logger: None,
