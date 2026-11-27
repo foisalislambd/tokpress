@@ -6,21 +6,40 @@
 
 use serde_json::Value;
 
-use super::body::{compress_text, compressed_json, BodyCompression};
+use super::body::{compress_text, compressed_json, BodyCompression, Edits};
+use super::prune::{self, PruneConfig};
 
 /// Compress tool-result text inside an Anthropic `/v1/messages` request.
 ///
 /// Returns `None` for unsupported paths, invalid JSON, requests without useful
 /// tool-result compression, or rewrites that do not shrink the complete body
 /// in both estimated tokens and bytes. Callers then forward the original bytes.
+#[cfg(test)]
 pub(crate) fn compress_request_body(path: &str, body: &str) -> Option<BodyCompression> {
+    compress_request_body_with_prune(path, body, &PruneConfig::default())
+}
+
+/// Like [`compress_request_body`], but also applies optional layer-2 pruning
+/// and repeated-read deduplication.
+pub(crate) fn compress_request_body_with_prune(
+    path: &str,
+    body: &str,
+    prune_config: &PruneConfig,
+) -> Option<BodyCompression> {
     if !is_messages_endpoint(path) {
         return None;
     }
 
     let mut value: Value = serde_json::from_str(body).ok()?;
+    let deduped_reads = prune::dedup_anthropic(&mut value, prune_config);
+    let pruned_results = prune::prune_anthropic(&mut value, prune_config);
     let tool_outputs = compress_messages(&mut value);
-    compressed_json(body, &value, tool_outputs)
+    let edits = Edits {
+        tool_outputs,
+        pruned_results,
+        deduped_reads,
+    };
+    compressed_json(body, &value, edits)
 }
 
 fn is_messages_endpoint(path: &str) -> bool {

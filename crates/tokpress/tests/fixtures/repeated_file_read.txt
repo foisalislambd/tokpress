@@ -1,0 +1,75 @@
+//! Small inventory module used by the tokpress pruning fixtures.
+//!
+//! This is our own example code, not copied from another compression tool.
+
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Item {
+    pub sku: String,
+    pub quantity: u32,
+    pub unit_price_cents: u64,
+}
+
+#[derive(Debug, Default)]
+pub struct Inventory {
+    items: BTreeMap<String, Item>,
+}
+
+impl Inventory {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn add(&mut self, item: Item) -> Option<Item> {
+        self.items.insert(item.sku.clone(), item)
+    }
+
+    pub fn remove(&mut self, sku: &str) -> Option<Item> {
+        self.items.remove(sku)
+    }
+
+    pub fn total_value_cents(&self) -> u64 {
+        self.items
+            .values()
+            .map(|item| item.unit_price_cents * u64::from(item.quantity))
+            .sum()
+    }
+
+    pub fn low_stock(&self, threshold: u32) -> Vec<&Item> {
+        let mut result: Vec<&Item> = self
+            .items
+            .values()
+            .filter(|item| item.quantity <= threshold)
+            .collect();
+        result.sort_by(|a, b| a.quantity.cmp(&b.quantity).then(a.sku.cmp(&b.sku)));
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(sku: &str, quantity: u32, price: u64) -> Item {
+        Item {
+            sku: sku.to_string(),
+            quantity,
+            unit_price_cents: price,
+        }
+    }
+
+    #[test]
+    fn totals_and_low_stock_are_reported() {
+        let mut inventory = Inventory::new();
+        inventory.add(sample("bolt", 2, 125));
+        inventory.add(sample("nut", 40, 10));
+        inventory.add(sample("washer", 0, 3));
+
+        assert_eq!(inventory.total_value_cents(), 2 * 125 + 40 * 10);
+        let low = inventory.low_stock(2);
+        assert_eq!(low.len(), 2);
+        assert_eq!(low[0].sku, "washer");
+        assert_eq!(low[1].sku, "bolt");
+    }
+}

@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use tokpress::proxy::{Proxy, ProxyConfig};
 
 const CARGO: &str = include_str!("fixtures/cargo_test_output.txt");
+const READ: &str = include_str!("fixtures/repeated_file_read.txt");
 const FAKE_KEY: &str = "sk-test-tokpress-not-real";
 const ANTHROPIC_FAKE_KEY: &str = "ant-test-tokpress-not-real";
 
@@ -286,12 +287,29 @@ fn start_proxy_with_limit(
     stats: bool,
     max_body_bytes: usize,
 ) -> RunningProxy {
+    start_proxy_with_prune(
+        upstream,
+        compress,
+        stats,
+        max_body_bytes,
+        tokpress::proxy::PruneConfig::default(),
+    )
+}
+
+fn start_proxy_with_prune(
+    upstream: String,
+    compress: bool,
+    stats: bool,
+    max_body_bytes: usize,
+    prune: tokpress::proxy::PruneConfig,
+) -> RunningProxy {
     let logs = Arc::new(Mutex::new(Vec::new()));
     let sink = logs.clone();
     let config = ProxyConfig {
         listen: "127.0.0.1:0".to_string(),
         upstream,
         compress,
+        prune,
         max_body_bytes,
         stats,
         logger: Some(Arc::new(move |line| {
@@ -896,6 +914,254 @@ fn responses_api_function_output_is_compressed() {
     assert!(
         logs.is_empty(),
         "stats-disabled compressed requests must not emit measurements: {logs:?}"
+    );
+}
+
+#[test]
+fn prunes_old_tool_results_and_keeps_diagnostics_in_forwarded_body() {
+    let (mock_address, mock) = spawn_mock(|request, mut stream| {
+        let body: Value = serde_json::from_slice(&request.body).expect("forwarded JSON");
+        let old = body["messages"][1]["content"]
+            .as_str()
+            .expect("old tool content is a string");
+        assert!(old.starts_with("[tokpress:"), "expected a stub: {old}");
+        assert!(old.contains("output pruned"));
+        assert!(old.contains("error[E0425]"));
+        assert!(old.contains("test result: FAILED"));
+        assert!(old.contains("src/lib.rs:5:9"));
+        assert!(old.contains("attempt to divide by zero"));
+        assert!(!old.contains("Compiling proc-macro2"));
+        assert_eq!(body["messages"][1]["tool_call_id"], "old");
+        let recent = body["messages"][2]["content"].as_str().unwrap();
+        assert!(recent.contains("test result: FAILED"));
+        assert!(recent.contains("attempt to divide by zero"));
+        assert!(recent.len() > old.len());
+        assert_eq!(body["messages"][0]["content"], "run the tests twice");
+        assert_eq!(body["stream"], false);
+
+        respond(
+            &mut stream,
+            200,
+            "OK",
+            &[("Content-Type", "application/json")],
+            br#"{"id":"chatcmpl-test","choices":[]}"#,
+        );
+    });
+
+    let prune = tokpress::proxy::PruneConfig {
+        enabled: true,
+        keep_recent_results: 1,
+        min_prune_bytes: 256,
+        ..tokpress::proxy::PruneConfig::default()
+    };
+    let proxy = start_proxy_with_prune(
+        format!("http://{mock_address}"),
+        true,
+        true,
+        4 * 1024 * 1024,
+        prune,
+    );
+    let body = json!({
+        "model": "gpt-4o-mini",
+        "messages": [
+            {"role": "user", "content": "run the tests twice"},
+            {"role": "tool", "tool_call_id": "old", "content": CARGO},
+            {"role": "tool", "tool_call_id": "new", "content": CARGO}
+        ],
+        "stream": false
+    })
+    .to_string();
+    let mut client = send_request(
+        proxy.address,
+        "POST",
+        "/v1/chat/completions",
+        &[("Content-Type", "application/json")],
+        body.as_bytes(),
+    );
+    let raw = read_all(&mut client);
+    let (status, _, _) = parse_response(&raw);
+    assert_eq!(status, 200);
+
+    mock.join().expect("mock thread");
+    let logs = proxy.finish();
+    assert!(
+        logs.iter().any(|line| line.contains("1 pruned result(s)")),
+        "stats line must report pruning: {logs:?}"
+    );
+}
+
+#[test]
+fn deduplicates_repeated_file_reads_in_forwarded_body() {
+    let (mock_address, mock) = spawn_mock(|request, mut stream| {
+        let body: Value = serde_json::from_slice(&request.body).expect("forwarded JSON");
+        assert_eq!(body["messages"][2]["content"], READ);
+        assert_eq!(body["messages"][2]["tool_call_id"], "read_1");
+        let second = body["messages"][5]["content"]
+            .as_str()
+            .expect("second read content is a string");
+        assert!(
+            second.contains("already read above at message 3"),
+            "{second}"
+        );
+        assert!(second.contains("identical file content omitted"));
+        assert_eq!(body["messages"][5]["tool_call_id"], "read_2");
+
+        respond(
+            &mut stream,
+            200,
+            "OK",
+            &[("Content-Type", "application/json")],
+            br#"{"id":"chatcmpl-test","choices":[]}"#,
+        );
+    });
+
+    let prune = tokpress::proxy::PruneConfig {
+        dedup_reads: true,
+        min_dedup_bytes: 64,
+        ..tokpress::proxy::PruneConfig::default()
+    };
+    let proxy = start_proxy_with_prune(
+        format!("http://{mock_address}"),
+        true,
+        true,
+        4 * 1024 * 1024,
+        prune,
+    );
+    let read_call = |id: &str| {
+        json!({
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [{
+                "id": id,
+                "type": "function",
+                "function": {
+                    "name": "read_file",
+                    "arguments": "{\"file_path\":\"src/lib.rs\"}"
+                }
+            }]
+        })
+    };
+    let body = json!({
+        "model": "gpt-4o-mini",
+        "messages": [
+            {"role": "user", "content": "inspect the file"},
+            read_call("read_1"),
+            {"role": "tool", "tool_call_id": "read_1", "content": READ},
+            {"role": "assistant", "content": "read it again"},
+            read_call("read_2"),
+            {"role": "tool", "tool_call_id": "read_2", "content": READ}
+        ],
+        "stream": false
+    })
+    .to_string();
+    let mut client = send_request(
+        proxy.address,
+        "POST",
+        "/v1/chat/completions",
+        &[("Content-Type", "application/json")],
+        body.as_bytes(),
+    );
+    let raw = read_all(&mut client);
+    let (status, _, _) = parse_response(&raw);
+    assert_eq!(status, 200);
+
+    mock.join().expect("mock thread");
+    let logs = proxy.finish();
+    assert!(
+        logs.iter().any(|line| line.contains("1 deduped read(s)")),
+        "stats line must report read deduplication: {logs:?}"
+    );
+}
+
+#[test]
+fn anthropic_pruning_and_dedup_preserve_cache_markers_and_errors() {
+    let (mock_address, mock) = spawn_mock(|request, mut stream| {
+        let body: Value = serde_json::from_slice(&request.body).expect("forwarded JSON");
+        assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
+
+        let old = &body["messages"][2]["content"][0];
+        let stub = old["content"].as_str().expect("pruned tool result");
+        assert!(stub.starts_with("[tokpress:"));
+        assert!(stub.contains("error[E0425]"));
+        assert!(stub.contains("test result: FAILED"));
+        assert_eq!(old["type"], "tool_result");
+        assert_eq!(old["tool_use_id"], "toolu_1");
+        assert_eq!(old["cache_control"]["type"], "ephemeral");
+
+        let last = &body["messages"][4]["content"][0];
+        let recent = last["content"].as_str().expect("recent tool result");
+        assert!(recent.contains("test result: FAILED"));
+        assert!(recent.contains("attempt to divide by zero"));
+        assert_eq!(last["is_error"], true);
+
+        respond(
+            &mut stream,
+            200,
+            "OK",
+            &[("Content-Type", "application/json")],
+            br#"{"id":"msg_test","type":"message","content":[]}"#,
+        );
+    });
+
+    let prune = tokpress::proxy::PruneConfig {
+        enabled: true,
+        keep_recent_results: 1,
+        min_prune_bytes: 256,
+        ..tokpress::proxy::PruneConfig::default()
+    };
+    let proxy = start_proxy_with_prune(
+        format!("http://{mock_address}"),
+        true,
+        true,
+        4 * 1024 * 1024,
+        prune,
+    );
+    let body = json!({
+        "model": "claude-test",
+        "max_tokens": 128,
+        "system": [{
+            "type": "text",
+            "text": "You are a terse assistant.",
+            "cache_control": {"type": "ephemeral"}
+        }],
+        "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "run the tests twice"}]},
+            {"role": "assistant", "content": [{
+                "type": "tool_use", "id": "toolu_1", "name": "shell",
+                "input": {"command": "cargo test"}
+            }]},
+            {"role": "user", "content": [{
+                "type": "tool_result", "tool_use_id": "toolu_1", "is_error": true,
+                "content": CARGO,
+                "cache_control": {"type": "ephemeral"}
+            }]},
+            {"role": "assistant", "content": [{
+                "type": "tool_use", "id": "toolu_2", "name": "shell",
+                "input": {"command": "cargo test"}
+            }]},
+            {"role": "user", "content": [{
+                "type": "tool_result", "tool_use_id": "toolu_2", "is_error": true,
+                "content": CARGO
+            }]}
+        ]
+    })
+    .to_string();
+    let mut client = send_request(
+        proxy.address,
+        "POST",
+        "/v1/messages",
+        &[("Content-Type", "application/json")],
+        body.as_bytes(),
+    );
+    let raw = read_all(&mut client);
+    let (status, _, _) = parse_response(&raw);
+    assert_eq!(status, 200);
+
+    mock.join().expect("mock thread");
+    let logs = proxy.finish();
+    assert!(
+        logs.iter().any(|line| line.contains("1 pruned result(s)")),
+        "stats line must report Anthropic pruning: {logs:?}"
     );
 }
 

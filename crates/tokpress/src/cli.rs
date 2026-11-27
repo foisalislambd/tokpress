@@ -6,7 +6,7 @@
 use std::io::{self, Read, Write};
 
 use crate::compress::{self, Kind, Options};
-use crate::proxy::{self, Proxy, ProxyConfig};
+use crate::proxy::{self, Proxy, ProxyConfig, PruneConfig};
 use crate::tokens;
 use crate::VERSION;
 
@@ -19,6 +19,8 @@ USAGE:
   tokpress count [--json]
   tokpress serve [--listen <addr>] [--upstream <url>] [--no-compress]
                  [--max-body-bytes <n>] [--stats]
+                 [--prune] [--keep-recent <n>] [--prune-min-bytes <n>]
+                 [--max-kept-lines <n>] [--dedup-reads] [--dedup-min-bytes <n>]
   tokpress --help | --version
 
 COMMANDS:
@@ -54,6 +56,19 @@ SERVE OPTIONS:
   --max-body-bytes <n>   Reject larger request bodies with 413
                          (default 16777216; env TOKPRESS_MAX_BODY_BYTES).
   --stats                Log safe per-request token measurements to stderr.
+  --prune                Replace old, large tool results with short stubs that
+                         keep all diagnostics (default: off; env TOKPRESS_PRUNE).
+  --keep-recent <n>      Tool results always kept verbatim (default 2;
+                         env TOKPRESS_KEEP_RECENT).
+  --prune-min-bytes <n>  Minimum result size before pruning (default 2048;
+                         env TOKPRESS_PRUNE_MIN_BYTES).
+  --max-kept-lines <n>   Leave a result intact instead of dropping diagnostics
+                         beyond this many lines (default 32;
+                         env TOKPRESS_MAX_KEPT_LINES).
+  --dedup-reads          Replace repeated identical file reads with a reference
+                         to the first read (default: off; env TOKPRESS_DEDUP_READS).
+  --dedup-min-bytes <n>  Minimum read size before deduplication (default 256;
+                         env TOKPRESS_DEDUP_MIN_BYTES).
 
 TOKEN ESTIMATE:
   ASCII text is estimated at about one token per four characters; each
@@ -81,11 +96,22 @@ struct CountArgs {
     json: bool,
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+struct PruneArgs {
+    enabled: bool,
+    dedup_reads: bool,
+    keep_recent: Option<usize>,
+    min_prune_bytes: Option<usize>,
+    min_dedup_bytes: Option<usize>,
+    max_kept_lines: Option<usize>,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct ServeArgs {
     listen: Option<String>,
     upstream: Option<String>,
     compress: bool,
+    prune: PruneArgs,
     max_body_bytes: Option<usize>,
     stats: bool,
 }
@@ -239,10 +265,19 @@ fn run_serve<E: Write>(args: &ServeArgs, stderr: &mut E) -> i32 {
         },
     };
 
+    let prune = match prune_config(&args.prune) {
+        Ok(prune) => prune,
+        Err(message) => {
+            let _ = writeln!(stderr, "error: {message}");
+            return 2;
+        }
+    };
+
     let config = ProxyConfig {
         listen,
         upstream: upstream.clone(),
         compress: args.compress,
+        prune,
         max_body_bytes,
         stats: args.stats,
         logger: None,
@@ -260,9 +295,11 @@ fn run_serve<E: Write>(args: &ServeArgs, stderr: &mut E) -> i32 {
     let _ = writeln!(stderr, "tokpress {VERSION}: listening on http://{address}");
     let _ = writeln!(
         stderr,
-        "tokpress: upstream {} (compression {})",
+        "tokpress: upstream {} (compression {}, pruning {}, read dedup {})",
         proxy::display_url(&upstream),
-        if args.compress { "on" } else { "off" }
+        if args.compress { "on" } else { "off" },
+        if prune.enabled { "on" } else { "off" },
+        if prune.dedup_reads { "on" } else { "off" }
     );
     let _ = writeln!(
         stderr,
@@ -339,6 +376,7 @@ fn parse_serve(args: &[String]) -> Result<Command, String> {
     let mut listen = None;
     let mut upstream = None;
     let mut compress = true;
+    let mut prune = PruneArgs::default();
     let mut max_body_bytes = None;
     let mut stats = false;
     let mut i = 0;
@@ -348,6 +386,8 @@ fn parse_serve(args: &[String]) -> Result<Command, String> {
             "-h" | "--help" => return Ok(Command::Help),
             "--no-compress" => compress = false,
             "--stats" => stats = true,
+            "--prune" => prune.enabled = true,
+            "--dedup-reads" => prune.dedup_reads = true,
             "--listen" => {
                 i += 1;
                 listen = Some(option_value(args, i, "--listen")?.to_string());
@@ -360,6 +400,34 @@ fn parse_serve(args: &[String]) -> Result<Command, String> {
                 i += 1;
                 max_body_bytes = Some(parse_max_body(option_value(args, i, "--max-body-bytes")?)?);
             }
+            "--keep-recent" => {
+                i += 1;
+                prune.keep_recent = Some(parse_usize(
+                    option_value(args, i, "--keep-recent")?,
+                    "--keep-recent",
+                )?);
+            }
+            "--prune-min-bytes" => {
+                i += 1;
+                prune.min_prune_bytes = Some(parse_positive_usize(
+                    option_value(args, i, "--prune-min-bytes")?,
+                    "--prune-min-bytes",
+                )?);
+            }
+            "--dedup-min-bytes" => {
+                i += 1;
+                prune.min_dedup_bytes = Some(parse_positive_usize(
+                    option_value(args, i, "--dedup-min-bytes")?,
+                    "--dedup-min-bytes",
+                )?);
+            }
+            "--max-kept-lines" => {
+                i += 1;
+                prune.max_kept_lines = Some(parse_positive_usize(
+                    option_value(args, i, "--max-kept-lines")?,
+                    "--max-kept-lines",
+                )?);
+            }
             _ if arg.starts_with("--listen=") => {
                 listen = Some(arg["--listen=".len()..].to_string());
             }
@@ -369,6 +437,30 @@ fn parse_serve(args: &[String]) -> Result<Command, String> {
             _ if arg.starts_with("--max-body-bytes=") => {
                 max_body_bytes = Some(parse_max_body(&arg["--max-body-bytes=".len()..])?);
             }
+            _ if arg.starts_with("--keep-recent=") => {
+                prune.keep_recent = Some(parse_usize(
+                    &arg["--keep-recent=".len()..],
+                    "--keep-recent",
+                )?);
+            }
+            _ if arg.starts_with("--prune-min-bytes=") => {
+                prune.min_prune_bytes = Some(parse_positive_usize(
+                    &arg["--prune-min-bytes=".len()..],
+                    "--prune-min-bytes",
+                )?);
+            }
+            _ if arg.starts_with("--dedup-min-bytes=") => {
+                prune.min_dedup_bytes = Some(parse_positive_usize(
+                    &arg["--dedup-min-bytes=".len()..],
+                    "--dedup-min-bytes",
+                )?);
+            }
+            _ if arg.starts_with("--max-kept-lines=") => {
+                prune.max_kept_lines = Some(parse_positive_usize(
+                    &arg["--max-kept-lines=".len()..],
+                    "--max-kept-lines",
+                )?);
+            }
             other => return Err(format!("unknown option `{other}` for serve")),
         }
         i += 1;
@@ -377,6 +469,7 @@ fn parse_serve(args: &[String]) -> Result<Command, String> {
         listen,
         upstream,
         compress,
+        prune,
         max_body_bytes,
         stats,
     }))
@@ -390,10 +483,71 @@ fn option_value<'a>(args: &'a [String], index: usize, name: &str) -> Result<&'a 
 }
 
 fn parse_max_body(value: &str) -> Result<usize, String> {
-    match value.parse::<usize>() {
-        Ok(value) if value > 0 => Ok(value),
+    parse_positive_usize(value, "--max-body-bytes")
+}
+
+fn parse_usize(value: &str, name: &str) -> Result<usize, String> {
+    value
+        .trim()
+        .parse::<usize>()
+        .map_err(|_| format!("invalid {name} `{value}` (expected a non-negative integer)"))
+}
+
+fn parse_positive_usize(value: &str, name: &str) -> Result<usize, String> {
+    match parse_usize(value, name)? {
+        0 => Err(format!(
+            "invalid {name} `{value}` (expected a positive integer)"
+        )),
+        value => Ok(value),
+    }
+}
+
+/// Build a pruning configuration from CLI flags and environment defaults.
+fn prune_config(args: &PruneArgs) -> Result<PruneConfig, String> {
+    let defaults = PruneConfig::default();
+    Ok(PruneConfig {
+        enabled: args.enabled || env_flag("TOKPRESS_PRUNE")?.unwrap_or(false),
+        dedup_reads: args.dedup_reads || env_flag("TOKPRESS_DEDUP_READS")?.unwrap_or(false),
+        keep_recent_results: args
+            .keep_recent
+            .or(env_count("TOKPRESS_KEEP_RECENT")?)
+            .unwrap_or(defaults.keep_recent_results),
+        min_prune_bytes: args
+            .min_prune_bytes
+            .or(env_count("TOKPRESS_PRUNE_MIN_BYTES")?)
+            .unwrap_or(defaults.min_prune_bytes),
+        min_dedup_bytes: args
+            .min_dedup_bytes
+            .or(env_count("TOKPRESS_DEDUP_MIN_BYTES")?)
+            .unwrap_or(defaults.min_dedup_bytes),
+        max_kept_lines: args
+            .max_kept_lines
+            .or(env_count("TOKPRESS_MAX_KEPT_LINES")?)
+            .unwrap_or(defaults.max_kept_lines),
+    })
+}
+
+fn env_flag(name: &str) -> Result<Option<bool>, String> {
+    let Ok(value) = std::env::var(name) else {
+        return Ok(None);
+    };
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Ok(Some(true)),
+        "0" | "false" | "no" | "off" | "" => Ok(Some(false)),
         _ => Err(format!(
-            "invalid --max-body-bytes `{value}` (expected a positive integer)"
+            "invalid {name} `{value}` (expected 1/0, true/false, yes/no or on/off)"
+        )),
+    }
+}
+
+fn env_count(name: &str) -> Result<Option<usize>, String> {
+    let Ok(value) = std::env::var(name) else {
+        return Ok(None);
+    };
+    match value.trim().parse::<usize>() {
+        Ok(value) => Ok(Some(value)),
+        Err(_) => Err(format!(
+            "invalid {name} `{value}` (expected a non-negative integer)"
         )),
     }
 }
@@ -514,6 +668,11 @@ mod tests {
         assert!(parse(&args(&["count", "--wat"])).is_err());
         assert!(parse(&args(&["serve", "--wat"])).is_err());
         assert!(parse(&args(&["serve", "--max-body-bytes", "0"])).is_err());
+        assert!(parse(&args(&["serve", "--keep-recent", "x"])).is_err());
+        assert!(parse(&args(&["serve", "--keep-recent", "-1"])).is_err());
+        assert!(parse(&args(&["serve", "--prune-min-bytes", "0"])).is_err());
+        assert!(parse(&args(&["serve", "--dedup-min-bytes", "0"])).is_err());
+        assert!(parse(&args(&["serve", "--max-kept-lines", "0"])).is_err());
         assert!(parse(&args(&["serve", "--listen"])).is_err());
         assert!(parse(&args(&["frobnicate"])).is_err());
     }
@@ -524,6 +683,7 @@ mod tests {
             listen: Some("127.0.0.1:9000".to_string()),
             upstream: Some("http://127.0.0.1:8080".to_string()),
             compress: false,
+            prune: PruneArgs::default(),
             max_body_bytes: Some(1024),
             stats: true,
         }));
@@ -558,9 +718,57 @@ mod tests {
                 listen: None,
                 upstream: None,
                 compress: true,
+                prune: PruneArgs::default(),
                 max_body_bytes: None,
                 stats: false,
             }))
+        );
+    }
+
+    #[test]
+    fn parses_pruning_options_in_both_forms() {
+        let expected = Ok(Command::Serve(ServeArgs {
+            listen: None,
+            upstream: None,
+            compress: true,
+            prune: PruneArgs {
+                enabled: true,
+                dedup_reads: true,
+                keep_recent: Some(3),
+                min_prune_bytes: Some(512),
+                min_dedup_bytes: Some(128),
+                max_kept_lines: Some(16),
+            },
+            max_body_bytes: None,
+            stats: false,
+        }));
+        assert_eq!(
+            parse(&args(&[
+                "serve",
+                "--prune",
+                "--dedup-reads",
+                "--keep-recent",
+                "3",
+                "--prune-min-bytes",
+                "512",
+                "--dedup-min-bytes",
+                "128",
+                "--max-kept-lines",
+                "16",
+            ])),
+            expected
+        );
+        assert_eq!(
+            parse(&args(&[
+                "serve",
+                "--prune",
+                "--dedup-reads",
+                "--keep-recent=3",
+                "--prune-min-bytes=512",
+                "--dedup-min-bytes=128",
+                "--max-kept-lines=16",
+            ])),
+            expected
         );
     }
 

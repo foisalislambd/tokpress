@@ -5,6 +5,24 @@ use serde_json::Value;
 use crate::compress::{self, Options};
 use crate::tokens;
 
+/// Counts of the individual rewrites performed on a request body.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Edits {
+    /// Tool-result text fields that actually shrank under layer 1.
+    pub(crate) tool_outputs: usize,
+    /// Old tool results replaced by a layer-2 prune stub.
+    pub(crate) pruned_results: usize,
+    /// Repeated file reads replaced by an "already read" reference.
+    pub(crate) deduped_reads: usize,
+}
+
+impl Edits {
+    /// Whether any request content was rewritten.
+    pub(crate) fn any(self) -> bool {
+        self.tool_outputs > 0 || self.pruned_results > 0 || self.deduped_reads > 0
+    }
+}
+
 /// Result of compressing tool output in a request body.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BodyCompression {
@@ -20,16 +38,20 @@ pub(crate) struct BodyCompression {
     pub(crate) after_bytes: usize,
     /// Number of tool-result text fields that actually shrank.
     pub(crate) tool_outputs: usize,
+    /// Number of old tool results replaced by a prune stub.
+    pub(crate) pruned_results: usize,
+    /// Number of repeated file reads replaced by a reference.
+    pub(crate) deduped_reads: usize,
 }
 
-/// Serialise a rewritten request only when at least one tool field shrank and
-/// the complete body is smaller in both estimated tokens and bytes.
+/// Serialise a rewritten request only when at least one edit was made and the
+/// complete body is smaller in both estimated tokens and bytes.
 pub(crate) fn compressed_json(
     original: &str,
     value: &Value,
-    tool_outputs: usize,
+    edits: Edits,
 ) -> Option<BodyCompression> {
-    if tool_outputs == 0 {
+    if !edits.any() {
         return None;
     }
 
@@ -48,7 +70,9 @@ pub(crate) fn compressed_json(
         after_tokens,
         before_bytes,
         after_bytes,
-        tool_outputs,
+        tool_outputs: edits.tool_outputs,
+        pruned_results: edits.pruned_results,
+        deduped_reads: edits.deduped_reads,
     })
 }
 

@@ -152,6 +152,15 @@ pub fn compress(input: &str, options: &Options) -> Outcome {
     }
 }
 
+/// Whether a line carries information that pruning heuristics must retain:
+/// errors, warnings, panics, failures, source locations and stack frames.
+///
+/// Exposed within the crate so conversation pruning uses exactly the same
+/// protection rules as the layer-1 compressors.
+pub(crate) fn must_keep_line(line: &str) -> bool {
+    util::must_keep(line)
+}
+
 /// Pick a compressor from the content itself.
 pub fn detect(input: &str) -> Kind {
     if json::looks_like(input) {

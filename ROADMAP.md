@@ -7,7 +7,7 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 - [x] M1 CLI `trim` + `count` + safety tests
 - [x] M2 OpenAI-compatible proxy (+ streaming)
 - [x] M3 Anthropic-compatible proxy (+ streaming)
-- [ ] M4 Conversation pruning + dedup
+- [x] M4 Conversation pruning + dedup
 - [ ] M5 Cache-friendly ordering
 - [ ] M6 stats / config / docs / benchmarks (measured savings)
 
@@ -28,6 +28,29 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
   both estimated tokens and bytes, and `trim`/`count` cap stdin at 16 MiB with a bounded reader.
 
 ## Log
+- 2026-11-27: **M4 complete.** Added opt-in layer-2 conversation pruning and repeated-read
+  deduplication for OpenAI chat, OpenAI Responses and Anthropic messages request bodies. Old,
+  large tool results become short stubs that keep **every** error, warning, panic line,
+  failing-test line, `file:line` location and stack frame; a result with more than
+  `--max-kept-lines` diagnostics is left completely intact, so pruning can never drop a failure
+  detail it cannot represent. Only byte-identical outputs from explicit file-read tools
+  (`file_path`/`path`/`filename` arguments plus a read-like tool name, never mutating, shell or
+  search tools) are deduplicated, and the stub points at the first identical read. Message
+  structure is preserved: roles, `tool_call_id`/`tool_use_id`, `is_error`, images, documents,
+  and `cache_control` markers. The latest `--keep-recent <n>` (default 2) results are never
+  pruned. Both steps are off by default, and every stub is accepted only if it is smaller in both
+  estimated tokens and bytes. CLI/env switches: `--prune`/`TOKPRESS_PRUNE`,
+  `--dedup-reads`/`TOKPRESS_DEDUP_READS`, `--keep-recent`, `--prune-min-bytes`,
+  `--dedup-min-bytes`, `--max-kept-lines`. Stats lines now report pruned results and deduped
+  reads alongside tool-output fields. Measured on our fixtures (real values from the unit
+  corpus): combined prune+dedup 2,074 → 834 estimated tokens (−59.8%) and 8,296 → 3,333 bytes
+  (−59.8%); pruning alone 1,919 → 1,429 tokens (−25.5%); repeated-read dedup alone 2,217 → 775
+  tokens (−65.0%). Unit tests cover all three API shapes, disabled-by-default behaviour,
+  diagnostics survival, error `tool_result`s, non-string content, cache markers, path
+  normalisation, mutating/shell tool rejection and the measured never-grow guard; loopback proxy
+  tests prove pruning/dedup reach the upstream with stubs, preserved errors and stats. The suite
+  now has 140 tests (104 unit, 16 CLI, 19 proxy, 1 smoke). Build, test, formatting and clippy are
+  green.
 - 2026-11-27: **M3 complete.** Added Anthropic `/v1/messages` compression for string
   `tool_result` content and text content blocks while preserving non-tool content, tool-use
   inputs, images, documents, `cache_control`, failure diagnostics and user locations. Shared
@@ -79,6 +102,7 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
     `cargo clippy --workspace --all-targets -- -D warnings`.
 
 ## Next
-- M4: Conversation pruning with configurable thresholds and deduplication of repeated file reads,
-  preserving recent context, diagnostic content and request validity; add focused unit and
-  loopback proxy regression tests before moving to cache-friendly ordering.
+- M5: cache-friendly ordering. Keep stable prompt prefixes (system prompt, tool definitions,
+  early messages) byte-identical between requests, respect Anthropic `cache_control` markers,
+  and assert prefix stability across turns. Pruning/dedup stay opt-in because they rewrite old
+  turns; document the interaction with prompt caching.

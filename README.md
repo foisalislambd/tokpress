@@ -77,10 +77,37 @@ unsupported request shapes, and requests that would not shrink are forwarded byt
 provide environment-variable defaults. `GET /health` is a local health check and does not contact
 the upstream.
 
+### Conversation pruning (opt-in)
+
+Two lossy conversation-level steps are available and **off by default**, because they rewrite
+older turns and can therefore reduce a provider prompt-cache hit:
+
+```sh
+# Replace old, large tool results with short stubs that keep every diagnostic.
+tokpress serve --prune --stats
+
+# Also replace repeated byte-identical file reads with a pointer to the first read.
+tokpress serve --prune --dedup-reads --stats
+```
+
+`--keep-recent <n>` (default 2) always keeps the most recent tool results verbatim,
+`--prune-min-bytes <n>` (default 2048) is the minimum result size considered for pruning, and
+`--max-kept-lines <n>` (default 32) leaves a result completely intact if it contains more
+diagnostic lines than that. `--dedup-min-bytes <n>` (default 256) is the minimum read size for
+deduplication. Only explicit file-read tools (arguments with `file_path`/`path`/`filename` and a
+read-like name, never `write`/`edit`/`shell`/search tools) are deduplicated, and only when the
+content is byte-identical. Message roles, tool call IDs, `is_error`, images, documents and
+`cache_control` markers are preserved. Diagnostics are never dropped: a stub keeps every error,
+warning, panic line, failing-test line, `file:line` location and stack frame it can, and if there
+is too much diagnostic content the result is left untouched. The same environment variables
+(`TOKPRESS_PRUNE`, `TOKPRESS_DEDUP_READS`, `TOKPRESS_KEEP_RECENT`,
+`TOKPRESS_PRUNE_MIN_BYTES`, `TOKPRESS_DEDUP_MIN_BYTES`, `TOKPRESS_MAX_KEPT_LINES`) are supported.
+
 Token estimates use a documented heuristic (ASCII ≈ 4 characters/token, non-ASCII one token
 per code point); an exact tokenizer may be added later.
 
-Status: M1 (CLI filter), M2 (OpenAI-compatible proxy), and M3 (Anthropic-compatible proxy)
-complete. See [ROADMAP.md](ROADMAP.md) for upcoming conversation pruning and cache-ordering work.
+Status: M1 (CLI filter), M2 (OpenAI-compatible proxy), M3 (Anthropic-compatible proxy), and M4
+(conversation pruning + repeated-read dedup) complete. See [ROADMAP.md](ROADMAP.md) for the next
+cache-friendly ordering work.
 
 License: Apache-2.0.
