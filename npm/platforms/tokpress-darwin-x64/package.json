@@ -1,0 +1,22 @@
+{
+  "name": "tokpress-darwin-x64",
+  "version": "0.0.1",
+  "description": "Prebuilt tokpress binary for darwin x64 (installed via the tokpress package)",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/foisalislambd/tokpress.git"
+  },
+  "homepage": "https://github.com/foisalislambd/tokpress",
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "main": "index.js",
+  "files": [
+    "index.js",
+    "bin"
+  ]
+}

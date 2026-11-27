@@ -5,6 +5,19 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+authors = ["tokpress contributors"]
+documentation = "https://docs.rs/tokpress"
+readme = "README.md"
+rust-version = "1.82"
+keywords = ["llm", "tokens", "prompt", "compression", "proxy"]
+categories = [
+    "command-line-utilities",
+    "development-tools",
+    "web-programming::http-server",
+]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [dependencies]
 # HTTP plumbing (permissive licenses only). Compression itself is our own code.

@@ -1,0 +1,45 @@
+{
+  "name": "tokpress",
+  "version": "0.0.1",
+  "description": "Lightweight token-compression proxy and CLI for LLM APIs (OpenAI and Anthropic compatible)",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/foisalislambd/tokpress.git"
+  },
+  "homepage": "https://github.com/foisalislambd/tokpress",
+  "bugs": {
+    "url": "https://github.com/foisalislambd/tokpress/issues"
+  },
+  "bin": {
+    "tokpress": "bin/tokpress.js"
+  },
+  "main": "lib/platform.js",
+  "files": [
+    "bin",
+    "lib",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "llm",
+    "tokens",
+    "prompt",
+    "compression",
+    "proxy",
+    "openai",
+    "anthropic",
+    "cli"
+  ],
+  "optionalDependencies": {
+    "tokpress-linux-x64": "0.0.1",
+    "tokpress-linux-arm64": "0.0.1",
+    "tokpress-darwin-x64": "0.0.1",
+    "tokpress-darwin-arm64": "0.0.1",
+    "tokpress-win32-x64": "0.0.1",
+    "tokpress-win32-arm64": "0.0.1"
+  }
+}

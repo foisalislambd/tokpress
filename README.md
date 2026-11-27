@@ -12,6 +12,71 @@ Layers:
 3. Cache-friendly ordering (stable prompt prefixes stay byte-identical so provider prompt caching hits).
 4. Measurement (tokens before/after per request, `tokpress stats`).
 
+## Install
+
+Every method installs the same single binary. Pick the easiest one for your
+machine; afterwards run [`tokpress setup`](#quick-start-for-beginners) once.
+
+### npm (recommended if Node.js is installed)
+
+```sh
+npm install -g tokpress
+tokpress --version
+```
+
+The `tokpress` npm package is a thin launcher. A matching prebuilt binary is
+installed from one of its optional dependencies (`tokpress-linux-x64`,
+`tokpress-darwin-arm64`, `tokpress-win32-x64`, …) for Linux, macOS and Windows on
+x64 and arm64. No compiler is needed.
+
+### One-line installers
+
+Linux and macOS:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/foisalislambd/tokpress/main/scripts/install.sh | sh
+```
+
+Windows PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/foisalislambd/tokpress/main/scripts/install.ps1 | iex
+```
+
+Both scripts detect the OS and CPU, download the matching release archive,
+verify its SHA-256 checksum, install into a per-user directory and add it to
+`PATH` (shell scripts print the export line; PowerShell updates the user PATH).
+They never use `sudo` and never ask for an administrator password. Pass
+`--dir` / `-InstallDir` to choose another location, `--version` / `-Version` to
+pin a release, or `--no-verify` / `-NoVerify` only if you trust the download.
+Open a new terminal after the PowerShell installer changes `PATH`.
+
+### Cargo
+
+```sh
+cargo install tokpress
+```
+
+Requires Rust 1.82 or newer. This is also the fallback for platforms without a
+prebuilt binary.
+
+### Homebrew (macOS and Linuxbrew)
+
+This builds the tagged source release with Homebrew's Rust toolchain:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/foisalislambd/tokpress/main/Formula/tokpress.rb -o tokpress.rb
+brew install --build-from-source ./tokpress.rb
+```
+
+### Prebuilt release binaries
+
+Download `tokpress-<target>.tar.gz` and its `.sha256` file from the
+[releases page](https://github.com/foisalislambd/tokpress/releases), verify the
+checksum, extract `tokpress` (or `tokpress.exe` on Windows) and put it on your
+`PATH`. Supported targets are Linux, macOS and Windows on x64 and arm64; asset
+names are listed in [packaging/README.md](packaging/README.md).
+
 ## Quick start for beginners
 
 ```sh
@@ -349,6 +414,56 @@ Environment variables mirror the flags:
 | Setup (test/sandbox) | `TOKPRESS_SETUP_NO_COMMANDS`, `TOKPRESS_CONFIG_DIR`, `TOKPRESS_STATE_DIR`, `TOKPRESS_ENV_FILE`, `TOKPRESS_PROFILE`, `TOKPRESS_SYSTEMD_DIR`, `TOKPRESS_LAUNCHD_DIR`, `TOKPRESS_STARTUP_DIR` |
 
 Boolean environment variables accept `1/0`, `true/false`, `yes/no` and `on/off`.
+
+## Library / Rust crate API
+
+The same compression pipeline is available as a library:
+
+```toml
+[dependencies]
+tokpress = "0.0.1"
+```
+
+```rust
+use tokpress::compress::{compress, detect, Kind, Options};
+use tokpress::{proxy::ProxyConfig, tokens};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let raw = "running 2 tests\n\
+               test tests::it_adds ... ok\n\
+               test tests::it_subtracts ... ok\n\
+               test result: ok. 2 passed; 0 failed; 0 ignored\n";
+
+    assert_eq!(detect(raw), Kind::Cargo);
+    let outcome = compress(raw, &Options::default());
+    println!(
+        "{} -> {} estimated tokens",
+        tokens::estimate(raw),
+        tokens::estimate(&outcome.text)
+    );
+
+    // Or run the same local proxy in-process:
+    let _config = ProxyConfig::default();
+    Ok(())
+}
+```
+
+Public modules:
+
+| Module | What it provides |
+| --- | --- |
+| `compress` | Layer-1 compressors, `detect`, `Kind`, `Options`, `Outcome` |
+| `tokens` | The documented token estimator (`estimate`, `measure`) |
+| `config` | Optional TOML configuration (`Config`, `load`, `parse`) |
+| `proxy` | `Proxy`, `ProxyConfig`, `Route`, `PruneConfig`, `CacheConfig` |
+| `stats` | `StatsStore`, `StatsEntry`, `StatsFilter` |
+| `setup` / `wrap` | The installation and session helpers used by the CLI |
+| `cli` | The complete command-line interface (`run`) |
+
+`compress` never grows its input, keeps errors and `file:line` locations, and
+returns the original text when a candidate is not smaller in both estimated
+tokens and bytes. Build the API docs locally with `cargo doc --open`, or read
+them at <https://docs.rs/tokpress>. The crate is Apache-2.0.
 
 ## Use with opencode, Cursor and scripts
 
