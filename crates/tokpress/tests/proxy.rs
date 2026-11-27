@@ -296,7 +296,7 @@ struct CliProxy {
     child: Child,
     address: SocketAddr,
     lines: mpsc::Receiver<String>,
-    reader: JoinHandle<()>,
+    reader: Option<JoinHandle<()>>,
 }
 
 impl CliProxy {
@@ -351,7 +351,7 @@ impl CliProxy {
             child,
             address,
             lines,
-            reader,
+            reader: Some(reader),
         }
     }
 
@@ -366,7 +366,11 @@ impl Drop for CliProxy {
     fn drop(&mut self) {
         let _ = self.child.kill();
         self.child.wait().expect("reap tokpress serve");
-        self.reader.join().expect("serve stderr reader");
+        self.reader
+            .take()
+            .expect("serve stderr reader handle")
+            .join()
+            .expect("serve stderr reader");
     }
 }
 
@@ -463,6 +467,60 @@ fn compresses_tool_results_and_forwards_headers_and_body() {
     );
     assert!(
         !joined.contains("Bearer"),
+        "auth headers must never be logged"
+    );
+}
+
+#[test]
+fn cli_serve_writes_worker_stats_to_unlocked_stderr() {
+    let (mock_address, mock) = spawn_mock(|request, mut stream| {
+        let body: Value = serde_json::from_slice(&request.body).expect("forwarded JSON");
+        let content = body["messages"][2]["content"]
+            .as_str()
+            .expect("tool content is a string");
+        assert!(content.contains("error[E0425]"));
+        assert!(content.contains("test result: FAILED"));
+        assert!(content.contains("src/lib.rs:5:9"));
+        assert!(content.contains("attempt to divide by zero"));
+        respond(
+            &mut stream,
+            200,
+            "OK",
+            &[("Content-Type", "application/json")],
+            br#"{"id":"chatcmpl-cli","choices":[]}"#,
+        );
+    });
+
+    let proxy = CliProxy::start(mock_address);
+    let body = chat_request(CARGO, false);
+    let mut client = send_request(
+        proxy.address,
+        "POST",
+        "/v1/chat/completions",
+        &[
+            ("Authorization", "Bearer sk-test-tokpress-not-real"),
+            ("Content-Type", "application/json"),
+        ],
+        body.as_bytes(),
+    );
+    let raw = read_all(&mut client);
+    let (status, _, _) = parse_response(&raw);
+    assert_eq!(status, 200);
+    mock.join().expect("mock thread");
+
+    let stats = proxy.line();
+    assert!(
+        stats.contains("POST /v1/chat/completions tool output"),
+        "{stats}"
+    );
+    assert!(stats.contains("tokens"), "{stats}");
+    assert!(stats.contains("bytes"), "{stats}");
+    assert!(
+        !stats.contains(FAKE_KEY),
+        "credentials must never be logged"
+    );
+    assert!(
+        !stats.contains("Bearer"),
         "auth headers must never be logged"
     );
 }

@@ -5,7 +5,7 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 ## Status
 - [x] M0 scaffold (workspace, LICENSE, NOTICE, README, AGENTS.md)
 - [x] M1 CLI `trim` + `count` + safety tests
-- [ ] M2 OpenAI-compatible proxy (+ streaming)
+- [x] M2 OpenAI-compatible proxy (+ streaming)
 - [ ] M3 Anthropic-compatible proxy (+ streaming)
 - [ ] M4 Conversation pruning + dedup
 - [ ] M5 Cache-friendly ordering
@@ -28,6 +28,14 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
   both estimated tokens and bytes, and `trim`/`count` cap stdin at 16 MiB with a bounded reader.
 
 ## Log
+- 2026-11-27: **M2 complete; verification fixes applied.** The OpenAI-compatible proxy covers
+  chat completions, responses, models, health, non-streaming and SSE pass-through, tool-result
+  compression, configurable limits, and secret-free measurements. Fixed the CLI rustfmt regression
+  and made the subprocess stderr reader handle removable before joining it in `Drop`. Added a real
+  CLI subprocess regression that proves worker-thread stats are emitted while `serve` is running,
+  preserves cargo failure diagnostics upstream, and never logs the fake credential. The suite now
+  has 117 tests (86 unit and 31 integration/smoke). `cargo fmt --all --check`, workspace build/test,
+  and clippy with `-D warnings` are green.
 - 2026-11-27: **Owner review M1 hardening complete.** Added focused unit and end-to-end coverage
   for all five follow-ups above, including independent opt-outs for every requested lossy step.
   The real CLI on the embedded-diff fixture measured 464 → 408 estimated tokens (−12.1%) and
@@ -63,7 +71,6 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
     `cargo clippy --workspace --all-targets -- -D warnings`.
 
 ## Next
-- M2: OpenAI-compatible local proxy (`/v1/chat/completions`, `/v1/models`, plus
-  `/v1/responses` where practical) with non-streaming and SSE streaming pass-through,
-  applying layer-1 compression to tool/function result messages; headers and API keys
-  forwarded untouched and never logged; mock loopback server integration tests.
+- M3: Anthropic-compatible local proxy (`/v1/messages`) with `tool_result` compression and
+  streaming event pass-through, using loopback mock-server integration tests and the same
+  secret-free header forwarding and measurement guarantees as M2.

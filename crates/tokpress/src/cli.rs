@@ -101,12 +101,7 @@ pub fn main() -> i32 {
     // Keep stderr unlocked between writes: `serve` runs indefinitely and its
     // worker threads must be able to emit secret-free request measurements.
     let mut stderr = io::stderr();
-    run(
-        &args,
-        &mut stdin.lock(),
-        &mut stdout.lock(),
-        &mut stderr,
-    )
+    run(&args, &mut stdin.lock(), &mut stdout.lock(), &mut stderr)
 }
 
 /// Run the CLI.
