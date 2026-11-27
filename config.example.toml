@@ -1,0 +1,60 @@
+# tokpress example configuration (TOML).
+#
+# Every value shown is a built-in default. Copy this file to
+#   $XDG_CONFIG_HOME/tokpress/config.toml
+# or
+#   ~/.config/tokpress/config.toml
+# and edit only what you need. Precedence, highest first:
+#   command-line flags > TOKPRESS_* environment variables > this file > defaults.
+#
+# Use `tokpress --config <path>` to load a different file, or `--no-config` to
+# ignore configuration files entirely.
+
+[trim]
+# Compressor for `tokpress trim`: auto, cargo, diff, json, stacktrace or log.
+kind = "auto"
+# Each lossy step can be switched off independently.
+strip_ansi = true
+drop_passing_tests = true
+elide_diff_context = true
+drop_std_frames = true
+collapse_repeats = true
+
+[serve]
+# Local listen address. Port 0 asks the OS for a free port.
+listen = "127.0.0.1:8787"
+# Upstream base URL. Request paths are appended verbatim.
+upstream = "https://api.openai.com"
+# Compress tool results in supported request bodies.
+compress = true
+# Reject request bodies larger than this with HTTP 413.
+max_body_bytes = 16777216
+# Log a safe per-request measurement line to stderr (never headers or bodies).
+stats = false
+
+[serve.prune]
+# Layer 2 is opt-in: it rewrites older conversation turns.
+enabled = false
+dedup_reads = false
+# Tool results that are always kept verbatim.
+keep_recent = 2
+# Minimum result size before pruning / deduplication is considered.
+min_prune_bytes = 2048
+min_dedup_bytes = 256
+# Leave a result intact instead of dropping diagnostics beyond this many lines.
+max_kept_lines = 32
+
+[serve.cache]
+# Keep the first N messages/items byte-identical for provider prompt caching.
+protect_prefix_messages = 0
+# Never rewrite content up to and including the last Anthropic cache_control
+# marker. Disable only if you intentionally want to rewrite a cached prefix.
+respect_cache_control = true
+
+[stats]
+# Record measurements in the local JSONL store. CLI --record/--no-record and
+# TOKPRESS_RECORD_STATS override this.
+record = false
+# Store path. Supports a leading "~/" and takes precedence over the default
+# data-directory locations. TOKPRESS_STATS_PATH overrides it.
+# path = "~/.local/share/tokpress/stats.jsonl"

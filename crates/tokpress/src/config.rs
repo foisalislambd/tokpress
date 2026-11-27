@@ -518,6 +518,17 @@ path = "~/tokpress-stats.jsonl"
     }
 
     #[test]
+    fn shipped_example_config_parses_and_matches_documented_defaults() {
+        let text = include_str!("../../../config.example.toml");
+        let config = parse(text).expect("config.example.toml must stay valid");
+        assert_eq!(config.trim, TrimConfig::default());
+        assert_eq!(config.serve, ServeConfig::default());
+        // The example documents recording as opt-in.
+        assert_eq!(config.stats.record, Some(false));
+        assert_eq!(config.stats.path, None);
+    }
+
+    #[test]
     fn expand_tilde_leaves_ordinary_paths_alone() {
         assert_eq!(expand_tilde("/tmp/x"), PathBuf::from("/tmp/x"));
         assert_eq!(

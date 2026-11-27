@@ -124,8 +124,136 @@ token savings, so no new savings are claimed for it.
 Token estimates use a documented heuristic (ASCII ≈ 4 characters/token, non-ASCII one token
 per code point); an exact tokenizer may be added later.
 
+## Measuring savings
+
+Recording is opt-in, and measurement never breaks a request or a filter run:
+
+```sh
+# Record each filter run in the local store.
+cargo test 2>&1 | tokpress trim --record > test.txt
+
+# Record proxy requests too (combine with --stats for a stderr line per request).
+tokpress serve --record --stats
+
+# Report cumulative savings, as JSON, or just the store path.
+tokpress stats
+tokpress stats --json
+tokpress stats --path
+```
+
+The store is an append-only JSONL file (one small object per run). It contains only a timestamp,
+source (`trim`/`proxy`), compressor kind or request path, token/byte sizes and edit counts. Request
+bodies, prompts, headers, API keys and response text are never written. On Unix the file is created
+with mode `0600`. A missing file reads as an empty store, and malformed or older-version lines are
+skipped and counted instead of failing the command. The text and JSON reports also total compressed
+tool outputs, pruned results and deduped reads when those layers ran. The path is resolved in this
+order:
+
+1. `TOKPRESS_STATS_PATH`
+2. `[stats] path` in the config file
+3. `$TOKPRESS_DATA_DIR/stats.jsonl`
+4. `$XDG_DATA_HOME/tokpress/stats.jsonl`
+5. `$HOME/.local/share/tokpress/stats.jsonl`
+
+`--record` / `--no-record` (env `TOKPRESS_RECORD_STATS`, config `[stats] record`) controls
+recording independently of `--stats`, which only prints a line to stderr.
+
+## Configuration
+
+Zero configuration works. An optional TOML file supplies defaults; command-line flags win over
+environment variables, which win over the file, which wins over the built-in defaults. The default
+path is `$TOKPRESS_CONFIG`, else `$XDG_CONFIG_HOME/tokpress/config.toml`, else
+`$HOME/.config/tokpress/config.toml`. Use `--config <path>` for another file or `--no-config` to
+ignore configuration files. Unknown tables or keys are errors, so typos fail loudly.
+
+A complete, copyable example lives in [config.example.toml](config.example.toml). A minimal one:
+
+```toml
+[serve]
+listen = "127.0.0.1:8787"
+upstream = "https://api.openai.com"
+stats = true
+
+[serve.prune]
+enabled = true
+dedup_reads = true
+
+[serve.cache]
+protect_prefix_messages = 2
+
+[stats]
+record = true
+# path = "~/.local/share/tokpress/stats.jsonl"
+```
+
+Environment variables mirror the flags:
+
+| Area | Variables |
+| --- | --- |
+| Config | `TOKPRESS_CONFIG` |
+| `trim` | `TOKPRESS_KIND`, `TOKPRESS_STRIP_ANSI`, `TOKPRESS_DROP_PASSING_TESTS`, `TOKPRESS_ELIDE_DIFF_CONTEXT`, `TOKPRESS_DROP_STD_FRAMES`, `TOKPRESS_COLLAPSE_REPEATS` |
+| `serve` | `TOKPRESS_LISTEN`, `TOKPRESS_UPSTREAM`, `TOKPRESS_COMPRESS`, `TOKPRESS_MAX_BODY_BYTES`, `TOKPRESS_STATS` |
+| Pruning | `TOKPRESS_PRUNE`, `TOKPRESS_DEDUP_READS`, `TOKPRESS_KEEP_RECENT`, `TOKPRESS_PRUNE_MIN_BYTES`, `TOKPRESS_DEDUP_MIN_BYTES`, `TOKPRESS_MAX_KEPT_LINES` |
+| Cache | `TOKPRESS_PROTECT_PREFIX_MESSAGES`, `TOKPRESS_RESPECT_CACHE_CONTROL` |
+| Stats | `TOKPRESS_RECORD_STATS`, `TOKPRESS_STATS_PATH`, `TOKPRESS_DATA_DIR` |
+
+Boolean environment variables accept `1/0`, `true/false`, `yes/no` and `on/off`.
+
+## Use with opencode, Cursor and scripts
+
+Start the proxy once, then point clients at it. The proxy forwards each client's own key and
+headers to the upstream; it never stores or logs them.
+
+```sh
+tokpress serve --upstream https://api.openai.com --record --stats
+# or, for Anthropic-compatible clients:
+tokpress serve --upstream https://api.anthropic.com --record --stats
+```
+
+- **OpenAI-compatible clients (opencode, Cursor, scripts):** set the base URL to
+  `http://127.0.0.1:8787/v1`. In Cursor this is Settings → Models → OpenAI API → *Override OpenAI
+  Base URL*. For opencode, point the provider's base URL at the same address (or export
+  `OPENAI_BASE_URL` where the client honours it). Keep using your normal API key.
+- **Anthropic-compatible clients:** set the base URL to the root `http://127.0.0.1:8787`
+  (for example `ANTHROPIC_BASE_URL=http://127.0.0.1:8787`), because the SDK appends
+  `/v1/messages` itself.
+- **Scripts:** `OPENAI_BASE_URL=http://127.0.0.1:8787/v1` with the OpenAI SDK, or a plain request:
+
+  ```sh
+  curl http://127.0.0.1:8787/v1/chat/completions \
+    -H "Authorization: Bearer $OPENAI_API_KEY" \
+    -H "Content-Type: application/json" \
+    -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hello"}]}'
+  ```
+
+`GET http://127.0.0.1:8787/health` is a local health check and never contacts the upstream.
+
+## Measured savings
+
+`cargo run --release --example bench` runs the default `trim` pipeline over the test fixtures and
+prints this table (run it to reproduce the numbers; nothing is estimated by hand). The corpus
+includes two inputs that layer 1 deliberately cannot shrink, so the total is not inflated:
+
+| Fixture | Detected kind | Tokens | Saved | Bytes | Saved |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `cargo_test_output.txt` | cargo | 455 → 349 | 23.3% | 1820 → 1395 | 23.4% |
+| `cargo_test_embedded_diff.txt` | cargo | 464 → 408 | 12.1% | 1856 → 1629 | 12.2% |
+| `git_diff.txt` | diff | 365 → 309 | 15.3% | 1457 → 1234 | 15.3% |
+| `rust_backtrace.txt` | stacktrace | 200 → 100 | 50.0% | 799 → 400 | 49.9% |
+| `python_traceback.txt` | stacktrace | 173 → 78 | 54.9% | 691 → 311 | 55.0% |
+| `repeated_log.txt` | log | 127 → 91 | 28.3% | 508 → 362 | 28.7% |
+| `ansi_log.txt` | log | 63 → 41 | 34.9% | 250 → 163 | 34.8% |
+| `pretty.json` | json | 59 → 44 | 25.4% | 233 → 175 | 24.9% |
+| `invalid.json` | log (unchanged) | 15 → 15 | 0.0% | 60 → 60 | 0.0% |
+| `repeated_file_read.txt` | log (unchanged) | 479 → 479 | 0.0% | 1913 → 1913 | 0.0% |
+| **Total** | | **2400 → 1914** | **20.3%** | **9587 → 7642** | **20.3%** |
+
+Layer-2 pruning and repeated-read deduplication are measured separately in the M4 notes in
+[ROADMAP.md](ROADMAP.md); layer 3 intentionally claims no token savings, only byte-identical
+prefixes.
+
 Status: M1 (CLI filter), M2 (OpenAI-compatible proxy), M3 (Anthropic-compatible proxy), M4
-(conversation pruning + repeated-read dedup) and M5 (cache-friendly ordering) complete. See
-[ROADMAP.md](ROADMAP.md) for the next stats/config/docs/benchmark work.
+(conversation pruning + repeated-read dedup), M5 (cache-friendly ordering) and M6 (stats, config
+docs, client usage, measured benchmark) complete.
 
 License: Apache-2.0.

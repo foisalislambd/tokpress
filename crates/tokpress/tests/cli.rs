@@ -4,7 +4,9 @@
 //! invariant tested throughout: errors, failing test names, panic messages,
 //! exception types and `file:line` locations always survive compression.
 
+use std::fs;
 use std::io::Write;
+use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
 const CARGO: &str = include_str!("fixtures/cargo_test_output.txt");
@@ -43,13 +45,35 @@ fn run_with(args: &[&str], input: &[u8], envs: &[(&str, &str)]) -> Output {
     let mut child = command.spawn().expect("spawn tokpress");
     {
         let mut stdin = child.stdin.take().expect("piped stdin");
-        stdin.write_all(input).expect("write stdin");
+        // A child that rejects its arguments or config exits before reading
+        // stdin, so the write races with its exit and may report EPIPE. That
+        // is expected for failure-path tests; the assertions check the child's
+        // status and diagnostics, not the stdin write.
+        if let Err(err) = stdin.write_all(input) {
+            assert_eq!(
+                err.kind(),
+                std::io::ErrorKind::BrokenPipe,
+                "write stdin: {err}"
+            );
+        }
     }
     child.wait_with_output().expect("wait for tokpress")
 }
 
 fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// A clean, test-specific directory. The label keeps parallel tests apart.
+fn temp_dir(label: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("tokpress-cli-{}-{label}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create temp dir");
+    dir
 }
 
 #[test]
@@ -315,4 +339,195 @@ fn stats_reports_kind_and_savings_on_stderr() {
     assert!(err.contains("saved"), "{err}");
     assert!(err.contains("tokens"), "{err}");
     assert!(err.contains("bytes"), "{err}");
+}
+
+#[test]
+fn trim_records_savings_and_stats_reports_them() {
+    let dir = temp_dir("stats-report");
+    let store = dir.join("nested").join("stats.jsonl");
+    let store_text = store.display().to_string();
+
+    let trim = run_with(
+        &["trim", "--record"],
+        CARGO.as_bytes(),
+        &[("TOKPRESS_STATS_PATH", store_text.as_str())],
+    );
+    assert!(trim.status.success());
+    assert!(store.is_file(), "trim --record must create the store");
+
+    let report = run_with(
+        &["stats"],
+        b"",
+        &[("TOKPRESS_STATS_PATH", store_text.as_str())],
+    );
+    assert!(report.status.success());
+    let text = stdout(&report);
+    assert!(text.contains(&format!("store: {store_text}")), "{text}");
+    assert!(text.contains("requests: 1 (trim 1, proxy 0)"), "{text}");
+    assert!(text.contains("tokens:"), "{text}");
+    assert!(text.contains("bytes:"), "{text}");
+    assert!(text.contains("cargo"), "{text}");
+    assert!(!text.contains("no requests recorded yet"), "{text}");
+
+    let json = run_with(
+        &["stats", "--json"],
+        b"",
+        &[("TOKPRESS_STATS_PATH", store_text.as_str())],
+    );
+    assert!(json.status.success());
+    let value: serde_json::Value =
+        serde_json::from_str(stdout(&json).trim()).expect("stats --json report");
+    assert_eq!(value["path"], store_text);
+    assert_eq!(value["requests"], 1);
+    assert_eq!(value["trim"]["requests"], 1);
+    assert_eq!(value["proxy"]["requests"], 0);
+    assert_eq!(value["by_kind"][0]["kind"], "cargo");
+    assert_eq!(value["tool_outputs"], 0);
+    assert_eq!(value["pruned_results"], 0);
+    assert_eq!(value["deduped_reads"], 0);
+    let saved = value["saved_tokens"].as_u64().expect("saved tokens");
+    assert!(saved > 0, "measured savings must be positive: {value}");
+    assert_eq!(
+        value["saved_tokens"],
+        value["before_tokens"].as_u64().unwrap() - value["after_tokens"].as_u64().unwrap()
+    );
+
+    let path = run_with(
+        &["stats", "--path"],
+        b"",
+        &[("TOKPRESS_STATS_PATH", store_text.as_str())],
+    );
+    assert!(path.status.success());
+    assert_eq!(stdout(&path).trim(), store_text);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stats_skips_corrupt_lines_and_reports_an_empty_store() {
+    let dir = temp_dir("stats-corrupt");
+    let store = dir.join("stats.jsonl");
+    let store_text = store.display().to_string();
+
+    let empty = run_with(
+        &["stats"],
+        b"",
+        &[("TOKPRESS_STATS_PATH", store_text.as_str())],
+    );
+    assert!(empty.status.success());
+    assert!(stdout(&empty).contains("no requests recorded yet"));
+
+    let trim = run_with(
+        &["trim", "--record"],
+        CARGO.as_bytes(),
+        &[("TOKPRESS_STATS_PATH", store_text.as_str())],
+    );
+    assert!(trim.status.success());
+    let mut text = fs::read_to_string(&store).expect("read store");
+    text.push_str("this is not json\n{\"v\":999}\n");
+    fs::write(&store, text).expect("write corrupt store");
+
+    let report = run_with(
+        &["stats"],
+        b"",
+        &[("TOKPRESS_STATS_PATH", store_text.as_str())],
+    );
+    assert!(report.status.success());
+    let report = stdout(&report);
+    assert!(report.contains("requests: 1 (trim 1, proxy 0)"), "{report}");
+    assert!(report.contains("skipped: 2 malformed line(s)"), "{report}");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn config_file_defaults_are_overridden_by_env_and_cli() {
+    let dir = temp_dir("config");
+    let store = dir.join("stats.jsonl");
+    let config = dir.join("config.toml");
+    fs::write(
+        &config,
+        format!(
+            "# Test defaults.\n[trim]\nkind = \"json\"\ncollapse_repeats = false\n\n[stats]\nrecord = true\npath = \"{}\"\n",
+            store.display()
+        ),
+    )
+    .expect("write config");
+    let config_text = config.display().to_string();
+
+    // The config file selects JSON and pretty JSON is minified.
+    let out = run(&["trim", "--config", config_text.as_str()], JSON.as_bytes());
+    assert!(out.status.success());
+    let trimmed = stdout(&out);
+    assert!(trimmed.starts_with('{'), "{trimmed}");
+    assert!(
+        !trimmed.contains('\n'),
+        "JSON should be minified: {trimmed}"
+    );
+    assert!(trimmed.contains("\"message\":\"database connection failed\""));
+
+    // Environment wins over the config file.
+    let out = run_with(
+        &["trim", "--config", config_text.as_str(), "--stats"],
+        CARGO.as_bytes(),
+        &[("TOKPRESS_KIND", "cargo")],
+    );
+    assert!(out.status.success());
+    assert!(stderr(&out).contains("kind=cargo"), "{}", stderr(&out));
+
+    // CLI wins over both.
+    let out = run_with(
+        &[
+            "trim",
+            "--config",
+            config_text.as_str(),
+            "--kind",
+            "log",
+            "--stats",
+        ],
+        LOG.as_bytes(),
+        &[("TOKPRESS_KIND", "cargo")],
+    );
+    assert!(out.status.success());
+    assert!(stderr(&out).contains("kind=log"), "{}", stderr(&out));
+
+    // The harness sets TOKPRESS_RECORD_STATS=0, so the config's record=true
+    // must not write anything: env beats file.
+    let out = run(&["trim", "--config", config_text.as_str()], JSON.as_bytes());
+    assert!(out.status.success());
+    assert!(!store.exists(), "env must override [stats] record");
+
+    // An explicit CLI --record beats the env opt-out and writes to the path
+    // from the config file.
+    let out = run(
+        &["trim", "--config", config_text.as_str(), "--record"],
+        JSON.as_bytes(),
+    );
+    assert!(out.status.success());
+    assert!(store.is_file(), "CLI --record must beat the env opt-out");
+
+    let report = run_with(&["stats", "--config", config_text.as_str()], b"", &[]);
+    assert!(report.status.success());
+    assert!(stdout(&report).contains("requests: 1 (trim 1, proxy 0)"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn broken_config_files_fail_loudly() {
+    let dir = temp_dir("bad-config");
+    let config = dir.join("bad.toml");
+    fs::write(&config, "[trim]\nnot_a_key = true\n").expect("write bad config");
+    let output = run(
+        &["trim", "--config", &config.display().to_string()],
+        b"hello\n",
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("unknown key"),
+        "{}",
+        stderr(&output)
+    );
+
+    let _ = fs::remove_dir_all(&dir);
 }

@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokpress::proxy::{Proxy, ProxyConfig};
+use tokpress::stats::StatsStore;
 
 const CARGO: &str = include_str!("fixtures/cargo_test_output.txt");
 const READ: &str = include_str!("fixtures/repeated_file_read.txt");
@@ -321,6 +322,44 @@ fn start_proxy_with_prune_and_cache(
     prune: tokpress::proxy::PruneConfig,
     cache: tokpress::proxy::CacheConfig,
 ) -> RunningProxy {
+    start_proxy_full(
+        upstream,
+        compress,
+        stats,
+        max_body_bytes,
+        prune,
+        cache,
+        None,
+    )
+}
+
+fn start_proxy_with_store(
+    upstream: String,
+    compress: bool,
+    stats: bool,
+    store: StatsStore,
+) -> RunningProxy {
+    start_proxy_full(
+        upstream,
+        compress,
+        stats,
+        4 * 1024 * 1024,
+        tokpress::proxy::PruneConfig::default(),
+        tokpress::proxy::CacheConfig::default(),
+        Some(store),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn start_proxy_full(
+    upstream: String,
+    compress: bool,
+    stats: bool,
+    max_body_bytes: usize,
+    prune: tokpress::proxy::PruneConfig,
+    cache: tokpress::proxy::CacheConfig,
+    stats_store: Option<StatsStore>,
+) -> RunningProxy {
     let logs = Arc::new(Mutex::new(Vec::new()));
     let sink = logs.clone();
     let config = ProxyConfig {
@@ -331,7 +370,7 @@ fn start_proxy_with_prune_and_cache(
         cache,
         max_body_bytes,
         stats,
-        stats_store: None,
+        stats_store,
         logger: Some(Arc::new(move |line| {
             sink.lock().expect("log lock").push(line.to_string());
         })),
@@ -365,16 +404,25 @@ struct CliProxy {
 
 impl CliProxy {
     fn start(upstream: SocketAddr) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_tokpress"))
-            .args([
-                "serve",
-                "--listen",
-                "127.0.0.1:0",
-                "--upstream",
-                &format!("http://{upstream}"),
-                "--stats",
-            ])
-            .env("TOKPRESS_RECORD_STATS", "0")
+        Self::start_with(upstream, &[], &[])
+    }
+
+    fn start_with(upstream: SocketAddr, extra_args: &[&str], envs: &[(&str, &str)]) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tokpress"));
+        command.args([
+            "serve",
+            "--listen",
+            "127.0.0.1:0",
+            "--upstream",
+            &format!("http://{upstream}"),
+            "--stats",
+        ]);
+        command.args(extra_args);
+        command.env("TOKPRESS_RECORD_STATS", "0");
+        for (name, value) in envs {
+            command.env(name, value);
+        }
+        let mut child = command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -563,6 +611,145 @@ fn compresses_tool_results_and_forwards_headers_and_body() {
         !joined.contains("Bearer"),
         "auth headers must never be logged"
     );
+}
+
+#[test]
+fn proxy_records_secret_free_stats_to_the_store() {
+    let dir = std::env::temp_dir().join(format!("tokpress-proxy-stats-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create stats dir");
+    let path = dir.join("stats.jsonl");
+
+    let (mock_address, mock) = spawn_mock(|request, mut stream| {
+        let body: Value = serde_json::from_slice(&request.body).expect("forwarded JSON");
+        let content = body["messages"][2]["content"]
+            .as_str()
+            .expect("tool content is a string");
+        assert!(
+            content.len() < CARGO.len(),
+            "tool output must be compressed"
+        );
+        assert!(content.contains("error[E0425]"));
+        respond(
+            &mut stream,
+            200,
+            "OK",
+            &[("Content-Type", "application/json")],
+            br#"{"id":"chatcmpl-stats","choices":[]}"#,
+        );
+    });
+
+    let proxy = start_proxy_with_store(
+        format!("http://{mock_address}"),
+        true,
+        true,
+        StatsStore::new(&path),
+    );
+    let body = chat_request(CARGO, false);
+    let mut client = send_request(
+        proxy.address,
+        "POST",
+        "/v1/chat/completions",
+        &[
+            ("Authorization", "Bearer sk-test-tokpress-not-real"),
+            ("Content-Type", "application/json"),
+        ],
+        body.as_bytes(),
+    );
+    let raw = read_all(&mut client);
+    let (status, _, _) = parse_response(&raw);
+    assert_eq!(status, 200);
+
+    mock.join().expect("mock thread");
+    let logs = proxy.finish();
+    assert!(!logs.join("\n").contains(FAKE_KEY));
+
+    let outcome = StatsStore::new(&path).read().expect("read stats store");
+    let summary = outcome.summary;
+    assert_eq!(summary.proxy.requests, 1);
+    assert_eq!(summary.trim.requests, 0);
+    assert_eq!(summary.by_kind.len(), 1);
+    assert_eq!(summary.by_kind[0].kind, "/v1/chat/completions");
+    assert!(summary.totals.before_tokens > summary.totals.after_tokens);
+    assert!(summary.totals.saved_bytes() > 0);
+    assert_eq!(summary.totals.tool_outputs, 1);
+    assert_eq!(summary.totals.pruned_results, 0);
+    assert_eq!(summary.totals.deduped_reads, 0);
+    assert_eq!(summary.skipped, 0);
+
+    let stored = std::fs::read_to_string(&path).expect("stored stats line");
+    assert!(
+        !stored.contains(FAKE_KEY),
+        "credentials must never be stored"
+    );
+    assert!(!stored.contains("Authorization"));
+    assert!(
+        !stored.contains("error[E0425]"),
+        "bodies must never be stored"
+    );
+    assert!(!stored.contains("You are a terse assistant"));
+    assert!(stored.contains("\"source\":\"proxy\""));
+    assert!(stored.contains("\"kind\":\"/v1/chat/completions\""));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_serve_records_stats_store_when_asked() {
+    let dir = std::env::temp_dir().join(format!("tokpress-cli-stats-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create stats dir");
+    let path = dir.join("stats.jsonl");
+    let path_text = path.display().to_string();
+
+    let (mock_address, mock) = spawn_mock(|request, mut stream| {
+        let body: Value = serde_json::from_slice(&request.body).expect("forwarded JSON");
+        assert!(body["messages"][2]["content"]
+            .as_str()
+            .expect("tool content")
+            .contains("error[E0425]"));
+        respond(
+            &mut stream,
+            200,
+            "OK",
+            &[("Content-Type", "application/json")],
+            br#"{"id":"chatcmpl-cli-stats","choices":[]}"#,
+        );
+    });
+
+    let proxy = CliProxy::start_with(
+        mock_address,
+        &["--record"],
+        &[("TOKPRESS_STATS_PATH", path_text.as_str())],
+    );
+    let body = chat_request(CARGO, false);
+    let mut client = send_request(
+        proxy.address,
+        "POST",
+        "/v1/chat/completions",
+        &[
+            ("Authorization", "Bearer sk-test-tokpress-not-real"),
+            ("Content-Type", "application/json"),
+        ],
+        body.as_bytes(),
+    );
+    let raw = read_all(&mut client);
+    let (status, _, _) = parse_response(&raw);
+    assert_eq!(status, 200);
+    mock.join().expect("mock thread");
+
+    let outcome = StatsStore::new(&path).read().expect("read CLI stats store");
+    let summary = outcome.summary;
+    assert_eq!(summary.proxy.requests, 1);
+    assert_eq!(summary.by_kind[0].kind, "/v1/chat/completions");
+    assert!(summary.totals.before_tokens > summary.totals.after_tokens);
+    assert_eq!(summary.totals.tool_outputs, 1);
+    let stored = std::fs::read_to_string(&path).expect("stored stats line");
+    assert!(!stored.contains(FAKE_KEY));
+    assert!(!stored.contains("Authorization"));
+
+    drop(proxy);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
