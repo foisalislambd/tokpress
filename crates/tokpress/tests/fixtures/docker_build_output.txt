@@ -1,0 +1,35 @@
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 612B done
+#1 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/library/node:20-alpine
+#2 DONE 0.4s
+
+#3 [1/6] FROM docker.io/library/node:20-alpine@sha256:3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a
+#3 resolve docker.io/library/node:20-alpine@sha256:3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a 0.0s done
+#3 DONE 0.0s
+
+#4 [2/6] WORKDIR /app
+#4 CACHED
+
+#5 [3/6] COPY package.json package-lock.json ./
+#5 DONE 0.1s
+
+#6 [4/6] RUN npm ci --omit=dev
+#6 0.412 npm WARN deprecated inflight@1.0.6: This module is not supported, and leaks memory.
+#6 1.203 added 84 packages, and audited 85 packages in 2s
+#6 1.204 found 0 vulnerabilities
+#6 DONE 2.4s
+
+#7 [5/6] RUN npm run build
+#7 0.301
+#7 0.301 > app@1.0.0 build
+#7 0.301 > tsc -p .
+#7 1.502 src/server.ts(42,18): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+#7 1.503 src/config.ts(8,5): warning TS6133: 'port' is declared but its value is never read.
+#7 ERROR: process "/bin/sh -c npm run build" did not complete successfully: exit code: 1
+------
+ > [5/6] RUN npm run build:
+1.502 src/server.ts(42,18): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+------
+ERROR: failed to solve: process "/bin/sh -c npm run build" did not complete successfully: exit code: 1

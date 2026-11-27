@@ -54,6 +54,18 @@ const CASES: &[Case] = &[
         text: include_str!("../tests/fixtures/pip_install_output.txt"),
     },
     Case {
+        name: "docker_build_output.txt",
+        text: include_str!("../tests/fixtures/docker_build_output.txt"),
+    },
+    Case {
+        name: "docker_build_success.txt",
+        text: include_str!("../tests/fixtures/docker_build_success.txt"),
+    },
+    Case {
+        name: "docker_pull_output.txt",
+        text: include_str!("../tests/fixtures/docker_pull_output.txt"),
+    },
+    Case {
         name: "git_diff.txt",
         text: include_str!("../tests/fixtures/git_diff.txt"),
     },

@@ -57,6 +57,21 @@ const CASES: &[Case] = &[
         min_saved_permille: 450,
     },
     Case {
+        name: "docker_build_output.txt",
+        text: include_str!("fixtures/docker_build_output.txt"),
+        min_saved_permille: 150,
+    },
+    Case {
+        name: "docker_build_success.txt",
+        text: include_str!("fixtures/docker_build_success.txt"),
+        min_saved_permille: 300,
+    },
+    Case {
+        name: "docker_pull_output.txt",
+        text: include_str!("fixtures/docker_pull_output.txt"),
+        min_saved_permille: 600,
+    },
+    Case {
         name: "git_diff.txt",
         text: include_str!("fixtures/git_diff.txt"),
         min_saved_permille: 100,

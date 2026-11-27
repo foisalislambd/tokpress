@@ -7,14 +7,16 @@
 //! 1. ANSI escape sequences are stripped (unless disabled, and never for JSON,
 //!    where they could be part of a string value).
 //! 2. A compressor is chosen: explicit [`Kind`] or auto-detection. Cargo,
-//!    other test runners (pytest, `go test`, Jest), grep/ripgrep result lists
-//!    and package-manager install logs are recognised.
+//!    other test runners (pytest, `go test`, Jest), grep/ripgrep result lists,
+//!    package-manager install logs and container build/pull logs are
+//!    recognised.
 //! 3. If the result is not smaller (by both estimated tokens and bytes) than
 //!    the input, the original text is returned unchanged. Compression must
 //!    never grow a request.
 
 mod ansi;
 mod cargo;
+mod container;
 mod diff;
 mod install;
 mod json;
@@ -48,6 +50,8 @@ pub enum Kind {
     Search,
     /// Package-manager install logs (npm, pip, Yarn, pnpm).
     Install,
+    /// Container build, pull and push logs (Docker, BuildKit, Compose, Podman).
+    Container,
     /// Anything else: generic log cleanup.
     Log,
 }
@@ -64,6 +68,7 @@ impl Kind {
             "test" => Some(Self::Test),
             "search" => Some(Self::Search),
             "install" => Some(Self::Install),
+            "container" => Some(Self::Container),
             "log" => Some(Self::Log),
             _ => None,
         }
@@ -80,6 +85,7 @@ impl Kind {
             Self::Test => "test",
             Self::Search => "search",
             Self::Install => "install",
+            Self::Container => "container",
             Self::Log => "log",
         }
     }
@@ -151,6 +157,7 @@ pub fn compress(input: &str, options: &Options) -> Outcome {
         Kind::Test => test::compress_with_options(&prepared, options),
         Kind::Search => search::compress_with_options(&prepared, options),
         Kind::Install => install::compress_with_options(&prepared, options),
+        Kind::Container => container::compress_with_options(&prepared, options),
         Kind::Log => log::compress_with_options(&prepared, options),
         Kind::Auto => unreachable!("auto detection always resolves to a concrete kind"),
     };
@@ -187,6 +194,11 @@ pub fn detect(input: &str) -> Kind {
         Kind::Json
     } else if diff::looks_like(input) {
         Kind::Diff
+    } else if container::looks_like(input) {
+        // Container logs are checked before the language/test compressors:
+        // a build step can contain cargo, npm or test-runner output, but the
+        // layer progress around it is what should be removed.
+        Kind::Container
     } else if cargo::looks_like(input) {
         Kind::Cargo
     } else if test::looks_like(input) {
@@ -217,6 +229,7 @@ mod tests {
             "test",
             "search",
             "install",
+            "container",
             "log",
         ] {
             assert_eq!(Kind::parse(name).map(Kind::as_str), Some(name));
@@ -298,6 +311,18 @@ mod tests {
                  Using cached six-1.16.0-py2.py3-none-any.whl (11 kB)\n"
             ),
             Kind::Install
+        );
+    }
+
+    #[test]
+    fn container_logs_are_detected_before_language_and_test_compressors() {
+        assert_eq!(
+            detect(include_str!("../../tests/fixtures/docker_build_output.txt")),
+            Kind::Container
+        );
+        assert_eq!(
+            detect(include_str!("../../tests/fixtures/docker_pull_output.txt")),
+            Kind::Container
         );
     }
 
