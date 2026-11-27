@@ -16,7 +16,7 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 - [x] M7 Easy setup for beginners: one-command `tokpress setup` (background service, base-URL env, auto-config of known tools), `tokpress uninstall` / `tokpress setup --undo`, and `tokpress doctor`. Also expose the persistent-service command (`tokpress install` or `tokpress service install`).
 - [x] M7b Session wrap: `tokpress wrap <tool>` / `tokpress unwrap <tool>` (opencode, claude, codex, cline, aider, continue, goose; Cursor gets printed instructions)
 - [x] M8 Packaging and install methods: npm package `tokpress` (per-platform optionalDependencies + thin JS launcher), `cargo install tokpress`, curl|sh and PowerShell install scripts, Homebrew formula/tap, and release binaries for linux/mac/windows on x64 and arm64. Document the Rust crate API.
-- [ ] M9 Root `VERSION.md` + GitHub Actions release workflow (tag `vX.Y.Z` and a GitHub release only when the version increases and fmt/clippy/test/build all pass; skip npm/crates.io publish gracefully when a token is absent)
+- [x] M9 Root `VERSION.md` + GitHub Actions release workflow (tag `vX.Y.Z` and a GitHub release only when the version increases and fmt/clippy/test/build all pass; skip npm/crates.io publish gracefully when a token is absent)
 - [ ] M10 Optional transparent mode (local CA + DNS/hosts redirect for apps that ignore env vars; opt-in, per-host, skip pinned apps, secure CA key, clean rollback)
 - [ ] M11 Deep audit and production readiness: fix any design/security/reliability issue, e2e test script, CI, README "Quick start for beginners" documenting every setup method with the easiest first, production-readiness checklist
 
@@ -233,6 +233,43 @@ Acceptance:
   Entries retain their recorded Unix timestamp; exports contain only labels, sizes and counts.
 
 ## Log
+- 2026-11-28: **M9 complete — `VERSION.md` and the GitHub Actions release workflow.**
+  `VERSION.md` is now the single source of truth for the release version, with its
+  documentation block above the first non-empty, non-comment semver line. The new
+  `scripts/version.sh` implements the policy as testable code instead of YAML: `read`
+  extracts/normalizes the file value, `normalize`, `compare` and `decide` implement
+  strict semver ordering (any-length numeric parts, prerelease rules, build metadata
+  ignored), `latest` selects the greatest tag from stdin, and malformed values exit 2
+  with a clear error. `.github/workflows/release.yml` runs on push to `main` (and manual
+  dispatch). Its `version` job reads `VERSION.md`, finds the greatest existing `v*` tag
+  with the same script, and requires a strictly greater version; same/lower versions skip
+  the build and release jobs and the workflow still succeeds. The `check` job always runs
+  `cargo fmt --all --check`, clippy with `-D warnings` and the workspace tests. When the
+  version increased, a six-target native build matrix (linux x64/arm64, macOS
+  Intel/arm64, Windows x64/arm64) builds with `--locked`, packages each archive and
+  `.sha256` with `scripts/package-release.sh`, and uploads artifacts. The `release` job
+  depends on `version`, `check` and every matrix build, creates/pushes tag `vX.Y.Z`, and
+  creates the GitHub Release with the six archives, checksums and an aggregated
+  `SHA256SUMS`; re-runs reuse the tag/release and re-upload with `--clobber`.
+  `cargo publish --locked --package tokpress` and the npm publish run only when
+  `CARGO_REGISTRY_TOKEN` / `NPM_TOKEN` exist, so a missing token skips that step without
+  failing the workflow. The npm token is written only to a private `RUNNER_TEMP` npmrc,
+  never echoed, and permissions are `contents: read` except the release job's
+  `contents: write`. `packaging/README.md` documents the workflow, the optional secrets
+  and the release checklist; the main README points at `VERSION.md`. Added
+  `crates/tokpress/tests/release.rs` with 10 tests: VERSION.md/workspace/npm/platform/
+  Formula sync, executable + POSIX syntax + help, comment/leading-`v` reading, semver
+  greater/same/lower and prerelease ordering, malformed inputs (`1.2`, `01.2.3`,
+  `1.2.3-beta..1`, empty and junk) failing without a panic, strict `decide` policy (no
+  tag, same, lower, greater, prerelease), semver `latest` selection, and workflow
+  gates/targets/token-safety/docs assertions. Suite now has **329 tests** (226 unit,
+  2 benchmark, 29 CLI, 20 packaging, 21 proxy, 10 release, 8 setup, 1 smoke, 11 wrap,
+  1 doctest). No compressor changed, so the measured corpus is unchanged:
+  **4,976 → 3,384 estimated tokens (−32.0%)** and **19,749 → 13,509 bytes (−31.6%)**.
+  `cargo fmt --all --check`, `cargo build --workspace`, `cargo test --workspace` and
+  clippy with `-D warnings` are green; no secrets appear in code, workflow, fixtures,
+  docs or output. Next: M10 (opt-in transparent mode) and M11 (deep audit / production
+  readiness).
 - 2026-11-28: **M8 complete — packaging and install methods.** Release packaging now has a
   single source of truth, `packaging/targets.json`: six targets (linux x64/arm64, macOS
   x64/arm64, Windows x64/arm64) mapped to `tokpress-<triple>.tar.gz`, an adjacent
@@ -550,12 +587,13 @@ Acceptance:
     `cargo clippy --workspace --all-targets -- -D warnings`.
 
 ## Next
-- Start M9 (`VERSION.md` + GitHub Actions release workflow) and then M10–M11 in order. M9 should
-  reuse `packaging/targets.json`, `scripts/package-release.sh`, `scripts/pack-npm.sh`,
-  `scripts/update-homebrew.sh` and the install scripts: build the six targets, attach the
-  archives and `.sha256` files to the `vX.Y.Z` release, bump the npm/platform package versions,
-  run the Homebrew updater, and publish npm/crates.io only when the tokens exist. Do not start
-  unnumbered follow-up work while these milestones are unchecked. Keep the full suite, the
-  measured-savings floors in `tests/bench.rs` and the secret-free stats assertions green.
+- Start M10 (optional transparent mode) and then M11 (deep audit / production readiness).
+  M11 may begin even if M10 is deferred; do not block the audit on transparent mode. The
+  release workflow from M9 is in place: bump `VERSION.md`, the workspace crate version, the
+  npm packages and `Formula/tokpress.rb` together, push to `main`, and let the workflow
+  build the six targets, tag `vX.Y.Z`, attach archives/checksums, and publish npm/crates.io
+  only when the optional tokens exist. Do not start unnumbered follow-up work while these
+  milestones are unchecked. Keep the full suite, the measured-savings floors in
+  `tests/bench.rs`, the secret-free stats assertions and the release-policy tests green.
   Re-run `cargo run --release --example bench` after any compressor change and update the
   measured numbers in README/ROADMAP with the real output.
