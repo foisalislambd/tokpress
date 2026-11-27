@@ -18,6 +18,10 @@ pub struct BodyCompression {
     pub before_tokens: usize,
     /// Estimated tokens after compression.
     pub after_tokens: usize,
+    /// Request body size before compression.
+    pub before_bytes: usize,
+    /// Request body size after compression.
+    pub after_bytes: usize,
     /// Number of tool/function text fields that actually shrank.
     pub tool_outputs: usize,
 }
@@ -46,7 +50,8 @@ fn endpoint_for(path: &str) -> Endpoint {
 ///
 /// Returns `None` when the path is not a supported endpoint, the body is not
 /// valid JSON, no tool output shrank, or the rewritten body would not be
-/// smaller. Callers must then forward the original bytes unchanged.
+/// smaller in both estimated tokens and bytes. Callers must then forward the
+/// original bytes unchanged.
 pub fn compress_request_body(path: &str, body: &str) -> Option<BodyCompression> {
     let endpoint = endpoint_for(path);
     if endpoint == Endpoint::Other {
@@ -66,13 +71,17 @@ pub fn compress_request_body(path: &str, body: &str) -> Option<BodyCompression> 
     let text = serde_json::to_string(&value).ok()?;
     let before_tokens = tokens::estimate(body);
     let after_tokens = tokens::estimate(&text);
-    if text == body || after_tokens >= before_tokens {
+    let before_bytes = body.len();
+    let after_bytes = text.len();
+    if text == body || after_tokens >= before_tokens || after_bytes >= before_bytes {
         return None;
     }
     Some(BodyCompression {
         text,
         before_tokens,
         after_tokens,
+        before_bytes,
+        after_bytes,
         tool_outputs,
     })
 }
@@ -201,7 +210,8 @@ mod tests {
             .expect("tool content is a string");
         assert!(content.len() < CARGO.len(), "tool output must shrink");
         assert!(!content.contains("Compiling proc-macro2"));
-        assert!(content.contains("error[E0425]") || content.contains("test result: FAILED"));
+        assert!(content.contains("error[E0425]"));
+        assert!(content.contains("test result: FAILED"));
         assert!(content.contains("src/lib.rs:5:9"));
         assert!(content.contains("attempt to divide by zero"));
 
@@ -232,7 +242,8 @@ mod tests {
         let part = output["messages"][1]["content"][0]["text"]
             .as_str()
             .unwrap();
-        assert!(function.contains("error[E0425]") || function.contains("test result: FAILED"));
+        assert!(function.contains("error[E0425]"));
+        assert!(function.contains("test result: FAILED"));
         assert!(part.contains("src/lib.rs:5:9"));
         assert!(function.len() < CARGO.len());
         assert!(part.len() < CARGO.len());
@@ -255,6 +266,33 @@ mod tests {
         assert!(text.len() < CARGO.len());
         assert_eq!(output["input"][1]["call_id"], "call_1");
         assert_eq!(output["input"][0]["content"], "run the tests");
+    }
+
+    #[test]
+    fn compresses_responses_text_parts_without_touching_other_parts() {
+        let input = json!({
+            "input": [{
+                "type": "function_call_output",
+                "call_id": "call_1",
+                "output": [
+                    {"type": "output_text", "text": CARGO},
+                    {"type": "input_image", "image_url": "https://example.test/result.png"}
+                ]
+            }]
+        });
+        let body = compress_request_body("/v1/responses?stream=false", &input.to_string())
+            .expect("responses text part should shrink");
+        let output: Value = serde_json::from_str(&body.text).unwrap();
+        let text = output["input"][0]["output"][0]["text"].as_str().unwrap();
+        assert!(text.contains("error[E0425]"));
+        assert!(text.contains("test result: FAILED"));
+        assert!(text.contains("src/lib.rs:5:9"));
+        assert!(text.contains("attempt to divide by zero"));
+        assert_eq!(
+            output["input"][0]["output"][1]["image_url"],
+            "https://example.test/result.png"
+        );
+        assert_eq!(body.tool_outputs, 1);
     }
 
     #[test]
@@ -295,6 +333,9 @@ mod tests {
         });
         let body = compress_request_body("/v1/chat/completions", &input.to_string()).unwrap();
         assert!(body.after_tokens < body.before_tokens);
+        assert!(body.after_bytes < body.before_bytes);
+        assert_eq!(body.before_bytes, input.to_string().len());
+        assert_eq!(body.after_bytes, body.text.len());
         assert_eq!(body.tool_outputs, 1);
         assert!(body.text.len() < input.to_string().len());
     }

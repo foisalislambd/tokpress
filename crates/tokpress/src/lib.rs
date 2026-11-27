@@ -1,6 +1,6 @@
 //! tokpress: all-in-one, lightweight token compression for LLM traffic.
 //!
-//! This crate currently implements the CLI filter (milestone M1):
+//! This crate implements the CLI filter (M1) and OpenAI-compatible proxy (M2):
 //!
 //! * [`compress`] holds the tool-output compressors (cargo/test logs, diffs,
 //!   JSON, stack traces, generic logs, ANSI noise).

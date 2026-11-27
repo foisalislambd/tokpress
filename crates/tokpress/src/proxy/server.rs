@@ -264,18 +264,22 @@ fn forward(
     let status = parts.status.as_u16();
     let reason = parts.status.canonical_reason().unwrap_or("Unknown");
 
-    if let Some(compression) = &compression {
-        let saved = compression.before_tokens - compression.after_tokens;
-        config.log(&format!(
-            "{method} {path} tool output {before} -> {after} tokens ({saved} fewer, {count} field(s)), upstream {status}",
-            before = compression.before_tokens,
-            after = compression.after_tokens,
-            count = compression.tool_outputs,
-        ));
-    } else if config.stats {
-        config.log(&format!(
-            "{method} {path} forwarded unchanged, upstream {status}"
-        ));
+    if config.stats {
+        if let Some(compression) = &compression {
+            let saved = compression.before_tokens - compression.after_tokens;
+            config.log(&format!(
+                "{method} {path} tool output {before} -> {after} tokens ({saved} fewer, {count} field(s)), bytes {before_bytes} -> {after_bytes}, upstream {status}",
+                before = compression.before_tokens,
+                after = compression.after_tokens,
+                count = compression.tool_outputs,
+                before_bytes = compression.before_bytes,
+                after_bytes = compression.after_bytes,
+            ));
+        } else {
+            config.log(&format!(
+                "{method} {path} forwarded unchanged, upstream {status}"
+            ));
+        }
     }
 
     // Write the response through `into_writer` instead of `Request::respond`.
@@ -509,7 +513,9 @@ fn read_body(request: &mut Request, max_body_bytes: usize) -> Result<Vec<u8>, Bo
         }
     }
     let mut body = Vec::new();
-    let mut limited = request.as_reader().take(max_body_bytes as u64 + 1);
+    let mut limited = request
+        .as_reader()
+        .take((max_body_bytes as u64).saturating_add(1));
     limited.read_to_end(&mut body).map_err(|_| BodyError::Io)?;
     if body.len() > max_body_bytes {
         return Err(BodyError::TooLarge);
