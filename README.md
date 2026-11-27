@@ -186,6 +186,50 @@ base URLs to paste into Cursor's settings. An unknown tool name exits non-zero a
 the supported tools. See `tokpress --help` for `--command`, `--no-start-proxy` and the
 other wrap options.
 
+### Optional transparent mode (advanced, opt-in)
+
+Some applications ignore base-URL environment variables and always call
+`https://api.openai.com` or `https://api.anthropic.com` directly. Transparent mode
+redirects only the hosts you list to a local TLS listener, then forwards the
+decrypted request to the same tokpress proxy used by `setup` and `wrap`. It is
+**off by default** and is never enabled by plain `tokpress setup`.
+
+```sh
+# Usually needs sudo: it edits the hosts file and the system trust store.
+tokpress transparent enable
+tokpress transparent status
+tokpress transparent run        # foreground TLS listener on 127.0.0.1:443
+```
+
+`tokpress setup --transparent` enables it after the normal setup. Use
+`--host <host>` one or more times to replace the built-in AI host list, and
+`--port` / `--proxy` if the listener or local proxy uses non-default addresses:
+
+```sh
+tokpress transparent enable --host api.example.com --port 443 --proxy 127.0.0.1:8787
+```
+
+What it changes, and how rollback works:
+
+* A local CA is generated for the listed hosts. The private CA and leaf keys live
+  in a private `0700` state directory as `0600` files and are never logged. The
+  CA certificate is copied into the platform trust directory (on Linux
+  `/usr/local/share/ca-certificates`, refreshed with `update-ca-certificates`).
+* A clearly marked `127.0.0.1 <host>` block is added to the hosts file. The original
+  bytes are backed up first; all other hosts and lines are left untouched.
+* `tokpress transparent disable` restores the original hosts file and trust-store
+  certificate byte for byte, removes the generated keys/state and refreshes the
+  trust store. `tokpress uninstall` and `tokpress setup --undo` also run this
+  rollback, so there is no separate cleanup step.
+
+Certificate-pinned applications cannot be intercepted by a local CA. Known pinned
+hosts (`api2.cursor.sh`, `api.githubcopilot.com`, `chatgpt.com`, …) are always
+skipped, even if passed with `--host`; Cursor, Copilot and similar tools should use
+`tokpress wrap cursor` or a manual base URL instead. Transparent mode also
+advertises HTTP/1.1 only, because HTTP/2-only clients cannot be terminated this
+way; use `tokpress serve` / `wrap` for those. Tests use fake hosts and trust
+directories, so CI never installs a real CA.
+
 Useful setup flags: `--listen <addr>` (also `[serve] listen`), `--no-env`,
 `--no-tools`, `--no-start` (write files but do not enable/start the service),
 `--no-commands` (never run `systemctl`/`launchctl`; useful in containers and tests),
@@ -534,10 +578,12 @@ Layer-2 pruning and repeated-read deduplication are measured separately in the M
 prefixes.
 
 Status: M1 (CLI filter), M2 (OpenAI-compatible proxy), M3 (Anthropic-compatible proxy), M4
-(conversation pruning + repeated-read dedup), M5 (cache-friendly ordering) and M6 (stats, config
-docs, client usage, measured benchmark) complete. Layer 1 additionally handles pytest, `go test`,
+(conversation pruning + repeated-read dedup), M5 (cache-friendly ordering), M6 (stats, config
+docs, client usage, measured benchmark), M7 (one-command setup, doctor, uninstall), M7b
+(session wrap/unwrap), M8 (packaging and install methods), M9 (`VERSION.md` + release workflow)
+and M10 (optional transparent mode) complete. Layer 1 additionally handles pytest, `go test`,
 Jest/Vitest reports (the `test` compressor), grep/ripgrep result lists (the `search` compressor)
 and npm/pip/Yarn/pnpm install logs (the `install` compressor), with the savings measured in the
-table above.
+table above. M11 (deep audit and production readiness) is next.
 
 License: Apache-2.0.

@@ -17,7 +17,7 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 - [x] M7b Session wrap: `tokpress wrap <tool>` / `tokpress unwrap <tool>` (opencode, claude, codex, cline, aider, continue, goose; Cursor gets printed instructions)
 - [x] M8 Packaging and install methods: npm package `tokpress` (per-platform optionalDependencies + thin JS launcher), `cargo install tokpress`, curl|sh and PowerShell install scripts, Homebrew formula/tap, and release binaries for linux/mac/windows on x64 and arm64. Document the Rust crate API.
 - [x] M9 Root `VERSION.md` + GitHub Actions release workflow (tag `vX.Y.Z` and a GitHub release only when the version increases and fmt/clippy/test/build all pass; skip npm/crates.io publish gracefully when a token is absent)
-- [ ] M10 Optional transparent mode (local CA + DNS/hosts redirect for apps that ignore env vars; opt-in, per-host, skip pinned apps, secure CA key, clean rollback)
+- [x] M10 Optional transparent mode (local CA + DNS/hosts redirect for apps that ignore env vars; opt-in, per-host, skip pinned apps, secure CA key, clean rollback)
 - [ ] M11 Deep audit and production readiness: fix any design/security/reliability issue, e2e test script, CI, README "Quick start for beginners" documenting every setup method with the easiest first, production-readiness checklist
 
 ## Upcoming milestones (M7–M11)
@@ -233,6 +233,35 @@ Acceptance:
   Entries retain their recorded Unix timestamp; exports contain only labels, sizes and counts.
 
 ## Log
+- 2026-11-28: **M10 complete — optional transparent mode.** `tokpress transparent enable`
+  (and `tokpress setup --transparent`) now redirects only the listed AI hosts to a local TLS
+  listener, which terminates TLS with a freshly generated local CA and forwards the decrypted
+  HTTP/1.1 bytes to the normal tokpress proxy; the proxy routes by the original `Host` header
+  so `/v1/...` paths stay unchanged. Host policy normalises case/port/trailing dots, rejects
+  paths, IP literals and malformed names, deduplicates entries and refuses a host that is both
+  allowed and pinned. Known certificate-pinned hosts (`api2.cursor.sh`, Cursor and Copilot
+  hosts, `chatgpt.com`, …) are never intercepted, and both the TLS server name and the HTTP
+  `Host` header must be allow-listed or the connection is closed/403 before forwarding. The CA
+  and leaf private keys are written as `0600` files in a `0700` state directory and never
+  logged; only the public CA certificate is copied to the trust directory. `enable` writes a
+  pending state before touching anything, is idempotent (a re-enable rolls back first), and a
+  failed enable performs a best-effort rollback. `transparent disable`, `uninstall` and
+  `setup --undo` restore the exact hosts bytes and any pre-existing trust certificate, remove
+  the generated keys/state and refresh the trust store. Unit and loopback integration tests
+  cover policy/pinned skip, TLS termination + compression + forwarding, hosts merge
+  idempotency, missing hosts files, exact rollback, trust backup/restore, secret-free output
+  and the setup/uninstall path, all against fake hosts/trust directories so CI needs no real
+  CA. README documents the opt-in flow, rollback, key permissions and the HTTP/1.1 / pinned-app
+  limits. Fixed the verification failures: two fsutil tests now create their temp root before
+  writing, rollback removes the `backup/` subdirectory before the state directory, clippy's
+  `let_unit_value`/`needless_return`/`single_match` were resolved without weakening assertions,
+  and rustfmt drift was applied. Suite now has **367 tests** (259 unit, 2 benchmark, 29 CLI,
+  20 packaging, 21 proxy, 10 release, 8 setup, 1 smoke, 5 transparent, 11 wrap, 1 doctest).
+  No compressor changed, so the measured corpus is unchanged: **4,976 → 3,384 estimated
+  tokens (−32.0%)** and **19,749 → 13,509 bytes (−31.6%)**. `cargo fmt --all --check`,
+  `cargo build --workspace`, `cargo test --workspace` and clippy with `-D warnings` are green;
+  no secrets appear in code, tests, fixtures, docs or output. Next: M11 (deep audit and
+  production readiness).
 - 2026-11-28: **M9 complete — `VERSION.md` and the GitHub Actions release workflow.**
   `VERSION.md` is now the single source of truth for the release version, with its
   documentation block above the first non-empty, non-comment semver line. The new

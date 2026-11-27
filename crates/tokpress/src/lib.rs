@@ -53,6 +53,7 @@ pub mod proxy;
 pub mod setup;
 pub mod stats;
 pub mod tokens;
+pub mod transparent;
 pub mod wrap;
 
 /// Crate version string.

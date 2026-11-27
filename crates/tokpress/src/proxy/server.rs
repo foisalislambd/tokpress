@@ -15,7 +15,9 @@ use ureq::http::header::{HeaderName, HeaderValue};
 use ureq::http::Method;
 
 use super::body::BodyCompression;
-use super::{anthropic, normalized_upstream, openai, resolve_target, ProxyConfig};
+use super::{
+    anthropic, normalized_upstream, openai, resolve_host_target, resolve_target, ProxyConfig,
+};
 use crate::stats::StatsEntry;
 use crate::tokens;
 
@@ -56,6 +58,16 @@ impl Proxy {
             if route.name.is_empty() || route.name.contains('/') {
                 return Err(ProxyError::BadUpstream(format!(
                     "route name `{}` must be non-empty and contain no `/`",
+                    route.name
+                )));
+            }
+            route.upstream =
+                normalized_upstream(&route.upstream).map_err(ProxyError::BadUpstream)?;
+        }
+        for route in &mut config.host_routes {
+            if route.name.trim().is_empty() || route.name.contains('/') {
+                return Err(ProxyError::BadUpstream(format!(
+                    "host route name `{}` must be non-empty and contain no `/`",
                     route.name
                 )));
             }
@@ -258,7 +270,9 @@ fn forward(
     body: Vec<u8>,
     compression: Option<BodyCompression>,
 ) {
-    let (upstream_base, forwarded_url) = resolve_target(&config.upstream, &config.routes, url);
+    let (upstream_base, forwarded_url) = header_value(headers, "host")
+        .and_then(|host| resolve_host_target(&config.host_routes, host, url))
+        .unwrap_or_else(|| resolve_target(&config.upstream, &config.routes, url));
     let target = join_upstream(upstream_base, &forwarded_url);
     let stats_entry = measured_entry(config, method, path, headers, &body, compression.as_ref());
     let Ok(parsed_method) = Method::from_bytes(method.as_bytes()) else {

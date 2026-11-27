@@ -113,6 +113,36 @@ pub fn default_routes() -> Vec<Route> {
     .collect()
 }
 
+/// Resolve a request by its original `Host` header instead of its path.
+///
+/// This is what transparent mode uses: the client still sends
+/// `Host: api.openai.com` and the normal `/v1/...` path, so path-prefix routes
+/// cannot distinguish providers. A host route maps that exact host name to an
+/// upstream base URL while keeping the path untouched. The port suffix is
+/// ignored during matching, and names are compared case-insensitively.
+pub fn resolve_host_target<'a>(
+    host_routes: &'a [Route],
+    host: &str,
+    url: &str,
+) -> Option<(&'a str, String)> {
+    let host = normalize_route_host(host)?;
+    host_routes
+        .iter()
+        .find(|route| normalize_route_host(&route.name).as_deref() == Some(host.as_str()))
+        .map(|route| (route.upstream.as_str(), url.to_string()))
+}
+
+fn normalize_route_host(raw: &str) -> Option<String> {
+    let mut host = raw.trim().to_ascii_lowercase();
+    if let Some((name, port)) = host.rsplit_once(':') {
+        if !name.is_empty() && !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) {
+            host = name.to_string();
+        }
+    }
+    let host = host.trim_end_matches('.').to_string();
+    (!host.is_empty()).then_some(host)
+}
+
 /// A log sink. Lines passed here never contain headers, bodies or credentials.
 pub type Logger = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -128,6 +158,11 @@ pub struct ProxyConfig {
     /// Named provider routes served by the same listener. Requests to
     /// `/<name>/...` are forwarded to that route with the prefix removed.
     pub routes: Vec<Route>,
+    /// Routes keyed by the original `Host` header, used by transparent mode.
+    /// Each route name is a host name and the upstream receives the path
+    /// unchanged. Host routes take precedence over path-prefix routes.
+    /// Empty outside transparent mode.
+    pub host_routes: Vec<Route>,
     /// Apply layer-1 compression to tool results in supported request bodies.
     pub compress: bool,
     /// Optional layer-2 conversation pruning and repeated-read deduplication.
@@ -153,6 +188,7 @@ impl Default for ProxyConfig {
             listen: "127.0.0.1:8787".to_string(),
             upstream: "https://api.openai.com".to_string(),
             routes: default_routes(),
+            host_routes: Vec::new(),
             compress: true,
             prune: PruneConfig::default(),
             cache: CacheConfig::default(),
@@ -335,5 +371,32 @@ mod tests {
                 "{path} should not match an unsafe route name"
             );
         }
+    }
+
+    #[test]
+    fn host_routes_match_case_port_and_trailing_dot() {
+        let routes = vec![
+            Route::new("api.openai.com", "https://upstream.example/openai"),
+            Route::new("api.anthropic.com", "https://upstream.example/anthropic"),
+        ];
+        assert_eq!(
+            resolve_host_target(&routes, "API.OpenAI.com:443", "/v1/chat/completions"),
+            Some((
+                "https://upstream.example/openai",
+                "/v1/chat/completions".to_string()
+            ))
+        );
+        assert_eq!(
+            resolve_host_target(&routes, "api.anthropic.com.", "/v1/messages"),
+            Some((
+                "https://upstream.example/anthropic",
+                "/v1/messages".to_string()
+            ))
+        );
+        assert_eq!(
+            resolve_host_target(&routes, "unlisted.example", "/v1/models"),
+            None
+        );
+        assert_eq!(resolve_host_target(&routes, "", "/v1/models"), None);
     }
 }

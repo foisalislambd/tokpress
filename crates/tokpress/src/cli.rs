@@ -12,6 +12,7 @@ use crate::proxy::{self, CacheConfig, Proxy, ProxyConfig, PruneConfig};
 use crate::setup::{self, SetupOptions, UninstallOptions};
 use crate::stats::{self, Source, StatsEntry, StatsFilter, StatsStore};
 use crate::tokens;
+use crate::transparent::{self, DisableOptions, EnableOptions, RunOptions, StatusOptions};
 use crate::wrap::{self, Tool, WrapOptions};
 use crate::VERSION;
 
@@ -21,7 +22,7 @@ const MAX_STDIN_BYTES: usize = 16 * 1024 * 1024;
 const USAGE: &str = "\
 USAGE:
   tokpress setup [--listen <addr>] [--no-env] [--no-tools] [--no-start]
-                 [--no-commands] | --undo
+                 [--no-commands] [--transparent] | --undo
   tokpress uninstall [--no-stop] [--no-commands]
   tokpress doctor [--listen <addr>] [--no-commands]
   tokpress install [--listen <addr>] [--no-start] [--no-commands]
@@ -38,6 +39,11 @@ USAGE:
                  [--protect-prefix-messages <n>] [--no-respect-cache-control]
   tokpress stats [--json] [--csv] [--export <path>] [--source <trim|proxy>]
                  [--kind <kind>] [--since <duration>] [--path]
+  tokpress transparent enable [--host <host>]... [--pin <host>]...
+                 [--port <n>] [--proxy <addr>] [--no-commands]
+  tokpress transparent disable [--no-commands]
+  tokpress transparent status
+  tokpress transparent run [--listen <addr>] [--proxy <addr>]
   tokpress --help | --version
 
 GLOBAL OPTIONS:
@@ -65,6 +71,13 @@ COMMANDS:
   serve   Run the local OpenAI/Anthropic-compatible HTTP proxy in the
           foreground (the service runs this for you).
   stats   Show cumulative token/byte savings from the local store.
+  transparent
+          Optional transparent mode: redirect only the listed AI API hosts to a
+          local TLS listener, so unmodified apps keep their https base URLs.
+          Off by default; enable explicitly with `transparent enable` (usually
+          with sudo) or `setup --transparent`. Certificate-pinned apps are
+          skipped; use `tokpress wrap` for those. `transparent disable`
+          restores the hosts file and trust store exactly.
 
 SETUP OPTIONS:
   --listen <addr>  Address the service and generated URLs use (default
@@ -72,9 +85,14 @@ SETUP OPTIONS:
   --no-env         Do not write OPENAI_BASE_URL / ANTHROPIC_BASE_URL / etc.
   --no-tools       Do not touch opencode, Claude Code, Cline, Continue, Aider.
   --no-start       Write the service and configs, but do not start the service.
-  --no-commands    Never run systemctl/launchctl (also env
-                   TOKPRESS_SETUP_NO_COMMANDS=1). Files are still written.
-  --undo           Same as `tokpress uninstall`.
+  --no-commands    Never run systemctl/launchctl or refresh the trust store
+                   (also env TOKPRESS_SETUP_NO_COMMANDS=1). Files are still
+                   written.
+  --transparent    Also enable optional transparent mode for the built-in AI
+                   hosts (redirects those hosts to 127.0.0.1:443 and trusts the
+                   generated local CA). Needs permission to edit /etc/hosts.
+  --undo           Same as `tokpress uninstall` (also disables transparent
+                   mode and restores its hosts/trust changes).
 
 WRAP OPTIONS:
   --listen <addr>  Address the temporary proxy uses (default 127.0.0.1:8787;
@@ -169,6 +187,27 @@ STATS OPTIONS:
   then $HOME/.local/share/tokpress/stats.jsonl. CSV rows contain only
   timestamps, sources, kinds and sizes — never bodies, keys or headers.
 
+TRANSPARENT OPTIONS:
+  --host <host>    Allow-list host to redirect (repeatable). When omitted, the
+                   built-in AI host list is used. Only these hosts are mapped
+                   in the hosts file; everything else is untouched.
+  --pin <host>     Host that must never be intercepted (repeatable). Adds to the
+                   built-in pinned-app list. A host cannot be both.
+  --port <n>       Local TLS port written into the hosts file (default 443).
+  --proxy <addr>   Local plain-HTTP tokpress proxy the TLS listener forwards to
+                   (default 127.0.0.1:8787; enable stores it).
+  --listen <addr>  TLS listener address for `transparent run` (default
+                   127.0.0.1:<port>).
+  --no-commands    Do not run trust-store commands (also env
+                   TOKPRESS_TRANSPARENT_NO_COMMANDS=1). The CA certificate is
+                   still written to the trust directory.
+  Environment overrides for tests/containers: TOKPRESS_TRANSPARENT_DIR (state),
+  TOKPRESS_TRANSPARENT_HOSTS (hosts file), TOKPRESS_TRANSPARENT_TRUST_DIR
+  (trust-store directory).
+  Private keys stay under the state directory with mode 0600 and are never
+  printed. `disable` restores the exact original hosts bytes, removes or
+  restores the trust certificate, and deletes the generated keys.
+
 CONFIG FILE:
   TOML sections [trim], [serve], [serve.prune], [serve.cache] and [stats].
   Default path: $TOKPRESS_CONFIG, else $XDG_CONFIG_HOME/tokpress/config.toml,
@@ -193,6 +232,7 @@ enum Command {
     Count(CountArgs),
     Serve(ServeArgs),
     Stats(StatsArgs),
+    Transparent(TransparentArgs),
     Help,
     Version,
 }
@@ -268,6 +308,7 @@ struct SetupArgs {
     tools: Option<bool>,
     start: Option<bool>,
     no_commands: bool,
+    transparent: bool,
     undo: bool,
 }
 
@@ -302,6 +343,25 @@ struct WrapArgs {
 #[derive(Debug, Default, PartialEq, Eq)]
 struct UnwrapArgs {
     tool: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TransparentAction {
+    Enable,
+    Disable,
+    Status,
+    Run,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct TransparentArgs {
+    action: Option<TransparentAction>,
+    hosts: Vec<String>,
+    pinned: Vec<String>,
+    port: Option<u16>,
+    listen: Option<String>,
+    proxy: Option<String>,
+    no_commands: bool,
 }
 
 /// Environment-variable defaults, read once per command.
@@ -420,6 +480,7 @@ pub fn run<R: Read, W: Write, E: Write>(
         Ok(Command::Count(args)) => run_count(&args, stdin, stdout, stderr),
         Ok(Command::Serve(args)) => run_serve(&args, &config, stderr),
         Ok(Command::Stats(args)) => run_stats(&args, &config, stdout, stderr),
+        Ok(Command::Transparent(args)) => run_transparent(&args, stdout, stderr),
         Err(message) => {
             let _ = writeln!(stderr, "error: {message}");
             let _ = writeln!(stderr, "Try 'tokpress --help' for usage.");
@@ -511,7 +572,7 @@ fn run_setup<W: Write, E: Write>(
         .clone()
         .unwrap_or_else(|| config.serve.listen.clone());
     let options = SetupOptions {
-        listen,
+        listen: listen.clone(),
         env: args.env.unwrap_or(true),
         tools: args.tools.unwrap_or(true),
         start_service: args.start.unwrap_or(true),
@@ -520,6 +581,9 @@ fn run_setup<W: Write, E: Write>(
     match setup::setup(&options) {
         Ok(outcome) => {
             report_outcome("setup", &outcome, stdout, stderr);
+            if args.transparent {
+                return enable_transparent_for_setup(&listen, args.no_commands, stdout, stderr);
+            }
             0
         }
         Err(message) => {
@@ -529,7 +593,62 @@ fn run_setup<W: Write, E: Write>(
     }
 }
 
+fn enable_transparent_for_setup<W: Write, E: Write>(
+    listen: &str,
+    no_commands: bool,
+    stdout: &mut W,
+    stderr: &mut E,
+) -> i32 {
+    let options = EnableOptions {
+        proxy_addr: listen.to_string(),
+        no_commands,
+        ..EnableOptions::default()
+    };
+    match transparent::enable(&options) {
+        Ok(outcome) => {
+            report_transparent_enabled(&outcome, stdout, stderr);
+            0
+        }
+        Err(message) => {
+            let _ = writeln!(stderr, "error: transparent setup failed: {message}");
+            let _ = writeln!(
+                stderr,
+                "hint: transparent mode needs permission to edit the hosts file and the trust store; re-run with sudo or use `tokpress transparent enable`."
+            );
+            1
+        }
+    }
+}
+
 fn run_uninstall<W: Write, E: Write>(args: &UninstallArgs, stdout: &mut W, stderr: &mut E) -> i32 {
+    let mut code = 0;
+    // Restore hosts and trust entries before setup removes its own state. The
+    // generated CA, hosts block and trust certificate all belong to the user,
+    // so uninstall must be a complete rollback, not only a service removal.
+    match transparent::disable(&DisableOptions {
+        state_dir: None,
+        no_commands: args.no_commands,
+    }) {
+        Ok(outcome) => {
+            if outcome.was_enabled {
+                let _ = writeln!(
+                    stdout,
+                    "tokpress uninstall: restored transparent mode (hosts file and trust store)"
+                );
+            }
+            for warning in &outcome.warnings {
+                let _ = writeln!(stderr, "tokpress uninstall: warning: {warning}");
+            }
+        }
+        Err(message) => {
+            let _ = writeln!(
+                stderr,
+                "error: could not disable transparent mode: {message}"
+            );
+            code = 1;
+        }
+    }
+
     let options = UninstallOptions {
         stop_service: args.stop.unwrap_or(true),
         no_commands: args.no_commands,
@@ -541,13 +660,219 @@ fn run_uninstall<W: Write, E: Write>(args: &UninstallArgs, stdout: &mut W, stder
             } else {
                 let _ = writeln!(stdout, "tokpress uninstall: nothing to remove");
             }
-            0
+            code
         }
         Err(message) => {
             let _ = writeln!(stderr, "error: uninstall failed: {message}");
             1
         }
     }
+}
+
+fn run_transparent<W: Write, E: Write>(
+    args: &TransparentArgs,
+    stdout: &mut W,
+    stderr: &mut E,
+) -> i32 {
+    let Some(action) = args.action else {
+        let _ = writeln!(
+            stderr,
+            "error: transparent requires enable, disable, status or run"
+        );
+        return 2;
+    };
+    match action {
+        TransparentAction::Enable => {
+            let hosts = if args.hosts.is_empty() {
+                transparent::DEFAULT_HOSTS
+                    .iter()
+                    .map(|host| (*host).to_string())
+                    .collect()
+            } else {
+                args.hosts.clone()
+            };
+            // Pins are safety exclusions, so a user-provided pin extends the
+            // built-in list instead of silently dropping known pinned apps.
+            let mut pinned: Vec<String> = transparent::DEFAULT_PINNED
+                .iter()
+                .map(|host| (*host).to_string())
+                .collect();
+            for host in &args.pinned {
+                if !pinned.contains(host) {
+                    pinned.push(host.clone());
+                }
+            }
+            let options = EnableOptions {
+                hosts,
+                pinned,
+                port: args.port.unwrap_or(transparent::DEFAULT_PORT),
+                proxy_addr: args
+                    .proxy
+                    .clone()
+                    .unwrap_or_else(|| transparent::DEFAULT_PROXY_ADDR.to_string()),
+                no_commands: args.no_commands,
+                ..EnableOptions::default()
+            };
+            match transparent::enable(&options) {
+                Ok(outcome) => {
+                    report_transparent_enabled(&outcome, stdout, stderr);
+                    0
+                }
+                Err(message) => {
+                    let _ = writeln!(stderr, "error: transparent enable failed: {message}");
+                    let _ = writeln!(
+                        stderr,
+                        "hint: editing the hosts file and trust store usually needs sudo."
+                    );
+                    1
+                }
+            }
+        }
+        TransparentAction::Disable => {
+            match transparent::disable(&DisableOptions {
+                state_dir: None,
+                no_commands: args.no_commands,
+            }) {
+                Ok(outcome) => {
+                    if outcome.was_enabled {
+                        let _ = writeln!(
+                            stdout,
+                            "tokpress transparent: disabled; hosts file and trust store restored"
+                        );
+                    } else {
+                        let _ = writeln!(stdout, "tokpress transparent: already disabled");
+                    }
+                    for warning in &outcome.warnings {
+                        let _ = writeln!(stderr, "tokpress transparent: warning: {warning}");
+                    }
+                    0
+                }
+                Err(message) => {
+                    let _ = writeln!(stderr, "error: transparent disable failed: {message}");
+                    1
+                }
+            }
+        }
+        TransparentAction::Status => match transparent::status(&StatusOptions::default()) {
+            Ok(status) => {
+                print_transparent_status(&status, stdout);
+                0
+            }
+            Err(message) => {
+                let _ = writeln!(stderr, "error: transparent status failed: {message}");
+                1
+            }
+        },
+        TransparentAction::Run => {
+            let options = RunOptions {
+                state_dir: None,
+                listen: args.listen.clone(),
+                proxy: args.proxy.clone(),
+                logger: None,
+            };
+            match transparent::run(&options) {
+                Ok(()) => 0,
+                Err(message) => {
+                    let _ = writeln!(stderr, "error: transparent run failed: {message}");
+                    1
+                }
+            }
+        }
+    }
+}
+
+fn report_transparent_enabled<W: Write, E: Write>(
+    outcome: &transparent::EnableOutcome,
+    stdout: &mut W,
+    stderr: &mut E,
+) {
+    if outcome.was_enabled {
+        let _ = writeln!(
+            stdout,
+            "tokpress transparent: re-enabled (previous setup replaced)"
+        );
+    } else {
+        let _ = writeln!(stdout, "tokpress transparent: enabled");
+    }
+    let _ = writeln!(
+        stdout,
+        "tokpress transparent: intercepting {} host(s): {}",
+        outcome.hosts.len(),
+        outcome.hosts.join(", ")
+    );
+    if !outcome.pinned.is_empty() {
+        let _ = writeln!(
+            stdout,
+            "tokpress transparent: pinned apps skipped (use `tokpress wrap`): {}",
+            outcome.pinned.join(", ")
+        );
+    }
+    let _ = writeln!(
+        stdout,
+        "tokpress transparent: hosts file: {}",
+        outcome.hosts_file
+    );
+    let _ = writeln!(
+        stdout,
+        "tokpress transparent: trust store certificate: {}",
+        outcome.trust_file
+    );
+    let _ = writeln!(
+        stdout,
+        "tokpress transparent: CA certificate: {}",
+        outcome.ca_cert
+    );
+    let _ = writeln!(
+        stdout,
+        "tokpress transparent: TLS port {} -> local proxy http://{}",
+        outcome.port, outcome.proxy_addr
+    );
+    let _ = writeln!(
+        stdout,
+        "tokpress transparent: next: run `tokpress serve` (or start the service), then `tokpress transparent run`; restart a running proxy after adding hosts."
+    );
+    for warning in &outcome.warnings {
+        let _ = writeln!(stderr, "tokpress transparent: warning: {warning}");
+    }
+}
+
+fn print_transparent_status<W: Write>(status: &transparent::TransparentStatus, stdout: &mut W) {
+    if !status.enabled {
+        let _ = writeln!(
+            stdout,
+            "tokpress transparent: disabled (state: {})",
+            status.state_dir
+        );
+        return;
+    }
+    let _ = writeln!(stdout, "tokpress transparent: enabled");
+    let _ = writeln!(
+        stdout,
+        "  hosts: {}",
+        if status.hosts.is_empty() {
+            "(none)".to_string()
+        } else {
+            status.hosts.join(", ")
+        }
+    );
+    let _ = writeln!(
+        stdout,
+        "  pinned (never intercepted): {}",
+        if status.pinned.is_empty() {
+            "(none)".to_string()
+        } else {
+            status.pinned.join(", ")
+        }
+    );
+    let _ = writeln!(
+        stdout,
+        "  TLS port {} -> local proxy http://{}",
+        status.port, status.proxy_addr
+    );
+    let _ = writeln!(stdout, "  hosts file: {}", status.hosts_file);
+    let _ = writeln!(stdout, "  trust store certificate: {}", status.trust_file);
+    let _ = writeln!(stdout, "  CA certificate: {}", status.ca_cert);
+    let _ = writeln!(stdout, "  state: {}", status.state_dir);
 }
 
 fn run_doctor<W: Write, E: Write>(
@@ -833,6 +1158,7 @@ fn run_serve<E: Write>(args: &ServeArgs, config: &Config, stderr: &mut E) -> i32
         listen: settings.listen,
         upstream: settings.upstream.clone(),
         routes: settings.routes,
+        host_routes: transparent_host_routes(),
         compress: settings.compress,
         prune: settings.prune,
         cache: settings.cache,
@@ -886,6 +1212,26 @@ fn run_serve<E: Write>(args: &ServeArgs, config: &Config, stderr: &mut E) -> i32
             1
         }
     }
+}
+
+/// Host-based upstream routes used by transparent mode.
+///
+/// The built-in AI hosts are always routable by their original `Host` header,
+/// so a service started before `setup --transparent` still works. When
+/// transparent state is enabled, its (possibly custom) host list replaces the
+/// defaults.
+fn transparent_host_routes() -> Vec<proxy::Route> {
+    let hosts = match transparent::status(&StatusOptions::default()) {
+        Ok(status) if status.enabled => status.hosts,
+        _ => transparent::DEFAULT_HOSTS
+            .iter()
+            .map(|host| (*host).to_string())
+            .collect(),
+    };
+    hosts
+        .into_iter()
+        .map(|host| proxy::Route::new(host.clone(), format!("https://{host}")))
+        .collect()
 }
 
 fn run_stats<W: Write, E: Write>(
@@ -1194,6 +1540,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
         "install" => parse_install(&args[1..]),
         "wrap" => parse_wrap(&args[1..]),
         "unwrap" => parse_unwrap(&args[1..]),
+        "transparent" => parse_transparent(&args[1..]),
         other => Err(format!("unknown command `{other}`")),
     }
 }
@@ -1327,6 +1674,8 @@ fn parse_setup(args: &[String]) -> Result<Command, String> {
             "--no-start" => parsed.start = Some(false),
             "--start" => parsed.start = Some(true),
             "--no-commands" => parsed.no_commands = true,
+            "--transparent" => parsed.transparent = true,
+            "--no-transparent" => parsed.transparent = false,
             "--listen" => {
                 i += 1;
                 parsed.listen = Some(option_value(args, i, "--listen")?.to_string());
@@ -1420,6 +1769,128 @@ fn parse_unwrap(args: &[String]) -> Result<Command, String> {
         }
     }
     Ok(Command::Unwrap(parsed))
+}
+
+fn parse_transparent(args: &[String]) -> Result<Command, String> {
+    let Some(first) = args.first() else {
+        return Err(
+            "transparent requires a subcommand: enable, disable, status or run".to_string(),
+        );
+    };
+    if matches!(first.as_str(), "-h" | "--help") {
+        return Ok(Command::Help);
+    }
+    let action = match first.as_str() {
+        "enable" => TransparentAction::Enable,
+        "disable" => TransparentAction::Disable,
+        "status" => TransparentAction::Status,
+        "run" => TransparentAction::Run,
+        other => {
+            return Err(format!(
+                "unknown transparent command `{other}` (expected enable, disable, status or run)"
+            ))
+        }
+    };
+    let mut parsed = TransparentArgs {
+        action: Some(action),
+        ..TransparentArgs::default()
+    };
+    let mut i = 1;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--no-commands" => parsed.no_commands = true,
+            "--host" => {
+                i += 1;
+                parsed
+                    .hosts
+                    .push(option_value(args, i, "--host")?.to_string());
+            }
+            "--pin" => {
+                i += 1;
+                parsed
+                    .pinned
+                    .push(option_value(args, i, "--pin")?.to_string());
+            }
+            "--port" => {
+                i += 1;
+                parsed.port = Some(parse_port(option_value(args, i, "--port")?)?);
+            }
+            "--listen" => {
+                i += 1;
+                parsed.listen = Some(option_value(args, i, "--listen")?.to_string());
+            }
+            "--proxy" => {
+                i += 1;
+                parsed.proxy = Some(option_value(args, i, "--proxy")?.to_string());
+            }
+            _ if arg.starts_with("--host=") => {
+                parsed.hosts.push(arg["--host=".len()..].to_string())
+            }
+            _ if arg.starts_with("--pin=") => parsed.pinned.push(arg["--pin=".len()..].to_string()),
+            _ if arg.starts_with("--port=") => {
+                parsed.port = Some(parse_port(&arg["--port=".len()..])?);
+            }
+            _ if arg.starts_with("--listen=") => {
+                parsed.listen = Some(arg["--listen=".len()..].to_string());
+            }
+            _ if arg.starts_with("--proxy=") => {
+                parsed.proxy = Some(arg["--proxy=".len()..].to_string());
+            }
+            other => return Err(format!("unknown option `{other}` for transparent {first}")),
+        }
+        i += 1;
+    }
+    match action {
+        TransparentAction::Enable => {
+            if parsed.listen.is_some() {
+                return Err("--listen is only valid for `transparent run`".to_string());
+            }
+        }
+        TransparentAction::Disable => {
+            if !parsed.hosts.is_empty()
+                || !parsed.pinned.is_empty()
+                || parsed.port.is_some()
+                || parsed.listen.is_some()
+                || parsed.proxy.is_some()
+            {
+                return Err("transparent disable only accepts --no-commands".to_string());
+            }
+        }
+        TransparentAction::Status => {
+            if parsed.no_commands
+                || !parsed.hosts.is_empty()
+                || !parsed.pinned.is_empty()
+                || parsed.port.is_some()
+                || parsed.listen.is_some()
+                || parsed.proxy.is_some()
+            {
+                return Err("transparent status accepts no options".to_string());
+            }
+        }
+        TransparentAction::Run => {
+            if parsed.no_commands
+                || !parsed.hosts.is_empty()
+                || !parsed.pinned.is_empty()
+                || parsed.port.is_some()
+            {
+                return Err("transparent run only accepts --listen and --proxy".to_string());
+            }
+        }
+    }
+    Ok(Command::Transparent(parsed))
+}
+
+fn parse_port(value: &str) -> Result<u16, String> {
+    let port = value
+        .trim()
+        .parse::<u16>()
+        .map_err(|_| format!("invalid --port `{value}` (expected 1-65535)"))?;
+    if port == 0 {
+        return Err("invalid --port `0` (expected 1-65535)".to_string());
+    }
+    Ok(port)
 }
 
 fn parse_wrap(args: &[String]) -> Result<Command, String> {
@@ -2452,5 +2923,103 @@ mod tests {
         assert!(err.contains("invalid trim.kind"), "{err}");
         assert!(err.contains("line 2"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_transparent_enable_options() {
+        assert_eq!(
+            parse(&args(&[
+                "transparent",
+                "enable",
+                "--host",
+                "api.openai.com",
+                "--host=api.example.test",
+                "--pin",
+                "pinned.example.test",
+                "--port",
+                "8443",
+                "--proxy",
+                "127.0.0.1:9999",
+                "--no-commands",
+            ])),
+            Ok(Command::Transparent(TransparentArgs {
+                action: Some(TransparentAction::Enable),
+                hosts: vec!["api.openai.com".to_string(), "api.example.test".to_string()],
+                pinned: vec!["pinned.example.test".to_string()],
+                port: Some(8443),
+                listen: None,
+                proxy: Some("127.0.0.1:9999".to_string()),
+                no_commands: true,
+            }))
+        );
+    }
+
+    #[test]
+    fn parses_transparent_status_disable_and_run() {
+        assert_eq!(
+            parse(&args(&["transparent", "status"])),
+            Ok(Command::Transparent(TransparentArgs {
+                action: Some(TransparentAction::Status),
+                ..TransparentArgs::default()
+            }))
+        );
+        assert_eq!(
+            parse(&args(&["transparent", "disable", "--no-commands"])),
+            Ok(Command::Transparent(TransparentArgs {
+                action: Some(TransparentAction::Disable),
+                no_commands: true,
+                ..TransparentArgs::default()
+            }))
+        );
+        assert_eq!(
+            parse(&args(&[
+                "transparent",
+                "run",
+                "--listen=127.0.0.1:8443",
+                "--proxy",
+                "127.0.0.1:8787",
+            ])),
+            Ok(Command::Transparent(TransparentArgs {
+                action: Some(TransparentAction::Run),
+                listen: Some("127.0.0.1:8443".to_string()),
+                proxy: Some("127.0.0.1:8787".to_string()),
+                ..TransparentArgs::default()
+            }))
+        );
+    }
+
+    #[test]
+    fn parses_setup_transparent_flag() {
+        let parsed = parse(&args(&["setup", "--transparent", "--no-commands"])).unwrap();
+        match parsed {
+            Command::Setup(args) => {
+                assert!(args.transparent);
+                assert!(args.no_commands);
+            }
+            other => panic!("expected setup, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rejects_transparent_option_misuse() {
+        assert!(parse(&args(&["transparent"])).is_err());
+        assert!(parse(&args(&["transparent", "watch"])).is_err());
+        assert!(parse(&args(&[
+            "transparent",
+            "status",
+            "--host",
+            "api.openai.com"
+        ]))
+        .is_err());
+        assert!(parse(&args(&["transparent", "disable", "--port", "8443"])).is_err());
+        assert!(parse(&args(&[
+            "transparent",
+            "enable",
+            "--listen",
+            "127.0.0.1:443"
+        ]))
+        .is_err());
+        assert!(parse(&args(&["transparent", "enable", "--port", "0"])).is_err());
+        assert!(parse(&args(&["transparent", "run", "--no-commands"])).is_err());
     }
 }
