@@ -16,10 +16,12 @@
 
 mod anthropic;
 mod body;
+mod cache;
 mod openai;
 mod prune;
 mod server;
 
+pub use cache::CacheConfig;
 pub use prune::PruneConfig;
 pub use server::{Proxy, ProxyError};
 
@@ -41,6 +43,9 @@ pub struct ProxyConfig {
     pub compress: bool,
     /// Optional layer-2 conversation pruning and repeated-read deduplication.
     pub prune: PruneConfig,
+    /// Layer-3 cache-friendly prefix protection (stable prompt prefixes and
+    /// Anthropic `cache_control` markers).
+    pub cache: CacheConfig,
     /// Largest accepted request body in bytes. Larger requests get a `413`.
     pub max_body_bytes: usize,
     /// Log a safe, secret-free measurement line per request.
@@ -56,6 +61,7 @@ impl Default for ProxyConfig {
             upstream: "https://api.openai.com".to_string(),
             compress: true,
             prune: PruneConfig::default(),
+            cache: CacheConfig::default(),
             max_body_bytes: 16 * 1024 * 1024,
             stats: false,
             logger: None,
