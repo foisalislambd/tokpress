@@ -7,7 +7,7 @@ and LLM APIs (OpenAI-compatible and Anthropic-compatible, streaming included). Y
 the base URL. It also works as a **CLI filter** (`cargo test 2>&1 | tokpress trim`).
 
 Layers:
-1. Tool output trimming (build/test logs, grep results, git diffs, stack traces, JSON, repeated lines, ANSI noise), keeping errors intact.
+1. Tool output trimming (build/test logs, package-manager install logs, grep results, git diffs, stack traces, JSON, repeated lines, ANSI noise), keeping errors intact.
 2. Conversation pruning (old large tool results become short stubs; repeated file reads are deduplicated).
 3. Cache-friendly ordering (stable prompt prefixes stay byte-identical so provider prompt caching hits).
 4. Measurement (tokens before/after per request, `tokpress stats`).
@@ -16,10 +16,12 @@ Layers:
 
 ```sh
 # Compress whatever a tool printed. Auto-detects cargo output, pytest / go test /
-# Jest reports, grep/ripgrep results, diffs, JSON, Rust/Python stack traces, and
-# generic logs.
+# Jest reports, npm / pip / Yarn / pnpm install logs, grep/ripgrep results,
+# diffs, JSON, Rust/Python stack traces, and generic logs.
 cargo test 2>&1 | tokpress trim
 pytest 2>&1 | tokpress trim --kind test
+npm install 2>&1 | tokpress trim
+pip install -r requirements.txt 2>&1 | tokpress trim --kind install
 rg -n "fetch_user" src | tokpress trim
 git diff | tokpress trim --kind diff
 curl -s localhost:8080/api | tokpress trim --kind json
@@ -47,7 +49,11 @@ and result summary, and replace the removed passes with a counted marker. Grep/r
 lists are regrouped under one `path:` header per run of matches from the same file: every line
 number and every byte of matched content is kept, and any line that looks like a diagnostic
 (`error`, `warning`, panic, assertion, `file:line`, stack frame) stays completely verbatim with
-its full path.
+its full path. Package-manager install logs keep every `WARN`/`ERR!`/`ERROR`/`WARNING` line,
+deprecation and peer-dependency notice, collected package, existing installation, dependency
+summary and final result; only transient progress (registry fetches, cache hits, download
+meters, step banners, spinner frames, release notices) is replaced by a counted marker, and a
+failed registry fetch with an HTTP 4xx/5xx status is retained as diagnostic context.
 
 `trim` never makes output larger in estimated tokens or bytes: if compression cannot help (or
 the input is malformed, unknown, or not UTF-8), the original text is passed through unchanged.
@@ -176,7 +182,7 @@ order:
 recording independently of `--stats`, which only prints a line to stderr.
 
 `stats --source trim|proxy`, `--kind <kind>` and `--since <duration>` filter entries before
-aggregation; a kind is an exact compressor kind (`cargo`, `test`, `search`, `diff`, `json`,
+aggregation; a kind is an exact compressor kind (`cargo`, `test`, `search`, `install`, `diff`, `json`,
 `stacktrace`, `log`, `auto`) or request route (`/v1/chat/completions`, `/v1/responses`,
 `/v1/messages`). A duration is a
 non-negative number of seconds with an optional `s`/`m`/`h`/`d`/`w` suffix (`90s`, `2h`, `7d`),
@@ -275,6 +281,8 @@ includes two inputs that layer 1 deliberately cannot shrink, so the total is not
 | `go_test_output.txt` | test | 117 → 80 | 31.6% | 468 → 317 | 32.3% |
 | `jest_output.txt` | test | 277 → 168 | 39.4% | 1090 → 669 | 38.6% |
 | `grep_output.txt` | search | 339 → 283 | 16.5% | 1353 → 1131 | 16.4% |
+| `npm_install_output.txt` | install | 692 → 223 | 67.8% | 2739 → 890 | 67.5% |
+| `pip_install_output.txt` | install | 657 → 323 | 50.8% | 2538 → 1291 | 49.1% |
 | `git_diff.txt` | diff | 365 → 309 | 15.3% | 1457 → 1234 | 15.3% |
 | `rust_backtrace.txt` | stacktrace | 200 → 100 | 50.0% | 799 → 400 | 49.9% |
 | `python_traceback.txt` | stacktrace | 173 → 78 | 54.9% | 691 → 311 | 55.0% |
@@ -283,7 +291,7 @@ includes two inputs that layer 1 deliberately cannot shrink, so the total is not
 | `pretty.json` | json | 59 → 44 | 25.4% | 233 → 175 | 24.9% |
 | `invalid.json` | log (unchanged) | 15 → 15 | 0.0% | 60 → 60 | 0.0% |
 | `repeated_file_read.txt` | log (unchanged) | 479 → 479 | 0.0% | 1913 → 1913 | 0.0% |
-| **Total** | | **3627 → 2838** | **21.8%** | **14472 → 11328** | **21.7%** |
+| **Total** | | **4976 → 3384** | **32.0%** | **19749 → 13509** | **31.6%** |
 
 Layer-2 pruning and repeated-read deduplication are measured separately in the M4 notes in
 [ROADMAP.md](ROADMAP.md); layer 3 intentionally claims no token savings, only byte-identical
@@ -292,7 +300,8 @@ prefixes.
 Status: M1 (CLI filter), M2 (OpenAI-compatible proxy), M3 (Anthropic-compatible proxy), M4
 (conversation pruning + repeated-read dedup), M5 (cache-friendly ordering) and M6 (stats, config
 docs, client usage, measured benchmark) complete. Layer 1 additionally handles pytest, `go test`,
-Jest/Vitest reports (the `test` compressor) and grep/ripgrep result lists (the `search`
-compressor), with the savings measured in the table above.
+Jest/Vitest reports (the `test` compressor), grep/ripgrep result lists (the `search` compressor)
+and npm/pip/Yarn/pnpm install logs (the `install` compressor), with the savings measured in the
+table above.
 
 License: Apache-2.0.

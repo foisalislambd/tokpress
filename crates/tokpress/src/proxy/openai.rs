@@ -181,6 +181,7 @@ mod tests {
 
     const CARGO: &str = include_str!("../../tests/fixtures/cargo_test_output.txt");
     const GREP: &str = include_str!("../../tests/fixtures/grep_output.txt");
+    const NPM: &str = include_str!("../../tests/fixtures/npm_install_output.txt");
 
     fn chat(body: Value) -> Value {
         let text = compress_request_body("/v1/chat/completions", &body.to_string())
@@ -253,6 +254,34 @@ mod tests {
         assert!(content
             .contains("src/tests/api_test.rs:46:    let error = fetch_user(7).unwrap_err();"));
         assert!(content.contains("grep: src/generated.rs: Permission denied"));
+        assert_eq!(output["messages"][2]["tool_call_id"], "call_1");
+    }
+
+    #[test]
+    fn compresses_npm_install_tool_output_and_keeps_warnings() {
+        let input = json!({
+            "model": "gpt-4o-mini",
+            "messages": [
+                {"role": "user", "content": "install dependencies"},
+                {"role": "assistant", "content": null, "tool_calls": [
+                    {"id": "call_1", "type": "function", "function": {"name": "shell", "arguments": "{}"}}
+                ]},
+                {"role": "tool", "tool_call_id": "call_1", "content": NPM}
+            ]
+        });
+        let output = chat(input);
+
+        let content = output["messages"][2]["content"]
+            .as_str()
+            .expect("tool content is a string");
+        assert!(content.len() < NPM.len(), "install output must shrink");
+        assert!(!content.contains("npm http fetch GET 200"));
+        assert!(content.contains(
+            "npm warn deprecated inflight@1.0.6: This module is not supported, and leaks memory."
+        ));
+        assert!(content.contains("npm warn EBADENGINE   package: 'vite@5.4.0',"));
+        assert!(content.contains("npm WARN notsup SKIPPING OPTIONAL DEPENDENCY"));
+        assert!(content.contains("added 128 packages, and audited 129 packages in 6s"));
         assert_eq!(output["messages"][2]["tool_call_id"], "call_1");
     }
 

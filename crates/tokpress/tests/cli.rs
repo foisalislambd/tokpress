@@ -22,6 +22,8 @@ const PYTEST: &str = include_str!("fixtures/pytest_output.txt");
 const GO_TEST: &str = include_str!("fixtures/go_test_output.txt");
 const JEST: &str = include_str!("fixtures/jest_output.txt");
 const GREP: &str = include_str!("fixtures/grep_output.txt");
+const NPM_INSTALL: &str = include_str!("fixtures/npm_install_output.txt");
+const PIP_INSTALL: &str = include_str!("fixtures/pip_install_output.txt");
 
 fn run(args: &[&str], input: &[u8]) -> Output {
     run_with(args, input, &[])
@@ -332,6 +334,61 @@ fn search_kind_can_be_forced_and_unknown_text_passes_through() {
     let log = run(&["trim", "--kind", "search"], timestamps);
     assert!(log.status.success());
     assert_eq!(log.stdout, timestamps);
+}
+
+#[test]
+fn install_logs_are_compressed_and_keep_warnings_and_summaries() {
+    let npm = run(&["trim", "--stats"], NPM_INSTALL.as_bytes());
+    assert!(npm.status.success());
+    let text = stdout(&npm);
+    assert!(stderr(&npm).contains("kind=install"), "{}", stderr(&npm));
+    // Registry fetches and spinner frames are removed and counted.
+    assert!(!text.contains("npm http fetch GET 200"));
+    assert!(!text.contains("idealTree"));
+    assert!(text.contains("install progress line(s) omitted"));
+    // Warnings, engine mismatches and the audit summary survive verbatim.
+    assert!(text.contains(
+        "npm warn deprecated inflight@1.0.6: This module is not supported, and leaks memory."
+    ));
+    assert!(text.contains("npm warn EBADENGINE   package: 'vite@5.4.0',"));
+    assert!(text.contains("npm WARN notsup SKIPPING OPTIONAL DEPENDENCY"));
+    assert!(text.contains("added 128 packages, and audited 129 packages in 6s"));
+    assert!(text.contains("found 0 vulnerabilities"));
+    assert!(text.len() < NPM_INSTALL.len(), "output must be smaller");
+
+    let pip = run(&["trim", "--stats"], PIP_INSTALL.as_bytes());
+    assert!(pip.status.success());
+    let text = stdout(&pip);
+    assert!(stderr(&pip).contains("kind=install"), "{}", stderr(&pip));
+    assert!(!text.contains("Downloading requests-2.31.0"));
+    assert!(!text.contains("Requirement already satisfied"));
+    assert!(text.contains("install progress line(s) omitted"));
+    assert!(text.contains("Collecting requests==2.31.0"));
+    assert!(text.contains("Found existing installation: requests 2.30.0"));
+    assert!(text.contains("Successfully installed certifi-2024.2.2"));
+    assert!(text.contains("WARNING: Running pip as the 'root' user"));
+    assert!(text.len() < PIP_INSTALL.len(), "output must be smaller");
+}
+
+#[test]
+fn install_kind_can_be_forced_and_unknown_text_passes_through() {
+    let forced = run(&["trim", "--kind", "install"], NPM_INSTALL.as_bytes());
+    assert!(forced.status.success());
+    let text = stdout(&forced);
+    assert!(!text.contains("npm http fetch GET 200"));
+    assert!(text.contains("npm warn deprecated inflight@1.0.6"));
+    assert!(text.len() < NPM_INSTALL.len());
+
+    let unknown = run(&["trim", "--kind", "install"], b"just a plain line\n");
+    assert!(unknown.status.success());
+    assert_eq!(stdout(&unknown), "just a plain line\n");
+
+    // Without a strong install marker, generic download logs stay with the
+    // log compressor and are returned unchanged.
+    let generic = b"INFO downloading updates\nINFO downloading models\n";
+    let log = run(&["trim"], generic);
+    assert!(log.status.success());
+    assert_eq!(log.stdout, generic);
 }
 
 #[test]

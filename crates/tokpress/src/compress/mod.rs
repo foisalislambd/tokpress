@@ -7,8 +7,8 @@
 //! 1. ANSI escape sequences are stripped (unless disabled, and never for JSON,
 //!    where they could be part of a string value).
 //! 2. A compressor is chosen: explicit [`Kind`] or auto-detection. Cargo,
-//!    other test runners (pytest, `go test`, Jest) and grep/ripgrep result
-//!    lists are recognised.
+//!    other test runners (pytest, `go test`, Jest), grep/ripgrep result lists
+//!    and package-manager install logs are recognised.
 //! 3. If the result is not smaller (by both estimated tokens and bytes) than
 //!    the input, the original text is returned unchanged. Compression must
 //!    never grow a request.
@@ -16,6 +16,7 @@
 mod ansi;
 mod cargo;
 mod diff;
+mod install;
 mod json;
 mod log;
 mod search;
@@ -45,6 +46,8 @@ pub enum Kind {
     Test,
     /// `grep` / `ripgrep`-style `path:line:content` result lists.
     Search,
+    /// Package-manager install logs (npm, pip, Yarn, pnpm).
+    Install,
     /// Anything else: generic log cleanup.
     Log,
 }
@@ -60,6 +63,7 @@ impl Kind {
             "stacktrace" => Some(Self::Stacktrace),
             "test" => Some(Self::Test),
             "search" => Some(Self::Search),
+            "install" => Some(Self::Install),
             "log" => Some(Self::Log),
             _ => None,
         }
@@ -75,6 +79,7 @@ impl Kind {
             Self::Stacktrace => "stacktrace",
             Self::Test => "test",
             Self::Search => "search",
+            Self::Install => "install",
             Self::Log => "log",
         }
     }
@@ -145,6 +150,7 @@ pub fn compress(input: &str, options: &Options) -> Outcome {
         Kind::Stacktrace => stacktrace::compress_with_options(&prepared, options),
         Kind::Test => test::compress_with_options(&prepared, options),
         Kind::Search => search::compress_with_options(&prepared, options),
+        Kind::Install => install::compress_with_options(&prepared, options),
         Kind::Log => log::compress_with_options(&prepared, options),
         Kind::Auto => unreachable!("auto detection always resolves to a concrete kind"),
     };
@@ -187,6 +193,8 @@ pub fn detect(input: &str) -> Kind {
         Kind::Test
     } else if search::looks_like(input) {
         Kind::Search
+    } else if install::looks_like(input) {
+        Kind::Install
     } else if stacktrace::looks_like(input) {
         Kind::Stacktrace
     } else {
@@ -208,6 +216,7 @@ mod tests {
             "stacktrace",
             "test",
             "search",
+            "install",
             "log",
         ] {
             assert_eq!(Kind::parse(name).map(Kind::as_str), Some(name));
@@ -269,6 +278,26 @@ mod tests {
         assert_eq!(
             detect(include_str!("../../tests/fixtures/jest_output.txt")),
             Kind::Test
+        );
+    }
+
+    #[test]
+    fn install_logs_are_detected_before_generic_logs_and_traces() {
+        assert_eq!(
+            detect(include_str!("../../tests/fixtures/npm_install_output.txt")),
+            Kind::Install
+        );
+        assert_eq!(
+            detect(include_str!("../../tests/fixtures/pip_install_output.txt")),
+            Kind::Install
+        );
+        assert_eq!(
+            detect(
+                "Requirement already satisfied: six in /usr/lib/python3/site-packages (1.16.0)\n\
+                 Downloading six-1.16.0-py2.py3-none-any.whl (11 kB)\n\
+                 Using cached six-1.16.0-py2.py3-none-any.whl (11 kB)\n"
+            ),
+            Kind::Install
         );
     }
 

@@ -43,7 +43,7 @@ pub fn compress_with_options(text: &str, options: &Options) -> String {
     out.join("\n")
 }
 
-fn is_progress_noise(line: &str) -> bool {
+pub(crate) fn is_progress_noise(line: &str) -> bool {
     if util::is_error_like(line) {
         return false;
     }

@@ -1,0 +1,36 @@
+Looking in indexes: https://pypi.org/simple
+Collecting requests==2.31.0
+  Downloading requests-2.31.0-py3-none-any.whl (62 kB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 62.0/62.0 kB 2.1 MB/s eta 0:00:00
+Collecting certifi>=2017.4.17 (from requests==2.31.0)
+  Downloading certifi-2024.2.2-py3-none-any.whl (163 kB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 163.2/163.2 kB 8.4 MB/s eta 0:00:00
+Collecting charset-normalizer<4,>=2 (from requests==2.31.0)
+  Downloading charset_normalizer-3.3.2-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl (141 kB)
+Collecting idna<4,>=2.5 (from requests==2.31.0)
+  Using cached idna-3.6-py3-none-any.whl (61 kB)
+Collecting urllib3<3,>=1.21.1 (from requests==2.31.0)
+  Downloading urllib3-2.2.1-py3-none-any.whl (121 kB)
+  0%|          | 0/121 [00:00<?, ?it/s]
+  100%|██████████| 121/121 [00:00<00:00, 1.21MB/s]
+Collecting python-dateutil==2.9.0
+  Downloading python_dateutil-2.9.0-py2.py3-none-any.whl (229 kB)
+Collecting pandas==2.2.0
+  Downloading pandas-2.2.0-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl (12.6 MB)
+  0%|          | 0/12.6M [00:00<?, ?it/s]
+Requirement already satisfied: six>=1.5 in /usr/lib/python3/dist-packages (from python-dateutil==2.9.0) (1.16.0)
+Requirement already satisfied: pytz>=2020.1 in /usr/lib/python3/dist-packages (from pandas==2.2.0) (2024.1)
+Requirement already satisfied: tzdata>=2022.7 in /usr/lib/python3/dist-packages (from pandas==2.2.0) (2024.1)
+  Preparing metadata (setup.py) ... done
+  Getting requirements to build wheel ... done
+  Building wheel for legacy-helper (setup.py) ... done
+  Created wheel for legacy-helper: filename=legacy_helper-1.0-py3-none-any.whl size=4321 sha256=deadbeef
+  Stored in directory: /home/dev/.cache/pip/wheels/ab/cd/ef/0123456789
+  File was already downloaded /home/dev/.cache/pip/http/requests-2.31.0.whl
+Installing collected packages: urllib3, idna, charset-normalizer, certifi, requests, six, python-dateutil, pandas
+  Attempting uninstall: requests
+    Found existing installation: requests 2.30.0
+    Uninstalling requests-2.30.0:
+      Successfully uninstalled requests-2.30.0
+Successfully installed certifi-2024.2.2 charset-normalizer-3.3.2 idna-3.6 pandas-2.2.0 python-dateutil-2.9.0 requests-2.31.0 urllib3-2.2.1
+WARNING: Running pip as the 'root' user can result in broken permissions and security issues.
