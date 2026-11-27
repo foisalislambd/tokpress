@@ -69,7 +69,10 @@ mod tests {
     use super::*;
 
     fn hosts() -> Vec<Host> {
-        vec!["api.openai.com".to_string(), "api.anthropic.com".to_string()]
+        vec![
+            "api.openai.com".to_string(),
+            "api.anthropic.com".to_string(),
+        ]
     }
 
     #[test]

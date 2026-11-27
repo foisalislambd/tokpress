@@ -308,6 +308,10 @@ fn disable_inner(state_dir: &Path, no_commands: bool) -> Result<DisableOutcome, 
     let _ = fs::remove_file(&state_path);
     let _ = fs::remove_file(state_dir.join(state::HOSTS_BACKUP));
     let _ = fs::remove_file(state_dir.join(state::TRUST_BACKUP));
+    // Backups live in a `backup/` subdirectory, so remove that before the
+    // state directory itself; otherwise a leftover empty directory makes
+    // rollback look incomplete.
+    let _ = fs::remove_dir(state_dir.join("backup"));
     let _ = fs::remove_dir(state_dir);
 
     hosts_result?;
@@ -394,7 +398,11 @@ fn resolve_state_dir(override_dir: Option<&Path>) -> Result<PathBuf, String> {
         return Ok(dir.join("tokpress").join("transparent"));
     }
     if let Some(home) = env_path("HOME") {
-        return Ok(home.join(".local").join("state").join("tokpress").join("transparent"));
+        return Ok(home
+            .join(".local")
+            .join("state")
+            .join("tokpress")
+            .join("transparent"));
     }
     Err("cannot find a state directory; set HOME or TOKPRESS_TRANSPARENT_DIR".to_string())
 }
@@ -423,7 +431,11 @@ fn default_hosts_file() -> PathBuf {
     #[cfg(windows)]
     {
         if let Some(root) = env_path("SystemRoot") {
-            return root.join("System32").join("drivers").join("etc").join("hosts");
+            return root
+                .join("System32")
+                .join("drivers")
+                .join("etc")
+                .join("hosts");
         }
         return PathBuf::from(r"C:\Windows\System32\drivers\etc\hosts");
     }
@@ -503,10 +515,7 @@ mod tests {
         assert!(hosts.contains("127.0.0.1 api.anthropic.com"));
         assert!(!hosts.contains("api2.cursor.sh"));
         assert!(root.join("trust").join(trust::TRUST_FILE_NAME).is_file());
-        assert!(root
-            .join("state")
-            .join(ca::CA_CERT_FILE)
-            .is_file());
+        assert!(root.join("state").join(ca::CA_CERT_FILE).is_file());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

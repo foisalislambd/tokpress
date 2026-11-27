@@ -140,6 +140,7 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
+        fs::create_dir_all(&root).unwrap();
         let source = root.join("hosts");
         let backup_path = root.join("backup/hosts");
         fs::write(&source, b"original\n").unwrap();
@@ -162,6 +163,7 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
+        fs::create_dir_all(&root).unwrap();
         let source = root.join("hosts");
         let backup_path = root.join("backup/hosts");
         let backup = backup_file(&source, &backup_path).unwrap();
@@ -187,7 +189,10 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
         }
         assert_eq!(read_optional(&path).unwrap().unwrap(), b"value");
         assert_eq!(read_optional(&root.join("missing")).unwrap(), None);

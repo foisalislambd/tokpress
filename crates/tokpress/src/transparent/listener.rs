@@ -134,7 +134,12 @@ fn handle(socket: TcpStream, config: &ListenerConfig, tls_config: &Arc<ServerCon
         return;
     };
     let Some(host) = request_host(&header).and_then(|host| normalize_host(&host).ok()) else {
-        respond(&mut tls, 400, "Bad Request", "missing or invalid Host header");
+        respond(
+            &mut tls,
+            400,
+            "Bad Request",
+            "missing or invalid Host header",
+        );
         return;
     };
     if !config.policy.should_intercept(&host) {
@@ -151,7 +156,12 @@ fn handle(socket: TcpStream, config: &ListenerConfig, tls_config: &Arc<ServerCon
         Ok(upstream) => upstream,
         Err(_) => {
             config.log("transparent: local tokpress proxy is not reachable");
-            respond(&mut tls, 502, "Bad Gateway", "local tokpress proxy is not running");
+            respond(
+                &mut tls,
+                502,
+                "Bad Gateway",
+                "local tokpress proxy is not running",
+            );
             return;
         }
     };
@@ -232,7 +242,10 @@ fn find_header_end(bytes: &[u8]) -> Option<usize> {
     bytes.windows(4).position(|window| window == b"\r\n\r\n")
 }
 
-fn pipe(tls: &mut StreamOwned<ServerConnection, TcpStream>, upstream: &mut TcpStream) -> io::Result<()> {
+fn pipe(
+    tls: &mut StreamOwned<ServerConnection, TcpStream>,
+    upstream: &mut TcpStream,
+) -> io::Result<()> {
     let mut buffer = vec![0u8; BUFFER_BYTES];
     let mut idle = Instant::now();
     let mut client_open = true;
@@ -248,13 +261,14 @@ fn pipe(tls: &mut StreamOwned<ServerConnection, TcpStream>, upstream: &mut TcpSt
                     upstream.write_all(&buffer[..read])?;
                     activity = true;
                 }
-                Err(error) if would_block(&error) || error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) if would_block(&error) || error.kind() == io::ErrorKind::Interrupted => {
+                }
                 Err(error) => return Err(error),
             }
         }
         match upstream.read(&mut buffer) {
             Ok(0) => {
-                let _ = tls.conn.send_close_notify();
+                tls.conn.send_close_notify();
                 let _ = tls.flush();
                 return Ok(());
             }
@@ -288,7 +302,7 @@ fn respond(
     );
     let _ = tls.write_all(response.as_bytes());
     let _ = tls.flush();
-    let _ = tls.conn.send_close_notify();
+    tls.conn.send_close_notify();
     let _ = tls.flush();
 }
 

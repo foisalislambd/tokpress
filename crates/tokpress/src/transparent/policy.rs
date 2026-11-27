@@ -184,7 +184,10 @@ mod tests {
 
     #[test]
     fn normalises_case_port_and_trailing_dot() {
-        assert_eq!(normalize_host(" API.OpenAI.com:443 ").unwrap(), "api.openai.com");
+        assert_eq!(
+            normalize_host(" API.OpenAI.com:443 ").unwrap(),
+            "api.openai.com"
+        );
         assert_eq!(normalize_host("api.openai.com.").unwrap(), "api.openai.com");
         assert_eq!(normalize_host("localhost").unwrap(), "localhost");
     }
@@ -235,8 +238,7 @@ mod tests {
 
     #[test]
     fn default_policy_never_intercepts_pinned_hosts() {
-        let policy =
-            HostPolicy::new(&strings(DEFAULT_HOSTS), &strings(DEFAULT_PINNED)).unwrap();
+        let policy = HostPolicy::new(&strings(DEFAULT_HOSTS), &strings(DEFAULT_PINNED)).unwrap();
         assert!(policy.should_intercept("api.openai.com"));
         assert!(policy.should_intercept("api.anthropic.com"));
         for host in DEFAULT_PINNED {

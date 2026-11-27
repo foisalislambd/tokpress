@@ -1828,9 +1828,7 @@ fn parse_transparent(args: &[String]) -> Result<Command, String> {
             _ if arg.starts_with("--host=") => {
                 parsed.hosts.push(arg["--host=".len()..].to_string())
             }
-            _ if arg.starts_with("--pin=") => {
-                parsed.pinned.push(arg["--pin=".len()..].to_string())
-            }
+            _ if arg.starts_with("--pin=") => parsed.pinned.push(arg["--pin=".len()..].to_string()),
             _ if arg.starts_with("--port=") => {
                 parsed.port = Some(parse_port(&arg["--port=".len()..])?);
             }
@@ -2946,10 +2944,7 @@ mod tests {
             ])),
             Ok(Command::Transparent(TransparentArgs {
                 action: Some(TransparentAction::Enable),
-                hosts: vec![
-                    "api.openai.com".to_string(),
-                    "api.example.test".to_string()
-                ],
+                hosts: vec!["api.openai.com".to_string(), "api.example.test".to_string()],
                 pinned: vec!["pinned.example.test".to_string()],
                 port: Some(8443),
                 listen: None,
@@ -3009,9 +3004,21 @@ mod tests {
     fn rejects_transparent_option_misuse() {
         assert!(parse(&args(&["transparent"])).is_err());
         assert!(parse(&args(&["transparent", "watch"])).is_err());
-        assert!(parse(&args(&["transparent", "status", "--host", "api.openai.com"])).is_err());
+        assert!(parse(&args(&[
+            "transparent",
+            "status",
+            "--host",
+            "api.openai.com"
+        ]))
+        .is_err());
         assert!(parse(&args(&["transparent", "disable", "--port", "8443"])).is_err());
-        assert!(parse(&args(&["transparent", "enable", "--listen", "127.0.0.1:443"])).is_err());
+        assert!(parse(&args(&[
+            "transparent",
+            "enable",
+            "--listen",
+            "127.0.0.1:443"
+        ]))
+        .is_err());
         assert!(parse(&args(&["transparent", "enable", "--port", "0"])).is_err());
         assert!(parse(&args(&["transparent", "run", "--no-commands"])).is_err());
     }

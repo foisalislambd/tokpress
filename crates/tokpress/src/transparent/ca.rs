@@ -140,7 +140,8 @@ pub fn remove_material(dir: &Path) {
 
 /// Convert a PEM certificate to DER.
 pub fn pem_cert_to_der(pem_text: &str) -> Result<Vec<u8>, String> {
-    let parsed = pem::parse(pem_text).map_err(|error| format!("invalid PEM certificate: {error}"))?;
+    let parsed =
+        pem::parse(pem_text).map_err(|error| format!("invalid PEM certificate: {error}"))?;
     if parsed.tag() != "CERTIFICATE" {
         return Err("expected a CERTIFICATE PEM block".to_string());
     }
@@ -214,9 +215,11 @@ mod tests {
 
     #[test]
     fn generates_a_ca_and_a_leaf_for_every_host() {
-        let material =
-            generate_material(&["api.openai.com".to_string(), "api.anthropic.com".to_string()])
-                .unwrap();
+        let material = generate_material(&[
+            "api.openai.com".to_string(),
+            "api.anthropic.com".to_string(),
+        ])
+        .unwrap();
         assert!(material.ca_cert_pem.contains("BEGIN CERTIFICATE"));
         assert!(material.ca_key_pem.contains("BEGIN PRIVATE KEY"));
         assert!(material.leaf_cert_pem.contains("BEGIN CERTIFICATE"));

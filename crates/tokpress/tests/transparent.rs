@@ -124,7 +124,10 @@ fn mode(path: &Path) -> u32 {
 
 fn assert_no_secret(output: &Output, context: &str) {
     let text = combined(output);
-    assert!(!text.contains("PRIVATE KEY"), "{context} printed a private key");
+    assert!(
+        !text.contains("PRIVATE KEY"),
+        "{context} printed a private key"
+    );
     assert!(
         !text.contains("Authorization") && !text.contains("authorization"),
         "{context} printed an Authorization header"
@@ -226,10 +229,7 @@ fn enable_is_idempotent_and_pinned_hosts_are_never_intercepted() {
     let hosts = sandbox.read("etc/hosts");
     assert_eq!(hosts.matches("# >>> tokpress transparent >>>").count(), 1);
     assert!(hosts.contains("127.0.0.1 api.openai.com\n"), "{hosts}");
-    assert!(
-        hosts.contains("127.0.0.1 api.anthropic.com\n"),
-        "{hosts}"
-    );
+    assert!(hosts.contains("127.0.0.1 api.anthropic.com\n"), "{hosts}");
     assert!(!hosts.contains("pinned.example.test"), "{hosts}");
 
     let status = sandbox.run(&["transparent", "status"]);
@@ -288,7 +288,9 @@ fn setup_with_transparent_and_uninstall_roll_back_everything() {
     assert_no_secret(&setup, "setup --transparent");
     let text = combined(&setup);
     assert!(text.contains("transparent"), "{text}");
-    assert!(sandbox.read("etc/hosts").contains("127.0.0.1 api.openai.com"));
+    assert!(sandbox
+        .read("etc/hosts")
+        .contains("127.0.0.1 api.openai.com"));
 
     let status = sandbox.run(&["transparent", "status"]);
     assert!(
@@ -500,7 +502,9 @@ fn transparent_tls_decrypts_compresses_and_forwards() {
             response.len()
         )
         .expect("write mock response head");
-        stream.write_all(response).expect("write mock response body");
+        stream
+            .write_all(response)
+            .expect("write mock response body");
         stream.flush().expect("flush mock response");
     });
 
@@ -516,11 +520,9 @@ fn transparent_tls_decrypts_compresses_and_forwards() {
         &["api2.cursor.sh".to_string()],
     )
     .expect("host policy");
-    let material = ca::generate_material(&[
-        "api.openai.com".to_string(),
-        "api2.cursor.sh".to_string(),
-    ])
-    .expect("certificate material");
+    let material =
+        ca::generate_material(&["api.openai.com".to_string(), "api2.cursor.sh".to_string()])
+            .expect("certificate material");
     let (listener, listener_address, listener_runner) =
         start_listener(proxy.address, policy, material.clone());
 
@@ -555,11 +557,9 @@ fn transparent_listener_skips_pinned_and_rejects_unlisted_host_headers() {
         &["api2.cursor.sh".to_string()],
     )
     .expect("host policy");
-    let material = ca::generate_material(&[
-        "api.openai.com".to_string(),
-        "api2.cursor.sh".to_string(),
-    ])
-    .expect("certificate material");
+    let material =
+        ca::generate_material(&["api.openai.com".to_string(), "api2.cursor.sh".to_string()])
+            .expect("certificate material");
 
     // Use a port that was just closed so an attempted forward would fail with
     // 502. Pinned and mismatched hosts must never reach that point.
@@ -581,26 +581,20 @@ fn transparent_listener_skips_pinned_and_rejects_unlisted_host_headers() {
 
     let pinned_request =
         b"GET /v1/models HTTP/1.1\r\nHost: api2.cursor.sh\r\nConnection: close\r\n\r\n";
-    match tls_exchange(address, &material, "api2.cursor.sh", pinned_request) {
-        Ok(raw) => assert!(
+    // Dropping a TLS stream without close_notify is an acceptable signal that
+    // the host was skipped; the important part is no HTTP response.
+    if let Ok(raw) = tls_exchange(address, &material, "api2.cursor.sh", pinned_request) {
+        assert!(
             raw.is_empty(),
             "pinned host must not get a proxied response: {}",
             String::from_utf8_lossy(&raw)
-        ),
-        // Dropping a TLS stream without close_notify is an acceptable signal
-        // that the host was skipped; the important part is no HTTP response.
-        Err(_) => {}
+        );
     }
 
     let mismatched_request =
         b"GET /v1/models HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n";
-    let raw = tls_exchange(
-        address,
-        &material,
-        "api.openai.com",
-        mismatched_request,
-    )
-    .expect("TLS exchange for rejected Host");
+    let raw = tls_exchange(address, &material, "api.openai.com", mismatched_request)
+        .expect("TLS exchange for rejected Host");
     let text = String::from_utf8_lossy(&raw);
     assert!(text.starts_with("HTTP/1.1 403"), "{text}");
     assert!(text.contains("allow-list"), "{text}");

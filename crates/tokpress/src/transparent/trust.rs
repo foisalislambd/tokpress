@@ -90,7 +90,7 @@ pub(crate) fn restore(
 pub(crate) fn default_trust_dir() -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
     {
-        return Some(PathBuf::from("/usr/local/share/ca-certificates"));
+        Some(PathBuf::from("/usr/local/share/ca-certificates"))
     }
     #[cfg(target_os = "macos")]
     {
@@ -205,7 +205,10 @@ pub(crate) fn install_platform_certificate(file: &Path) -> Result<(), String> {
 /// Install the CA into the Windows current-user root store (best effort).
 #[cfg(windows)]
 pub(crate) fn install_platform_certificate(file: &Path) -> Result<(), String> {
-    run("certutil", &["-addstore", "-user", "Root", &file.to_string_lossy()])
+    run(
+        "certutil",
+        &["-addstore", "-user", "Root", &file.to_string_lossy()],
+    )
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
