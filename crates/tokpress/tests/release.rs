@@ -389,9 +389,7 @@ fn release_workflow_gates_tag_and_release_on_version_and_checks() {
         "scripts/version.sh read",
         "scripts/version.sh latest",
         "scripts/version.sh decide",
-        "cargo fmt --all --check",
-        "cargo clippy --workspace --all-targets -- -D warnings",
-        "cargo test --workspace",
+        "scripts/test-all.sh",
         "needs: [version, check]",
         "needs: [version, check, build]",
         "if: needs.version.outputs.release == 'true'",
@@ -420,6 +418,52 @@ fn release_workflow_gates_tag_and_release_on_version_and_checks() {
         2,
         "both the build and release jobs must be gated"
     );
+}
+
+#[test]
+fn ci_runs_the_full_test_script() {
+    let workflow = release_workflow();
+    assert!(
+        workflow.contains("sh scripts/test-all.sh"),
+        "CI must run scripts/test-all.sh"
+    );
+
+    let path = repo_root().join("scripts/test-all.sh");
+    let script = fs::read_to_string(&path).expect("scripts/test-all.sh");
+    for expected in [
+        "cargo fmt --all --check",
+        "cargo clippy --workspace --all-targets -- -D warnings",
+        "cargo build --workspace",
+        "cargo test --workspace",
+        "mock_upstream",
+        "--requests 2",
+        "tokpress serve",
+        " setup ",
+        " doctor ",
+        " uninstall ",
+        "cmp \"$tmp/invalid.json\" \"$tmp/captures/request-2.body\"",
+        "cmp \"$tmp/opencode.original\"",
+        "cmp \"$tmp/profile.original\"",
+        "nothing to remove",
+    ] {
+        assert!(
+            script.contains(expected),
+            "scripts/test-all.sh is missing {expected}"
+        );
+    }
+    assert!(
+        script.contains("curl "),
+        "scripts/test-all.sh must exercise the proxy over loopback"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&path)
+            .expect("scripts/test-all.sh metadata")
+            .permissions()
+            .mode();
+        assert_ne!(mode & 0o111, 0, "scripts/test-all.sh must be executable");
+    }
 }
 
 #[test]

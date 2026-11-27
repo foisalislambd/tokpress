@@ -18,7 +18,7 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 - [x] M8 Packaging and install methods: npm package `tokpress` (per-platform optionalDependencies + thin JS launcher), `cargo install tokpress`, curl|sh and PowerShell install scripts, Homebrew formula/tap, and release binaries for linux/mac/windows on x64 and arm64. Document the Rust crate API.
 - [x] M9 Root `VERSION.md` + GitHub Actions release workflow (tag `vX.Y.Z` and a GitHub release only when the version increases and fmt/clippy/test/build all pass; skip npm/crates.io publish gracefully when a token is absent)
 - [x] M10 Optional transparent mode (local CA + DNS/hosts redirect for apps that ignore env vars; opt-in, per-host, skip pinned apps, secure CA key, clean rollback)
-- [ ] M11 Deep audit and production readiness: fix any design/security/reliability issue, e2e test script, CI, README "Quick start for beginners" documenting every setup method with the easiest first, production-readiness checklist
+- [x] M11 Deep audit and production readiness: fix any design/security/reliability issue, e2e test script, CI, README "Quick start for beginners" documenting every setup method with the easiest first, production-readiness checklist
 
 ## Upcoming milestones (M7–M11)
 
@@ -233,6 +233,39 @@ Acceptance:
   Entries retain their recorded Unix timestamp; exports contain only labels, sizes and counts.
 
 ## Log
+- 2026-11-28: **M11 complete — deep audit and production readiness.** Audited the proxy
+  server (header forwarding, hop-by-hop filtering, body limits, streaming flush, keep-alive),
+  cache-prefix protection, conversation pruning, config/env precedence, setup/uninstall
+  rollback, wrap session isolation and stale-state recovery, transparent-mode CA key
+  permissions and rollback, stats storage, and all layer-1 compressors. One real concurrency
+  defect was found and fixed: `StatsStore::record` appended the JSON line and its newline in
+  two separate `write_all` calls, so concurrent writers could interleave and corrupt JSONL
+  records. It now appends line and newline in one write under `O_APPEND`, with a regression
+  test that runs 8 writer threads × 25 records and asserts every line is valid JSON, all 200
+  requests are counted and nothing is skipped. No further defects were confirmed; secrets are
+  never logged or stored, the CA and wrap/state files stay `0600` in a `0700` directory,
+  streaming is flushed per chunk, cache boundaries are never rewritten, and rollback is
+  byte-exact and idempotent. Added `scripts/test-all.sh`: it runs fmt, clippy with
+  `-D warnings`, a workspace build, the workspace tests, then a loopback e2e with a new
+  dependency-free `mock_upstream` example and `tokpress serve` proving a cargo tool result is
+  compressed while `error[E0425]`, `src/lib.rs:5:9` and `test result: FAILED` survive, the
+  Authorization header is forwarded untouched and never logged, invalid JSON is passed through
+  byte for byte, and stats record both requests without the fake key; it also runs
+  `setup` → `doctor` → `uninstall` against a disposable prefix and asserts byte-exact config
+  and profile rollback plus the second-uninstall no-op. The CI `check` job now runs this
+  script. Reordered README so "Quick start for beginners" is first, documented all six setup
+  methods in the required order with exact `setup`/`uninstall`/`wrap`/`doctor` examples, moved
+  full install options after the methods, and added a production-readiness checklist covering
+  the cargo gates, e2e/CI, release workflow, secret redaction, rollback, supported platforms
+  and known limits (Cursor/Copilot subscription traffic, certificate pinning, HTTP/1.1-only
+  transparent mode, heuristic token counts, 16 MiB caps, opt-in lossy layers). Added a release
+  test that requires CI to run the script and checks its gates and e2e assertions. Suite now
+  has **369 tests** (260 unit, 2 benchmark, 29 CLI, 20 packaging, 21 proxy, 11 release,
+  8 setup, 1 smoke, 5 transparent, 11 wrap, 1 doctest). No compressor changed, so the measured
+  corpus is unchanged: **4,976 → 3,384 estimated tokens (−32.0%)** and
+  **19,749 → 13,509 bytes (−31.6%)**. `cargo fmt --all --check`, `cargo build --workspace`,
+  `cargo test --workspace`, clippy with `-D warnings` and `sh scripts/test-all.sh` are green;
+  no secrets appear in code, tests, fixtures, docs or output.
 - 2026-11-28: **M10 complete — optional transparent mode.** `tokpress transparent enable`
   (and `tokpress setup --transparent`) now redirects only the listed AI hosts to a local TLS
   listener, which terminates TLS with a freshly generated local CA and forwards the decrypted
@@ -616,13 +649,13 @@ Acceptance:
     `cargo clippy --workspace --all-targets -- -D warnings`.
 
 ## Next
-- Start M10 (optional transparent mode) and then M11 (deep audit / production readiness).
-  M11 may begin even if M10 is deferred; do not block the audit on transparent mode. The
-  release workflow from M9 is in place: bump `VERSION.md`, the workspace crate version, the
-  npm packages and `Formula/tokpress.rb` together, push to `main`, and let the workflow
-  build the six targets, tag `vX.Y.Z`, attach archives/checksums, and publish npm/crates.io
-  only when the optional tokens exist. Do not start unnumbered follow-up work while these
-  milestones are unchecked. Keep the full suite, the measured-savings floors in
+- All numbered milestones are complete. Future work should be explicitly requested by the
+  owner; do not start unnumbered follow-up work on your own.
+- For a release, bump `VERSION.md`, the workspace crate version, the npm packages and
+  `Formula/tokpress.rb` together, push to `main`, and let the workflow build the six targets,
+  tag `vX.Y.Z`, attach archives/checksums, and publish npm/crates.io only when the optional
+  tokens exist.
+- Keep `sh scripts/test-all.sh`, the full suite, the measured-savings floors in
   `tests/bench.rs`, the secret-free stats assertions and the release-policy tests green.
   Re-run `cargo run --release --example bench` after any compressor change and update the
   measured numbers in README/ROADMAP with the real output.
