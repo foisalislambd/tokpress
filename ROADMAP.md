@@ -27,7 +27,30 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 - [x] Stray ESC no longer consumes the following ordinary character, the never-grow guard checks
   both estimated tokens and bytes, and `trim`/`count` cap stdin at 16 MiB with a bounded reader.
 
+## Follow-ups after owner review
+- [x] `stats` filtering + CSV export: `--source`, `--kind`, `--since <duration>` filter entries
+  before aggregation (text, JSON and CSV), with filter metadata and exclusion counts in JSON;
+  `--csv` prints per-entry rows and `--export <path>` writes them to a private (0600) file.
+  Entries retain their recorded Unix timestamp; exports contain only labels, sizes and counts.
+
 ## Log
+- 2026-11-27: **`stats` filtering + CSV export complete.** The first candidate follow-up is done.
+  `StatsEntry` now keeps the recorded Unix timestamp, and `StatsStore::read_filtered` aggregates
+  matching entries while counting valid-but-excluded lines separately from malformed ones. The
+  `stats` command accepts `--source trim|proxy`, exact `--kind`, and `--since <duration>` (plain
+  seconds or an `s/m/h/d/w` suffix, overflow rejected), all echoed in text/JSON reports; JSON has
+  `filters` and `filtered_lines` fields without losing any previous field. New `--csv` prints a
+  stable 10-column header plus rows (`timestamp,source,kind,before_tokens,after_tokens,
+  before_bytes,after_bytes,tool_outputs,pruned_results,deduped_reads`), and `--export <path>`
+  writes the same CSV with mode `0600` on Unix. `--json`, `--csv` and `--export` are rejected in
+  combination. Tests cover source/kind/time filtering, exact timestamps, saturating cutoffs,
+  duration parsing/overflow, CSV escaping, secret-free exports, filter text/JSON metadata,
+  malformed-line counts, and the real binary end to end (cargo diagnostics still survive `trim`
+  while the CSV holds no error text, `Authorization` or fake key). Suite now has **202 tests**
+  (157 unit, 2 benchmark, 21 CLI, 21 proxy, 1 smoke). The benchmark is unchanged because no
+  compressor was touched: **2400 → 1914 estimated tokens (−20.3%)** and **9587 → 7642 bytes
+  (−20.3%)**. `cargo fmt --all --check`, workspace build, workspace tests and clippy with
+  `-D warnings` are green.
 - 2026-11-27: **Verification fix.** `broken_config_files_fail_loudly` was flaky: the child exits
   on the bad config before reading stdin, so the test helper's `write_all` could lose the race and
   panic with `BrokenPipe` instead of checking the child's exit status and diagnostics. The CLI test
@@ -145,8 +168,8 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
     `cargo clippy --workspace --all-targets -- -D warnings`.
 
 ## Next
-- M1–M6 are complete. Next is owner review; keep the full suite, the measured-savings floors in
-  `tests/bench.rs` and the secret-free stats assertions green. Candidate follow-ups (not started,
-  no commitment): optional exact tokenizer, `stats` filtering/export, and release packaging.
-  Re-run `cargo run --release --example bench` after any compressor change and update the measured
-  numbers in README/ROADMAP with the real output.
+- M1–M6 and the stats filtering/export follow-up are complete. Next is owner review; keep the full
+  suite, the measured-savings floors in `tests/bench.rs` and the secret-free stats assertions green.
+  Remaining candidate follow-ups (not started, no commitment): optional exact tokenizer and release
+  packaging. Re-run `cargo run --release --example bench` after any compressor change and update the
+  measured numbers in README/ROADMAP with the real output.

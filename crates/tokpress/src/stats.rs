@@ -39,7 +39,8 @@ impl Source {
         }
     }
 
-    fn parse(value: &str) -> Option<Self> {
+    /// Parse the stable name used in the store and on the command line.
+    pub fn parse(value: &str) -> Option<Self> {
         match value {
             "trim" => Some(Self::Trim),
             "proxy" => Some(Self::Proxy),
@@ -51,6 +52,8 @@ impl Source {
 /// One measured request or filter run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatsEntry {
+    /// Unix seconds when the measurement was recorded; zero until stamped.
+    pub ts: u64,
     pub source: Source,
     /// Compressor kind (`trim`) or request route (`proxy`).
     pub kind: String,
@@ -74,6 +77,7 @@ impl StatsEntry {
         after_bytes: usize,
     ) -> Self {
         Self {
+            ts: 0,
             source,
             kind: kind.into(),
             before_tokens,
@@ -86,10 +90,16 @@ impl StatsEntry {
         }
     }
 
-    fn to_json(&self, timestamp: u64) -> String {
+    /// Return a copy stamped with `ts` (Unix seconds) for storage.
+    pub fn with_timestamp(mut self, ts: u64) -> Self {
+        self.ts = ts;
+        self
+    }
+
+    fn to_json(&self) -> String {
         json!({
             "v": STORE_VERSION,
-            "ts": timestamp,
+            "ts": self.ts,
             "source": self.source.as_str(),
             "kind": self.kind,
             "before_tokens": self.before_tokens,
@@ -101,6 +111,62 @@ impl StatsEntry {
             "deduped_reads": self.deduped_reads,
         })
         .to_string()
+    }
+
+    /// Stable CSV header for exports. Contains only sizes, labels and counts.
+    pub const CSV_HEADER: &'static str = "timestamp,source,kind,before_tokens,after_tokens,before_bytes,after_bytes,tool_outputs,pruned_results,deduped_reads";
+
+    /// One CSV row for this entry.
+    pub fn to_csv(&self) -> String {
+        [
+            self.ts.to_string(),
+            self.source.as_str().to_string(),
+            csv_field(&self.kind),
+            self.before_tokens.to_string(),
+            self.after_tokens.to_string(),
+            self.before_bytes.to_string(),
+            self.after_bytes.to_string(),
+            self.tool_outputs.to_string(),
+            self.pruned_results.to_string(),
+            self.deduped_reads.to_string(),
+        ]
+        .join(",")
+    }
+}
+
+fn csv_field(value: &str) -> String {
+    if value
+        .bytes()
+        .any(|byte| matches!(byte, b',' | b'"' | b'\n' | b'\r'))
+    {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
+    }
+}
+
+/// A query-time filter for `tokpress stats`. All set conditions must match.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StatsFilter {
+    /// Only entries from this source.
+    pub source: Option<Source>,
+    /// Only entries with exactly this compressor kind or request route.
+    pub kind: Option<String>,
+    /// Only entries recorded at or after this Unix timestamp (inclusive).
+    pub since: Option<u64>,
+}
+
+impl StatsFilter {
+    /// Whether any condition is set.
+    pub fn is_active(&self) -> bool {
+        self.source.is_some() || self.kind.is_some() || self.since.is_some()
+    }
+
+    /// Check one entry against every set condition.
+    pub fn matches(&self, entry: &StatsEntry) -> bool {
+        self.source.is_none_or(|source| source == entry.source)
+            && self.kind.as_deref().is_none_or(|kind| kind == entry.kind)
+            && self.since.is_none_or(|since| entry.ts >= since)
     }
 }
 
@@ -135,7 +201,7 @@ impl StatsStore {
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_secs())
             .unwrap_or(0);
-        let line = entry.to_json(timestamp);
+        let line = entry.clone().with_timestamp(timestamp).to_json();
 
         let mut options = OpenOptions::new();
         options.create(true).append(true);
@@ -153,6 +219,14 @@ impl StatsStore {
 
     /// Read and aggregate every valid entry. A missing file is an empty store.
     pub fn read(&self) -> io::Result<ReadOutcome> {
+        self.read_filtered(&StatsFilter::default())
+    }
+
+    /// Read entries matching `filter`, in file order, and aggregate them.
+    ///
+    /// Malformed lines are counted in `summary.skipped`; valid lines excluded
+    /// by the filter are counted in `filtered`.
+    pub fn read_filtered(&self, filter: &StatsFilter) -> io::Result<ReadOutcome> {
         let text = match fs::read_to_string(&self.path) {
             Ok(text) => text,
             Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
@@ -160,6 +234,8 @@ impl StatsStore {
         };
 
         let mut summary = Summary::default();
+        let mut entries = Vec::new();
+        let mut filtered = 0;
         for line in text.lines() {
             if line.trim().is_empty() {
                 continue;
@@ -168,19 +244,32 @@ impl StatsStore {
                 .ok()
                 .and_then(|value| parse_entry(&value))
             {
-                Some(entry) => summary.add(&entry),
+                Some(entry) if filter.matches(&entry) => {
+                    summary.add(&entry);
+                    entries.push(entry);
+                }
+                Some(_) => filtered += 1,
                 None => summary.skipped += 1,
             }
         }
         summary.sorted();
-        Ok(ReadOutcome { summary })
+        Ok(ReadOutcome {
+            summary,
+            entries,
+            filtered,
+        })
     }
 }
 
 /// Result of reading the store.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ReadOutcome {
+    /// Aggregates for the entries that matched the filter.
     pub summary: Summary,
+    /// Matching entries in file order, used by CSV exports.
+    pub entries: Vec<StatsEntry>,
+    /// Valid entries excluded by the filter.
+    pub filtered: usize,
 }
 
 /// Totals for one group (all entries, one source, or one kind).
@@ -267,8 +356,13 @@ impl Summary {
         });
     }
 
-    /// Stable JSON report.
+    /// Stable JSON report without filters.
     pub fn to_json(&self, path: &Path) -> String {
+        self.to_json_filtered(path, &StatsFilter::default(), 0)
+    }
+
+    /// Stable JSON report including the active filter and its exclusion count.
+    pub fn to_json_filtered(&self, path: &Path, filter: &StatsFilter, filtered: usize) -> String {
         let trim = totals_json(&self.trim);
         let proxy = totals_json(&self.proxy);
         let kinds: Vec<Value> = self
@@ -298,6 +392,12 @@ impl Summary {
             "proxy": proxy,
             "by_kind": kinds,
             "skipped_lines": self.skipped,
+            "filtered_lines": filtered,
+            "filters": json!({
+                "source": filter.source.map(|source| source.as_str()),
+                "kind": filter.kind,
+                "since": filter.since,
+            }),
         })
         .to_string()
     }
@@ -336,6 +436,7 @@ fn parse_entry(value: &Value) -> Option<StatsEntry> {
     let source = Source::parse(value.get("source")?.as_str()?)?;
     let kind = value.get("kind")?.as_str()?.to_string();
     Some(StatsEntry {
+        ts: value.get("ts").and_then(Value::as_u64).unwrap_or(0),
         source,
         kind,
         before_tokens: number(value, "before_tokens")?,
@@ -351,6 +452,37 @@ fn parse_entry(value: &Value) -> Option<StatsEntry> {
 fn number(value: &Value, key: &str) -> Option<usize> {
     let number = value.get(key)?.as_u64()?;
     usize::try_from(number).ok()
+}
+
+/// Parse a relative time window: a non-negative count with an optional unit.
+///
+/// Units are seconds (`s`), minutes (`m`), hours (`h`), days (`d`) and weeks
+/// (`w`); a bare number means seconds. Overflow fails instead of wrapping.
+pub fn parse_duration(value: &str) -> Result<u64, String> {
+    let value = value.trim();
+    let invalid = || {
+        format!("invalid duration `{value}` (expected a non-negative number with an optional s/m/h/d/w suffix)")
+    };
+    let (digits, multiplier) = match value.as_bytes().last().copied() {
+        Some(b's') => (&value[..value.len() - 1], 1),
+        Some(b'm') => (&value[..value.len() - 1], 60),
+        Some(b'h') => (&value[..value.len() - 1], 3600),
+        Some(b'd') => (&value[..value.len() - 1], 86_400),
+        Some(b'w') => (&value[..value.len() - 1], 604_800),
+        _ => (value, 1),
+    };
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(invalid());
+    }
+    let count = digits.parse::<u64>().map_err(|_| invalid())?;
+    count
+        .checked_mul(multiplier)
+        .ok_or_else(|| format!("invalid duration `{value}` (too large)"))
+}
+
+/// Earliest accepted Unix timestamp for a window ending at `now`.
+pub fn cutoff(now: u64, duration_seconds: u64) -> u64 {
+    now.saturating_sub(duration_seconds)
 }
 
 /// Resolve the store path.
@@ -545,10 +677,151 @@ mod tests {
 
     #[test]
     fn json_lines_never_contain_body_like_fields() {
-        let line = entry(Source::Proxy, "/v1/messages", 10, 5).to_json(1);
+        let line = entry(Source::Proxy, "/v1/messages", 10, 5)
+            .with_timestamp(1)
+            .to_json();
         assert!(!line.contains("body"));
         assert!(!line.contains("header"));
         assert!(!line.contains("key"));
         assert!(line.contains("\"v\":1"));
+    }
+
+    #[test]
+    fn filters_by_source_and_kind_without_touching_malformed_counts() {
+        let dir = temp_dir();
+        let store = StatsStore::new(dir.join("stats.jsonl"));
+        store
+            .record(&entry(Source::Trim, "cargo", 100, 40))
+            .unwrap();
+        store.record(&entry(Source::Trim, "log", 30, 20)).unwrap();
+        store
+            .record(&entry(Source::Proxy, "/v1/chat/completions", 200, 100))
+            .unwrap();
+
+        let filter = StatsFilter {
+            source: Some(Source::Trim),
+            kind: Some("cargo".to_string()),
+            ..StatsFilter::default()
+        };
+        assert!(filter.is_active());
+        let outcome = store.read_filtered(&filter).unwrap();
+        assert_eq!(outcome.entries.len(), 1);
+        assert_eq!(outcome.entries[0].kind, "cargo");
+        assert_eq!(outcome.summary.totals.requests, 1);
+        assert_eq!(outcome.summary.totals.saved_tokens(), 60);
+        assert_eq!(outcome.summary.by_kind.len(), 1);
+        assert_eq!(outcome.filtered, 2);
+        assert_eq!(outcome.summary.skipped, 0);
+
+        let unfiltered = store.read().unwrap();
+        assert!(!StatsFilter::default().is_active());
+        assert_eq!(unfiltered.entries.len(), 3);
+        assert_eq!(unfiltered.filtered, 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn since_filter_uses_recorded_timestamps() {
+        let dir = temp_dir();
+        let path = dir.join("stats.jsonl");
+        let store = StatsStore::new(&path);
+        // `record` stamps the current time; write fixed timestamps directly.
+        fs::write(
+            &path,
+            format!(
+                "{}\n{}\n",
+                entry(Source::Trim, "cargo", 100, 40)
+                    .with_timestamp(100)
+                    .to_json(),
+                entry(Source::Trim, "log", 100, 40)
+                    .with_timestamp(200)
+                    .to_json()
+            ),
+        )
+        .unwrap();
+        let filter = StatsFilter {
+            since: Some(150),
+            ..StatsFilter::default()
+        };
+        let outcome = store.read_filtered(&filter).unwrap();
+        assert_eq!(outcome.entries.len(), 1);
+        assert_eq!(outcome.entries[0].ts, 200);
+        assert_eq!(outcome.entries[0].kind, "log");
+
+        // A future cutoff excludes everything without becoming negative.
+        let outcome = store
+            .read_filtered(&StatsFilter {
+                since: Some(u64::MAX),
+                ..StatsFilter::default()
+            })
+            .unwrap();
+        assert!(outcome.entries.is_empty());
+        assert_eq!(outcome.filtered, 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn csv_export_has_stable_columns_and_escaped_kinds() {
+        let mut entry = entry(Source::Proxy, "/v1/messages, \"batch\"", 100, 40);
+        entry.tool_outputs = 2;
+        let row = entry.to_csv();
+        assert_eq!(
+            row,
+            "0,proxy,\"/v1/messages, \"\"batch\"\"\",100,40,400,160,2,0,0"
+        );
+        assert!(row.starts_with("0,proxy,"));
+        assert_eq!(StatsEntry::CSV_HEADER.matches(',').count(), 9);
+        assert!(!row.contains("Authorization"));
+        assert!(!row.contains("error[E0425]"));
+    }
+
+    #[test]
+    fn filtered_json_reports_filters_and_exclusions() {
+        let mut summary = Summary::default();
+        summary.add(&entry(Source::Trim, "cargo", 100, 40));
+        let filter = StatsFilter {
+            source: Some(Source::Trim),
+            ..StatsFilter::default()
+        };
+        let value: Value = serde_json::from_str(&summary.to_json_filtered(
+            Path::new("/tmp/stats.jsonl"),
+            &filter,
+            3,
+        ))
+        .unwrap();
+        assert_eq!(value["filters"]["source"], "trim");
+        assert!(value["filters"]["kind"].is_null());
+        assert!(value["filters"]["since"].is_null());
+        assert_eq!(value["filtered_lines"], 3);
+        assert_eq!(value["saved_tokens"], 60);
+
+        let plain: Value =
+            serde_json::from_str(&summary.to_json(Path::new("/tmp/stats.jsonl"))).unwrap();
+        assert_eq!(plain["filtered_lines"], 0);
+        assert!(plain["filters"]["source"].is_null());
+    }
+
+    #[test]
+    fn durations_accept_units_and_reject_garbage_or_overflow() {
+        assert_eq!(parse_duration("90"), Ok(90));
+        assert_eq!(parse_duration("90s"), Ok(90));
+        assert_eq!(parse_duration(" 2m "), Ok(120));
+        assert_eq!(parse_duration("3h"), Ok(10_800));
+        assert_eq!(parse_duration("2d"), Ok(172_800));
+        assert_eq!(parse_duration("1w"), Ok(604_800));
+        assert_eq!(parse_duration("0s"), Ok(0));
+        for bad in [
+            "",
+            "s",
+            "1x",
+            "-1s",
+            "1.5h",
+            "18446744073709551616",
+            "1000000000000000w",
+        ] {
+            assert!(parse_duration(bad).is_err(), "{bad} should be rejected");
+        }
+        assert_eq!(cutoff(1_000, 600), 400);
+        assert_eq!(cutoff(10, 100), 0);
     }
 }

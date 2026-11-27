@@ -139,6 +139,14 @@ tokpress serve --record --stats
 tokpress stats
 tokpress stats --json
 tokpress stats --path
+
+# Narrow a report to one source, kind or time window.
+tokpress stats --source trim --kind cargo
+tokpress stats --source proxy --since 7d
+
+# Export matching entries as CSV (stdout or a private file).
+tokpress stats --csv --source proxy
+tokpress stats --export ~/savings.csv --since 30d
 ```
 
 The store is an append-only JSONL file (one small object per run). It contains only a timestamp,
@@ -157,6 +165,21 @@ order:
 
 `--record` / `--no-record` (env `TOKPRESS_RECORD_STATS`, config `[stats] record`) controls
 recording independently of `--stats`, which only prints a line to stderr.
+
+`stats --source trim|proxy`, `--kind <kind>` and `--since <duration>` filter entries before
+aggregation; a kind is an exact compressor kind (`cargo`, `diff`, `json`, `stacktrace`, `log`,
+`auto`) or request route (`/v1/chat/completions`, `/v1/responses`, `/v1/messages`). A duration is a
+non-negative number of seconds with an optional `s`/`m`/`h`/`d`/`w` suffix (`90s`, `2h`, `7d`),
+meaning "recorded at or after now minus that window". Filters can be combined, apply to the text,
+JSON and CSV reports, and are echoed in JSON under `filters` alongside `filtered_lines`. Malformed
+lines remain counted separately under `skipped_lines`.
+
+`--csv` prints one row per matching entry with columns
+`timestamp,source,kind,before_tokens,after_tokens,before_bytes,after_bytes,tool_outputs,pruned_results,deduped_reads`
+(timestamp is Unix seconds; kinds containing commas or quotes are CSV-escaped). `--export <path>`
+writes the same CSV to a file created with mode `0600` on Unix. Neither contains bodies, prompts,
+headers or credentials. `--json`, `--csv` and `--export` are mutually exclusive; `--path` still
+wins and prints only the store path.
 
 ## Configuration
 
