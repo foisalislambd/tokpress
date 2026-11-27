@@ -14,7 +14,7 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 - [x] Layer 1 extension: grep/ripgrep result lists via `--kind search` (path regrouping, diagnostics verbatim)
 - [x] Layer 1 extension: package-manager install logs (npm, pip, Yarn, pnpm) via `--kind install`
 - [x] M7 Easy setup for beginners: one-command `tokpress setup` (background service, base-URL env, auto-config of known tools), `tokpress uninstall` / `tokpress setup --undo`, and `tokpress doctor`. Also expose the persistent-service command (`tokpress install` or `tokpress service install`).
-- [ ] M7b Session wrap: `tokpress wrap <tool>` / `tokpress unwrap <tool>` (opencode, claude, codex, cline, aider, continue, goose; Cursor gets printed instructions)
+- [x] M7b Session wrap: `tokpress wrap <tool>` / `tokpress unwrap <tool>` (opencode, claude, codex, cline, aider, continue, goose; Cursor gets printed instructions)
 - [ ] M8 Packaging and install methods: npm package `tokpress` (per-platform optionalDependencies + thin JS launcher), `cargo install tokpress`, curl|sh and PowerShell install scripts, Homebrew formula/tap, and release binaries for linux/mac/windows on x64 and arm64. Document the Rust crate API.
 - [ ] M9 Root `VERSION.md` + GitHub Actions release workflow (tag `vX.Y.Z` and a GitHub release only when the version increases and fmt/clippy/test/build all pass; skip npm/crates.io publish gracefully when a token is absent)
 - [ ] M10 Optional transparent mode (local CA + DNS/hosts redirect for apps that ignore env vars; opt-in, per-host, skip pinned apps, secure CA key, clean rollback)
@@ -233,6 +233,36 @@ Acceptance:
   Entries retain their recorded Unix timestamp; exports contain only labels, sizes and counts.
 
 ## Log
+- 2026-11-28: **M7b complete — session `wrap` / `unwrap`.** `tokpress wrap <tool>` is a
+  session-scoped alternative to `setup`: it checks `GET /health` on the listen address, starts
+  a foreground `tokpress serve` when nothing answers (and stops only that process on exit),
+  injects base-URL variables into the tool's process tree (`OPENAI_*`, `ANTHROPIC_*`,
+  `OPENROUTER_*`, Gemini, Groq, DeepSeek, Together) and launches the tool with any arguments
+  after `--`. A proxy that was already running is reused and left running. Durable config edits
+  are backed up under the private state dir (`state/wrap/backups/<tool>/`) with a JSON session
+  record and restored byte for byte on exit; Cline's `openAiBaseUrl` is patched in place, while
+  Continue gets a temporary private `CONTINUE_GLOBAL_DIR` so the user's config is never touched.
+  `tokpress unwrap <tool>` replays the recorded restore after a killed wrapper, and the next
+  `wrap` of the same tool restores stale state automatically before starting a new session.
+  Nothing persistent is installed: no service, profile block, `env.sh` or login env changes.
+  Supported launchers: opencode, claude, codex, cline, aider, continue, goose. `wrap cursor`
+  prints copy-paste OpenAI/Anthropic base URLs instead of failing; an unknown tool exits 2 with
+  the supported-tool list and the Cursor hint. Unknown executables fail with an install hint and
+  leave no state. Restoring an edit also removes the empty directories the session created,
+  so a tool that had no config file is left with no file and no directories. Added 6 unit tests
+  (tool-name parsing, env mapping, Cursor text, secret-free state round-trip, listen validation,
+  executable lookup) and 11 end-to-end tests with fake shell-script tools, loopback proxies and a
+  temp `HOME`/XDG tree: env injection and argument passthrough with a reused proxy, Continue
+  temporary config byte-identical user file, Cline patch + killed-wrapper + `unwrap` restore,
+  stale-state recovery on the next wrap, autostart and shutdown of the session proxy, Cursor
+  instructions, unknown-tool error, missing-binary error, harmless unwrap no-op, new-config
+  directory cleanup, and no service/env/state leftovers. Fake keys are used only to prove
+  preservation and never appear in output. CLI parsing covers both `--opt value` forms and `--`
+  passthrough. README documents wrap/unwrap as method 2 with examples, cleanup semantics and the
+  Cursor path. Suite now has **298 tests** (226 unit, 2 benchmark, 29 CLI, 21 proxy, 8 setup,
+  1 smoke, 11 wrap). `cargo fmt --all --check`, `cargo build --workspace`, `cargo test
+  --workspace` and clippy with `-D warnings` are green; no secrets or credentials appear in code,
+  fixtures, docs or output.
 - 2026-11-28: **M7 complete.** Finished and verified beginner-friendly setup. `tokpress setup`
   writes a per-user background service (systemd user unit on Linux, launchd agent on macOS,
   Startup `.cmd` on Windows; the file is always written, service-manager commands are
@@ -480,7 +510,8 @@ Acceptance:
     `cargo clippy --workspace --all-targets -- -D warnings`.
 
 ## Next
-- Start M7b (`tokpress wrap` / `tokpress unwrap`), then M8–M11 in order. Do not start
+- Start M8 (packaging and install methods: npm, `cargo install`, curl|sh, PowerShell,
+  Homebrew, release-binary matrix, Rust crate API docs), then M9–M11 in order. Do not start
   unnumbered follow-up work while these milestones are unchecked. Keep the full suite, the
   measured-savings floors in `tests/bench.rs` and the secret-free stats assertions green.
   Re-run `cargo run --release --example bench` after any compressor change and update the

@@ -571,7 +571,7 @@ fn missing_dirs(path: &Path) -> Vec<PathBuf> {
     missing
 }
 
-fn create_private_dir(path: &Path) -> Result<(), String> {
+pub(crate) fn create_private_dir(path: &Path) -> Result<(), String> {
     fs::create_dir_all(path)
         .map_err(|error| format!("cannot create {}: {error}", path.display()))?;
     #[cfg(unix)]
@@ -583,7 +583,7 @@ fn create_private_dir(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn write_file_mode(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
+pub(crate) fn write_file_mode(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
@@ -610,7 +610,7 @@ fn write_file_mode(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
     Ok(())
 }
 
-fn file_mode(path: &Path) -> Option<u32> {
+pub(crate) fn file_mode(path: &Path) -> Option<u32> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
