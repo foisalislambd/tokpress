@@ -614,6 +614,17 @@ fn run_stats<W: Write, E: Write>(
             summary.totals.saved_bytes(),
             stats::percent(summary.totals.saved_bytes(), summary.totals.before_bytes)
         ));
+        if summary.totals.tool_outputs > 0
+            || summary.totals.pruned_results > 0
+            || summary.totals.deduped_reads > 0
+        {
+            report.push_str(&format!(
+                "edits: {} tool output(s) compressed, {} result(s) pruned, {} read(s) deduped\n",
+                summary.totals.tool_outputs,
+                summary.totals.pruned_results,
+                summary.totals.deduped_reads
+            ));
+        }
         if !summary.by_kind.is_empty() {
             report.push_str("by kind:\n");
             for item in &summary.by_kind {

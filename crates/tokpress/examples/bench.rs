@@ -1,0 +1,146 @@
+//! Fixture-corpus benchmark for the layer-1 compressor.
+//!
+//! Run with:
+//!
+//! ```sh
+//! cargo run --release --example bench
+//! cargo run --release --example bench -- --json
+//! ```
+//!
+//! Every number is measured from the fixtures in `tests/fixtures/` with the same
+//! public [`tokpress::compress::compress`] pipeline that `tokpress trim` uses.
+//! Nothing here calls a network service or invents a saving: if a fixture does
+//! not shrink, it is reported as `0.0%`.
+
+use tokpress::compress::{self, Options};
+use tokpress::tokens;
+
+struct Case {
+    name: &'static str,
+    text: &'static str,
+}
+
+const CASES: &[Case] = &[
+    Case {
+        name: "cargo_test_output.txt",
+        text: include_str!("../tests/fixtures/cargo_test_output.txt"),
+    },
+    Case {
+        name: "cargo_test_embedded_diff.txt",
+        text: include_str!("../tests/fixtures/cargo_test_embedded_diff.txt"),
+    },
+    Case {
+        name: "git_diff.txt",
+        text: include_str!("../tests/fixtures/git_diff.txt"),
+    },
+    Case {
+        name: "rust_backtrace.txt",
+        text: include_str!("../tests/fixtures/rust_backtrace.txt"),
+    },
+    Case {
+        name: "python_traceback.txt",
+        text: include_str!("../tests/fixtures/python_traceback.txt"),
+    },
+    Case {
+        name: "repeated_log.txt",
+        text: include_str!("../tests/fixtures/repeated_log.txt"),
+    },
+    Case {
+        name: "ansi_log.txt",
+        text: include_str!("../tests/fixtures/ansi_log.txt"),
+    },
+    Case {
+        name: "pretty.json",
+        text: include_str!("../tests/fixtures/pretty.json"),
+    },
+    Case {
+        name: "invalid.json",
+        text: include_str!("../tests/fixtures/invalid.json"),
+    },
+    Case {
+        name: "repeated_file_read.txt",
+        text: include_str!("../tests/fixtures/repeated_file_read.txt"),
+    },
+];
+
+fn percent(saved: usize, before: usize) -> f64 {
+    if before == 0 {
+        0.0
+    } else {
+        ((saved as f64) * 1000.0 / (before as f64)).round() / 10.0
+    }
+}
+
+fn main() {
+    let json = std::env::args().skip(1).any(|arg| arg == "--json");
+    let options = Options::default();
+
+    let mut total_before_tokens = 0usize;
+    let mut total_after_tokens = 0usize;
+    let mut total_before_bytes = 0usize;
+    let mut total_after_bytes = 0usize;
+    let mut rows = Vec::new();
+
+    for case in CASES {
+        let outcome = compress::compress(case.text, &options);
+        let before = tokens::measure(case.text);
+        let after = tokens::measure(&outcome.text);
+        total_before_tokens += before.tokens;
+        total_after_tokens += after.tokens;
+        total_before_bytes += before.bytes;
+        total_after_bytes += after.bytes;
+        rows.push((
+            case.name,
+            outcome.kind.as_str(),
+            before.tokens,
+            after.tokens,
+            before.bytes,
+            after.bytes,
+        ));
+    }
+
+    let saved_tokens = total_before_tokens.saturating_sub(total_after_tokens);
+    let saved_bytes = total_before_bytes.saturating_sub(total_after_bytes);
+
+    if json {
+        println!("{{");
+        println!("  \"fixtures\": [");
+        for (index, (name, kind, before_tokens, after_tokens, before_bytes, after_bytes)) in
+            rows.iter().enumerate()
+        {
+            let comma = if index + 1 == rows.len() { "" } else { "," };
+            println!(
+                "    {{\"fixture\":\"{name}\",\"kind\":\"{kind}\",\"before_tokens\":{before_tokens},\"after_tokens\":{after_tokens},\"saved_percent\":{:.1},\"before_bytes\":{before_bytes},\"after_bytes\":{after_bytes},\"bytes_saved_percent\":{:.1}}}{comma}",
+                percent(before_tokens.saturating_sub(*after_tokens), *before_tokens),
+                percent(before_bytes.saturating_sub(*after_bytes), *before_bytes)
+            );
+        }
+        println!("  ],");
+        println!(
+            "  \"total\": {{\"before_tokens\":{total_before_tokens},\"after_tokens\":{total_after_tokens},\"saved_percent\":{:.1},\"before_bytes\":{total_before_bytes},\"after_bytes\":{total_after_bytes},\"bytes_saved_percent\":{:.1}}}",
+            percent(saved_tokens, total_before_tokens),
+            percent(saved_bytes, total_before_bytes)
+        );
+        println!("}}");
+        return;
+    }
+
+    println!(
+        "{:<30} {:<11} {:>15} {:>8} {:>17} {:>8}",
+        "fixture", "kind", "tokens", "saved", "bytes", "saved"
+    );
+    for (name, kind, before_tokens, after_tokens, before_bytes, after_bytes) in &rows {
+        println!(
+            "{name:<30} {kind:<11} {before_tokens:>7} -> {after_tokens:<5} {:>7.1}% {before_bytes:>8} -> {after_bytes:<7} {:>7.1}%",
+            percent(before_tokens.saturating_sub(*after_tokens), *before_tokens),
+            percent(before_bytes.saturating_sub(*after_bytes), *before_bytes),
+        );
+    }
+    println!(
+        "{:<30} {:<11} {total_before_tokens:>7} -> {total_after_tokens:<5} {:>7.1}% {total_before_bytes:>8} -> {total_after_bytes:<7} {:>7.1}%",
+        "TOTAL",
+        "",
+        percent(saved_tokens, total_before_tokens),
+        percent(saved_bytes, total_before_bytes),
+    );
+}

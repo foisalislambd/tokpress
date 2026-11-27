@@ -9,7 +9,7 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 - [x] M3 Anthropic-compatible proxy (+ streaming)
 - [x] M4 Conversation pruning + dedup
 - [x] M5 Cache-friendly ordering
-- [ ] M6 stats / config / docs / benchmarks (measured savings)
+- [x] M6 stats / config / docs / benchmarks (measured savings)
 
 ## Owner review follow-ups (requested 2026-11-26, completed 2026-11-27)
 - [x] Auto-detection validates JSON before selecting JSON, keeps cargo/test output with embedded
@@ -28,6 +28,28 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
   both estimated tokens and bytes, and `trim`/`count` cap stdin at 16 MiB with a bounded reader.
 
 ## Log
+- 2026-11-27: **M6 complete.** Finished the measurement/config/docs/benchmark milestone. The
+  JSONL stats store and `tokpress stats` command were already in-tree but untested end to end;
+  they are now covered by CLI and proxy tests: `trim --record`, `serve --record`, `stats`,
+  `stats --json`, `stats --path`, corrupt/old lines skipped and counted, empty stores, and the
+  documented `TOKPRESS_STATS_PATH`/config/XDG/HOME path precedence. `stats` now also totals
+  compressed tool outputs, pruned results and deduped reads (text and JSON). Tests assert the store
+  contains only sizes, source and kind — never bodies, prompts, headers or fake credentials — and
+  the proxy test proves a request is recorded before forwarding without logging the key. Added
+  `config.example.toml` with every supported key and a unit test that it parses to the documented
+  defaults; README now documents TOML precedence (CLI > env > file > defaults), all `TOKPRESS_*`
+  variables, the stats store, and base-URL setup for opencode/Cursor/scripts plus a `curl` example.
+  Added `cargo run --release --example bench` (table or `--json`) and `tests/bench.rs`, which assert
+  floor savings and that the corpus never grows while cargo errors, panic messages, failing tests,
+  diff changes, JSON values, user frames and `file:line` locations survive. The benchmark reports
+  zeroes honestly for `invalid.json` and `repeated_file_read.txt` (layer 1 cannot shrink them).
+  Measured on the fixture corpus with the real default pipeline: **2400 → 1914 estimated tokens
+  (−20.3%)** and **9587 → 7642 bytes (−20.3%)**; per fixture: cargo test 455 → 349 (−23.3%),
+  cargo with embedded snapshot diff 464 → 408 (−12.1%), git diff 365 → 309 (−15.3%), Rust
+  backtrace 200 → 100 (−50.0%), Python traceback 173 → 78 (−54.9%), repeated log 127 → 91
+  (−28.3%), ANSI log 63 → 41 (−34.9%), pretty JSON 59 → 44 (−25.4%). Suite now has **193 tests**
+  (149 unit, 2 benchmark, 20 CLI, 21 proxy, 1 smoke). `cargo fmt --all --check`, workspace build,
+  workspace tests and clippy with `-D warnings` are green.
 - 2026-11-27: **Verification fixes applied; M5 complete.** The layer-3 work adds a cache boundary
   (deterministic in-place rewrites, no message reordering) for OpenAI chat, OpenAI Responses and
   Anthropic messages, with `--protect-prefix-messages` / `--no-respect-cache-control` plus
@@ -116,6 +138,8 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
     `cargo clippy --workspace --all-targets -- -D warnings`.
 
 ## Next
-- M6: `stats` command with a small local store of cumulative before/after savings, config-file
-  docs (TOML + env + CLI precedence) and README usage examples for opencode/Cursor/scripts. Add
-  benchmarks with real measured savings on the fixture corpora (report numbers, never invent them).
+- M1–M6 are complete. Next is owner review; keep the full suite, the measured-savings floors in
+  `tests/bench.rs` and the secret-free stats assertions green. Candidate follow-ups (not started,
+  no commitment): optional exact tokenizer, `stats` filtering/export, and release packaging.
+  Re-run `cargo run --release --example bench` after any compressor change and update the measured
+  numbers in README/ROADMAP with the real output.

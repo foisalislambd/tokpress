@@ -191,6 +191,9 @@ pub struct Totals {
     pub after_tokens: usize,
     pub before_bytes: usize,
     pub after_bytes: usize,
+    pub tool_outputs: usize,
+    pub pruned_results: usize,
+    pub deduped_reads: usize,
 }
 
 impl Totals {
@@ -208,6 +211,9 @@ impl Totals {
         self.after_tokens = self.after_tokens.saturating_add(entry.after_tokens);
         self.before_bytes = self.before_bytes.saturating_add(entry.before_bytes);
         self.after_bytes = self.after_bytes.saturating_add(entry.after_bytes);
+        self.tool_outputs = self.tool_outputs.saturating_add(entry.tool_outputs);
+        self.pruned_results = self.pruned_results.saturating_add(entry.pruned_results);
+        self.deduped_reads = self.deduped_reads.saturating_add(entry.deduped_reads);
     }
 }
 
@@ -285,6 +291,9 @@ impl Summary {
             "after_bytes": self.totals.after_bytes,
             "saved_bytes": self.totals.saved_bytes(),
             "bytes_saved_percent": percent(self.totals.saved_bytes(), self.totals.before_bytes),
+            "tool_outputs": self.totals.tool_outputs,
+            "pruned_results": self.totals.pruned_results,
+            "deduped_reads": self.totals.deduped_reads,
             "trim": trim,
             "proxy": proxy,
             "by_kind": kinds,
@@ -305,6 +314,9 @@ fn totals_json(totals: &Totals) -> Value {
         "after_bytes": totals.after_bytes,
         "saved_bytes": totals.saved_bytes(),
         "bytes_saved_percent": percent(totals.saved_bytes(), totals.before_bytes),
+        "tool_outputs": totals.tool_outputs,
+        "pruned_results": totals.pruned_results,
+        "deduped_reads": totals.deduped_reads,
     })
 }
 
@@ -465,6 +477,26 @@ mod tests {
         let outcome = StatsStore::new(dir.join("absent.jsonl")).read().unwrap();
         assert_eq!(outcome.summary, Summary::default());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn edit_counts_are_aggregated_and_reported() {
+        let mut entry = entry(Source::Proxy, "/v1/messages", 100, 40);
+        entry.tool_outputs = 2;
+        entry.pruned_results = 1;
+        entry.deduped_reads = 3;
+
+        let mut summary = Summary::default();
+        summary.add(&entry);
+        assert_eq!(summary.totals.tool_outputs, 2);
+        assert_eq!(summary.totals.pruned_results, 1);
+        assert_eq!(summary.totals.deduped_reads, 3);
+
+        let value: Value =
+            serde_json::from_str(&summary.to_json(Path::new("/tmp/stats.jsonl"))).unwrap();
+        assert_eq!(value["tool_outputs"], 2);
+        assert_eq!(value["pruned_results"], 1);
+        assert_eq!(value["deduped_reads"], 3);
     }
 
     #[test]
