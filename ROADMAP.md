@@ -28,6 +28,13 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
   both estimated tokens and bytes, and `trim`/`count` cap stdin at 16 MiB with a bounded reader.
 
 ## Log
+- 2026-11-27: **Verification fix.** `broken_config_files_fail_loudly` was flaky: the child exits
+  on the bad config before reading stdin, so the test helper's `write_all` could lose the race and
+  panic with `BrokenPipe` instead of checking the child's exit status and diagnostics. The CLI test
+  helper now treats `BrokenPipe` as expected on failure-path tests while still failing on any other
+  stdin error; every assertion in the test is unchanged. Ran the test 40 times without a failure.
+  Full suite green: **193 tests** (149 unit, 2 benchmark, 20 CLI, 21 proxy, 1 smoke), workspace
+  build, `cargo fmt --all --check` and clippy with `-D warnings`.
 - 2026-11-27: **M6 complete.** Finished the measurement/config/docs/benchmark milestone. The
   JSONL stats store and `tokpress stats` command were already in-tree but untested end to end;
   they are now covered by CLI and proxy tests: `trim --record`, `serve --record`, `stats`,

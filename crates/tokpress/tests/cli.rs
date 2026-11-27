@@ -45,7 +45,17 @@ fn run_with(args: &[&str], input: &[u8], envs: &[(&str, &str)]) -> Output {
     let mut child = command.spawn().expect("spawn tokpress");
     {
         let mut stdin = child.stdin.take().expect("piped stdin");
-        stdin.write_all(input).expect("write stdin");
+        // A child that rejects its arguments or config exits before reading
+        // stdin, so the write races with its exit and may report EPIPE. That
+        // is expected for failure-path tests; the assertions check the child's
+        // status and diagnostics, not the stdin write.
+        if let Err(err) = stdin.write_all(input) {
+            assert_eq!(
+                err.kind(),
+                std::io::ErrorKind::BrokenPipe,
+                "write stdin: {err}"
+            );
+        }
     }
     child.wait_with_output().expect("wait for tokpress")
 }
