@@ -11,6 +11,7 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 - [x] M5 Cache-friendly ordering
 - [x] M6 stats / config / docs / benchmarks (measured savings)
 - [x] Layer 1 extension: non-Rust test reports (pytest, `go test`, Jest/Vitest) via `--kind test`
+- [x] Layer 1 extension: grep/ripgrep result lists via `--kind search` (path regrouping, diagnostics verbatim)
 
 ## Owner review follow-ups (requested 2026-11-26, completed 2026-11-27)
 - [x] Auto-detection validates JSON before selecting JSON, keeps cargo/test output with embedded
@@ -35,6 +36,31 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
   Entries retain their recorded Unix timestamp; exports contain only labels, sizes and counts.
 
 ## Log
+- 2026-11-27: **grep/ripgrep search-result compression complete (next layer-1 chunk).** Finished and
+  wired the in-tree `search` compressor that had been left unconnected. `tokpress trim` now
+  auto-detects `path:line:content` result lists and `--kind search` forces the compressor (also
+  accepted in `[trim] kind`, `TOKPRESS_KIND` and `stats --kind`). Consecutive matches from the same
+  file are regrouped under one `path:` header, keeping every line number and every byte of matched
+  content. Any match line that looks like a diagnostic (`error`, `warning`, panic, assertion,
+  `file:line`, stack frame) stays completely verbatim with its full path and splits the group, so
+  `grep: ... Permission denied`, `Binary file ... matches`, failing-test locations and error
+  matches survive. A singleton run is never regrouped, and a group is only rewritten when it is
+  smaller in both estimated tokens and bytes. Fixed a real bug found by the existing timestamp
+  test: ISO-8601 log timestamps (`2026-11-27T12:00:00Z`) contain the same `HH:MM:SS` colon pattern
+  as matches and used to be mangled under forced `--kind search`; date-prefixed lines are now
+  rejected by the parser while date-named directories remain valid search paths. The shared
+  auto-detection order now selects search results before stack traces and generic logs, and the
+  OpenAI proxy's existing layer-1 path compresses grep tool results without any new code. New
+  fixture `grep_output.txt` (written for this project) covers API/client/test matches, an error
+  match, a binary-match notice and a permission error. Unit, CLI, proxy and benchmark tests prove
+  every match tail and non-match line survives, timestamps are untouched, unknown input passes
+  through, and the output never grows. Real measured savings with the default pipeline:
+  **339 → 283 estimated tokens (−16.5%)** and **1353 → 1131 bytes (−16.4%)**. The whole 14-fixture
+  corpus now measures **3627 → 2838 estimated tokens (−21.8%)** and **14472 → 11328 bytes
+  (−21.7%)**; README table and `tests/bench.rs` floors (15% for grep, 20% aggregate) match those
+  real numbers. Suite now has **235 tests** (184 unit, 2 benchmark, 27 CLI, 21 proxy, 1 smoke).
+  `cargo fmt --all --check`, `cargo build --workspace`, `cargo test --workspace` and clippy with
+  `-D warnings` are green; no secrets or credentials appear in new code, fixtures or logs.
 - 2026-11-27: **Non-Rust test report compression complete (next layer-1 chunk).** All milestones
   were already ticked, so this is the next coherent chunk of layer 1 rather than a new milestone:
   `tokpress trim` now auto-detects and compresses pytest, `go test -v` and Jest/Vitest reports, and
@@ -194,8 +220,9 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
     `cargo clippy --workspace --all-targets -- -D warnings`.
 
 ## Next
-- M1–M6, the stats filtering/export follow-up and the non-Rust test-report compressor are complete.
-  Next is owner review; keep the full suite, the measured-savings floors in `tests/bench.rs` and the
-  secret-free stats assertions green. Remaining candidate follow-ups (not started, no commitment):
-  optional exact tokenizer and release packaging. Re-run `cargo run --release --example bench` after
-  any compressor change and update the measured numbers in README/ROADMAP with the real output.
+- M1–M6, the stats filtering/export follow-up and the non-Rust test-report and grep search
+  compressors are complete. Next is owner review; keep the full suite, the measured-savings floors
+  in `tests/bench.rs` and the secret-free stats assertions green. Remaining candidate follow-ups
+  (not started, no commitment): optional exact tokenizer and release packaging. Re-run
+  `cargo run --release --example bench` after any compressor change and update the measured numbers
+  in README/ROADMAP with the real output.

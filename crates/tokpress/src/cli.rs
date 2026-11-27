@@ -41,8 +41,8 @@ COMMANDS:
   stats   Show cumulative token/byte savings from the local store.
 
 TRIM OPTIONS:
-  --kind <kind>   Force a compressor: auto, cargo, test, diff, json, stacktrace, log
-                  (default: auto).
+  --kind <kind>   Force a compressor: auto, cargo, test, search, diff, json,
+                  stacktrace, log (default: auto).
   --strip-ansi / --no-ansi
                   Strip ANSI escapes (default: strip).
   --drop-passing-tests / --no-drop-passing-tests
@@ -1195,7 +1195,7 @@ fn env_positive_count(name: &str) -> Result<Option<usize>, String> {
 fn parse_kind(value: &str) -> Result<Kind, String> {
     Kind::parse(value).ok_or_else(|| {
         format!(
-            "unknown kind `{value}` (expected auto, cargo, test, diff, json, stacktrace or log)"
+            "unknown kind `{value}` (expected auto, cargo, test, search, diff, json, stacktrace or log)"
         )
     })
 }
@@ -1308,6 +1308,25 @@ mod tests {
         assert_eq!(
             parse(&args(&["trim", "--kind=test"])),
             parse(&args(&["trim", "--kind", "test"]))
+        );
+    }
+
+    #[test]
+    fn parses_the_search_kind() {
+        assert_eq!(
+            parse(&args(&["trim", "--kind", "search"])),
+            Ok(Command::Trim(TrimArgs {
+                overrides: TrimOverrides {
+                    kind: Some(Kind::Search),
+                    ..TrimOverrides::default()
+                },
+                stats: false,
+                record: None,
+            }))
+        );
+        assert_eq!(
+            parse(&args(&["trim", "--kind=search"])),
+            parse(&args(&["trim", "--kind", "search"]))
         );
     }
 

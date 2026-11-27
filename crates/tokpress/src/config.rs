@@ -202,7 +202,7 @@ fn apply(
             let value = string_value(raw, line)?;
             config.trim.kind = Kind::parse(&value).ok_or_else(|| {
                 format!(
-                    "line {line}: invalid trim.kind `{value}` (expected auto, cargo, test, diff, json, stacktrace or log)"
+                    "line {line}: invalid trim.kind `{value}` (expected auto, cargo, test, search, diff, json, stacktrace or log)"
                 )
             })?;
         }
@@ -513,6 +513,13 @@ path = "~/tokpress-stats.jsonl"
         let config = parse("[trim]\nkind = \"test\"\n").unwrap();
         assert_eq!(config.trim.kind, Kind::Test);
         assert_eq!(config.trim.options().kind, Kind::Test);
+    }
+
+    #[test]
+    fn accepts_the_search_kind() {
+        let config = parse("[trim]\nkind = \"search\"\n").unwrap();
+        assert_eq!(config.trim.kind, Kind::Search);
+        assert_eq!(config.trim.options().kind, Kind::Search);
     }
 
     #[test]

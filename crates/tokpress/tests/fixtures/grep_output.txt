@@ -1,0 +1,28 @@
+Binary file src/assets/logo.png matches
+src/api.rs:12:use crate::client::Client;
+src/api.rs:13:use crate::errors::ApiError;
+src/api.rs:14:use crate::retry::{retry, RetryPolicy};
+src/api.rs:28:pub fn fetch_user(id: u64) -> ApiResult<User> {
+src/api.rs:29:    let client = Client::new(id);
+src/api.rs:30:    let response = retry(RetryPolicy::default(), || client.get("/users"))?;
+src/api.rs:31:    response.json::<User>()
+src/api.rs:32:}
+src/client.rs:7:pub struct Client {
+src/client.rs:8:    base: String,
+src/client.rs:9:    timeout: Duration,
+src/client.rs:10:    attempts: u32,
+src/client.rs:11:}
+src/client.rs:13:impl Client {
+src/client.rs:14:    pub fn new(id: u64) -> Self {
+src/client.rs:15:        Self { base: format!("https://api.example.com/{id}"), timeout: Duration::from_secs(5), attempts: 3 }
+src/client.rs:16:    }
+src/client.rs:26:}
+src/tests/api_test.rs:45:fn timeout_surfaces_error() {
+src/tests/api_test.rs:46:    let error = fetch_user(7).unwrap_err();
+src/tests/api_test.rs:47:    assert!(error.to_string().contains("timeout"));
+src/tests/api_test.rs:48:}
+src/tests/api_test.rs:53:fn retries_are_bounded() {
+src/tests/api_test.rs:54:    let policy = RetryPolicy { attempts: 5, ..Default::default() };
+src/tests/api_test.rs:55:    assert_eq!(policy.attempts, 5);
+src/tests/api_test.rs:56:}
+grep: src/generated.rs: Permission denied

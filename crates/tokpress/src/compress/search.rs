@@ -108,6 +108,13 @@ pub fn looks_like(text: &str) -> bool {
 /// Context lines from `grep -C` use `path-line-content`; they are deliberately
 /// not parsed here and therefore stay verbatim, acting as group boundaries.
 fn parse_match(line: &str) -> Option<MatchLine<'_>> {
+    // ISO-8601 timestamps contain the same `HH:MM:SS` colon pattern as a search
+    // match (`2026-11-27T12:00:00Z`). They are log data, not file locations:
+    // regrouping them would rewrite the timestamp, so leave the whole line be.
+    if starts_with_iso_date(line) {
+        return None;
+    }
+
     let bytes = line.as_bytes();
     let mut start = 0usize;
     // Do not mistake a Windows drive-letter colon for the path/line separator.
@@ -143,6 +150,23 @@ fn parse_match(line: &str) -> Option<MatchLine<'_>> {
         return Some(MatchLine { path, tail: rest });
     }
     None
+}
+
+/// Whether `text` begins with a calendar date (`YYYY-MM-DD`) followed by a
+/// time separator. Used to keep log timestamps from being parsed as paths.
+fn starts_with_iso_date(text: &str) -> bool {
+    let b = text.as_bytes();
+    if b.len() < 10 {
+        return false;
+    }
+    let digits = |range: std::ops::Range<usize>| b[range].iter().all(u8::is_ascii_digit);
+    if !(digits(0..4) && b[4] == b'-' && digits(5..7) && b[7] == b'-' && digits(8..10)) {
+        return false;
+    }
+    match b.get(10) {
+        None => true,
+        Some(separator) => matches!(separator, b'T' | b' ' | b':'),
+    }
 }
 
 /// Whether `path` looks like a real file path rather than a timestamp or an
@@ -226,7 +250,9 @@ mod tests {
     fn detects_real_search_output() {
         assert!(looks_like(GREP));
         assert!(!looks_like("INFO src/api.rs:12: started\n"));
-        assert!(!looks_like("src/api.rs:12: started\nsrc/api.rs:13: ready\n"));
+        assert!(!looks_like(
+            "src/api.rs:12: started\nsrc/api.rs:13: ready\n"
+        ));
         assert!(!looks_like(
             "2026-11-27T12:00:00Z INFO ready\n2026-11-27T12:00:01Z INFO done\n"
         ));
@@ -252,8 +278,12 @@ mod tests {
     fn diagnostic_matches_keep_their_full_path_and_line() {
         let out = compress_with_options(GREP, &Options::default());
         assert!(out.contains("src/tests/api_test.rs:45:fn timeout_surfaces_error() {"));
-        assert!(out.contains("src/tests/api_test.rs:46:    let error = fetch_user(7).unwrap_err();"));
-        assert!(out.contains("src/tests/api_test.rs:47:    assert!(error.to_string().contains(\"timeout\"));"));
+        assert!(
+            out.contains("src/tests/api_test.rs:46:    let error = fetch_user(7).unwrap_err();")
+        );
+        assert!(out.contains(
+            "src/tests/api_test.rs:47:    assert!(error.to_string().contains(\"timeout\"));"
+        ));
     }
 
     #[test]
@@ -276,7 +306,8 @@ mod tests {
 
     #[test]
     fn context_lines_are_not_reformatted() {
-        let input = "src/a.rs:12:match\nsrc/a.rs-13-context\nsrc/a.rs-14-context\nsrc/a.rs:15:match\n";
+        let input =
+            "src/a.rs:12:match\nsrc/a.rs-13-context\nsrc/a.rs-14-context\nsrc/a.rs:15:match\n";
         let out = compress_with_options(input, &Options::default());
         assert!(out.contains("src/a.rs-13-context"));
         assert!(out.contains("src/a.rs-14-context"));
@@ -292,5 +323,69 @@ mod tests {
     fn timestamps_are_not_parsed_as_paths() {
         let input = "2026-11-27T12:00:00Z ready\n2026-11-27T12:00:01Z done\n";
         assert_eq!(compress_with_options(input, &Options::default()), input);
+        let space_separated =
+            "2026-11-27 12:00:00,123 INFO ready\n2026-11-27 12:00:01,456 INFO done\n";
+        assert_eq!(
+            compress_with_options(space_separated, &Options::default()),
+            space_separated
+        );
+    }
+
+    #[test]
+    fn date_named_directories_are_still_real_paths() {
+        let input = "2026-11-27/reports/a.txt:12:found\n2026-11-27/reports/a.txt:13:kept\n";
+        let out = compress_with_options(input, &Options::default());
+        assert!(out.contains("2026-11-27/reports/a.txt:"));
+        assert!(out.contains("12:found"));
+        assert!(out.contains("13:kept"));
+    }
+
+    #[test]
+    fn every_match_and_non_match_line_is_preserved() {
+        assert!(looks_like(GREP));
+        let out = compress_with_options(GREP, &Options::default());
+        for line in GREP.lines() {
+            if let Some(parsed) = parse_match(line) {
+                // Regrouping may remove the repeated path, never the line
+                // number or any byte of the matched content.
+                assert!(out.contains(parsed.tail), "lost match tail: {line}");
+            } else {
+                assert!(out.contains(line), "lost non-match line: {line}");
+            }
+        }
+        // Diagnostic matches keep their complete original line.
+        assert!(
+            out.contains("src/tests/api_test.rs:46:    let error = fetch_user(7).unwrap_err();")
+        );
+        assert!(out.contains("grep: src/generated.rs: Permission denied"));
+        assert!(out.contains("Binary file src/assets/logo.png matches"));
+    }
+
+    #[test]
+    fn source_lines_with_colons_are_preserved() {
+        let input =
+            "src/a.rs:10:let pair: (u32, u32) = (1, 2);\nsrc/a.rs:11:println!(\"{pair:?}\");\n";
+        let out = compress_with_options(input, &Options::default());
+        assert!(out.contains("10:let pair: (u32, u32) = (1, 2);"));
+        assert!(out.contains("11:println!(\"{pair:?}\");"));
+    }
+
+    #[test]
+    fn crlf_search_output_is_normalized_before_grouping() {
+        let input = "src/a.rs:1:first\r\nsrc/a.rs:2:second\r\n";
+        let out = compress_with_options(input, &Options::default());
+        assert!(!out.contains('\r'));
+        assert!(out.contains("src/a.rs:"));
+        assert!(out.contains("1:first"));
+        assert!(out.contains("2:second"));
+    }
+
+    #[test]
+    fn fixture_never_grows_in_tokens_or_bytes() {
+        let out = compress_with_options(GREP, &Options::default());
+        assert!(tokens::estimate(&out) < tokens::estimate(GREP));
+        assert!(out.len() < GREP.len());
+        let empty = "";
+        assert_eq!(compress_with_options(empty, &Options::default()), empty);
     }
 }

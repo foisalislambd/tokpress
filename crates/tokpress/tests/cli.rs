@@ -21,6 +21,7 @@ const ANSI_LOG: &str = include_str!("fixtures/ansi_log.txt");
 const PYTEST: &str = include_str!("fixtures/pytest_output.txt");
 const GO_TEST: &str = include_str!("fixtures/go_test_output.txt");
 const JEST: &str = include_str!("fixtures/jest_output.txt");
+const GREP: &str = include_str!("fixtures/grep_output.txt");
 
 fn run(args: &[&str], input: &[u8]) -> Output {
     run_with(args, input, &[])
@@ -283,6 +284,54 @@ fn jest_report_keeps_failing_tests_and_error_details() {
     assert!(text.contains("passing test line(s) omitted"));
     assert!(!text.contains("✓ loads defaults"));
     assert!(text.len() < JEST.len(), "output must be smaller");
+}
+
+#[test]
+fn search_results_are_regrouped_and_keep_error_matches() {
+    let output = run(&["trim", "--stats"], GREP.as_bytes());
+    assert!(output.status.success());
+    let text = stdout(&output);
+
+    assert!(
+        stderr(&output).contains("kind=search"),
+        "{}",
+        stderr(&output)
+    );
+    // Consecutive matches from one file share a single path header.
+    assert!(text.contains("src/api.rs:"));
+    assert!(text.contains("12:use crate::client::Client;"));
+    assert!(text.contains("28:pub fn fetch_user(id: u64) -> ApiResult<User> {"));
+    assert!(text.contains("src/client.rs:"));
+    assert!(text.contains("7:pub struct Client {"));
+    assert!(!text.contains("src/client.rs:7:pub struct Client"));
+    // Diagnostic matches keep their full path and line.
+    assert!(text.contains("src/tests/api_test.rs:45:fn timeout_surfaces_error() {"));
+    assert!(text.contains("src/tests/api_test.rs:46:    let error = fetch_user(7).unwrap_err();"));
+    // Non-match diagnostics and status lines survive verbatim.
+    assert!(text.contains("grep: src/generated.rs: Permission denied"));
+    assert!(text.contains("Binary file src/assets/logo.png matches"));
+    assert!(text.len() < GREP.len(), "output must be smaller");
+}
+
+#[test]
+fn search_kind_can_be_forced_and_unknown_text_passes_through() {
+    let forced = run(&["trim", "--kind", "search"], GREP.as_bytes());
+    assert!(forced.status.success());
+    let text = stdout(&forced);
+    assert!(text.contains("src/api.rs:"));
+    assert!(text.contains("12:use crate::client::Client;"));
+    assert!(text.contains("src/tests/api_test.rs:46:    let error = fetch_user(7).unwrap_err();"));
+    assert!(text.len() < GREP.len());
+
+    let unknown = run(&["trim", "--kind", "search"], b"just a plain line\n");
+    assert!(unknown.status.success());
+    assert_eq!(stdout(&unknown), "just a plain line\n");
+
+    // A timestamped log must not be mistaken for `path:line:` matches.
+    let timestamps = b"2026-11-27T12:00:00Z ready\n2026-11-27T12:00:01Z done\n";
+    let log = run(&["trim", "--kind", "search"], timestamps);
+    assert!(log.status.success());
+    assert_eq!(log.stdout, timestamps);
 }
 
 #[test]

@@ -42,6 +42,11 @@ const CASES: &[Case] = &[
         min_saved_permille: 300,
     },
     Case {
+        name: "grep_output.txt",
+        text: include_str!("fixtures/grep_output.txt"),
+        min_saved_permille: 150,
+    },
+    Case {
         name: "git_diff.txt",
         text: include_str!("fixtures/git_diff.txt"),
         min_saved_permille: 100,
@@ -199,6 +204,19 @@ fn fixture_corpus_keeps_diagnostics_and_key_data() {
     assert!(jest
         .text
         .contains("Tests:       1 failed, 14 passed, 15 total"));
+
+    let grep = compress::compress(include_str!("fixtures/grep_output.txt"), &options);
+    assert_eq!(grep.kind, compress::Kind::Search);
+    assert!(grep.text.contains("src/api.rs:"));
+    assert!(grep
+        .text
+        .contains("src/tests/api_test.rs:46:    let error = fetch_user(7).unwrap_err();"));
+    assert!(grep
+        .text
+        .contains("grep: src/generated.rs: Permission denied"));
+    assert!(grep
+        .text
+        .contains("Binary file src/assets/logo.png matches"));
 
     let diff = compress::compress(include_str!("fixtures/git_diff.txt"), &options);
     assert!(diff.text.contains("+        config.validate()?;"));
