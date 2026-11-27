@@ -38,12 +38,7 @@ fn endpoint_for(path: &str) -> Endpoint {
 /// original bytes unchanged.
 #[cfg(test)]
 pub fn compress_request_body(path: &str, body: &str) -> Option<BodyCompression> {
-    compress_request_body_with_prune(
-        path,
-        body,
-        &PruneConfig::default(),
-        &CacheConfig::default(),
-    )
+    compress_request_body_with_prune(path, body, &PruneConfig::default(), &CacheConfig::default())
 }
 
 /// Like [`compress_request_body`], but also applies optional layer-2 pruning,
@@ -343,7 +338,11 @@ mod tests {
         assert!(body.text.len() < input.to_string().len());
     }
 
-    fn compress_with_cache(path: &str, input: Value, cache: &CacheConfig) -> Option<(Value, BodyCompression)> {
+    fn compress_with_cache(
+        path: &str,
+        input: Value,
+        cache: &CacheConfig,
+    ) -> Option<(Value, BodyCompression)> {
         let body = input.to_string();
         compress_request_body_with_prune(path, &body, &PruneConfig::default(), cache).map(
             |compressed| {
@@ -408,8 +407,8 @@ mod tests {
             protect_prefix_messages: 1,
             respect_cache_control: true,
         };
-        let (output, measurement) =
-            compress_with_cache("/v1/chat/completions", input, &cache).expect("later result shrinks");
+        let (output, measurement) = compress_with_cache("/v1/chat/completions", input, &cache)
+            .expect("later result shrinks");
         assert_eq!(measurement.protected_messages, 1);
         assert_eq!(output["messages"][0]["content"], CARGO);
         assert!(output["messages"][2]["content"]
@@ -453,10 +452,9 @@ mod tests {
                 .expect("turn two compresses");
 
         let prefix_one = serde_json::to_string(&compressed_one["messages"]).unwrap();
-        let prefix_two = serde_json::to_string(
-            &compressed_two["messages"].as_array().unwrap()[..turn_one_len],
-        )
-        .unwrap();
+        let prefix_two =
+            serde_json::to_string(&compressed_two["messages"].as_array().unwrap()[..turn_one_len])
+                .unwrap();
         assert_eq!(
             prefix_one, prefix_two,
             "the cached message prefix must be byte-identical between turns"
@@ -473,7 +471,16 @@ mod tests {
             .collect();
         assert_eq!(
             roles,
-            ["system", "user", "assistant", "tool", "assistant", "user", "assistant", "tool"]
+            [
+                "system",
+                "user",
+                "assistant",
+                "tool",
+                "assistant",
+                "user",
+                "assistant",
+                "tool"
+            ]
         );
     }
 
@@ -494,8 +501,10 @@ mod tests {
         let mut items = turn_one["input"].as_array().unwrap().clone();
         items.push(json!({"type": "message", "role": "assistant", "content": "retry"}));
         items.push(json!({"type": "message", "role": "user", "content": "again"}));
-        items.push(json!({"type": "function_call", "call_id": "call_2", "name": "shell",
-                          "arguments": "{\"command\":\"cargo test\"}"}));
+        items.push(
+            json!({"type": "function_call", "call_id": "call_2", "name": "shell",
+                          "arguments": "{\"command\":\"cargo test\"}"}),
+        );
         items.push(json!({"type": "function_call_output", "call_id": "call_2", "output": CARGO}));
         let turn_two = json!({"model": "gpt-5", "input": items});
 

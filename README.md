@@ -103,11 +103,29 @@ is too much diagnostic content the result is left untouched. The same environmen
 (`TOKPRESS_PRUNE`, `TOKPRESS_DEDUP_READS`, `TOKPRESS_KEEP_RECENT`,
 `TOKPRESS_PRUNE_MIN_BYTES`, `TOKPRESS_DEDUP_MIN_BYTES`, `TOKPRESS_MAX_KEPT_LINES`) are supported.
 
+### Cache-friendly prompt prefixes (layer 3)
+
+tokpress never reorders messages, tool definitions or other request fields, and serialisation is
+deterministic, so an untouched prefix serialises to the same bytes on every turn. By default the
+last Anthropic `cache_control` marker defines the cache boundary: every message up to and including
+that marker is left completely unchanged, and content after it may still be compressed. Use
+`--no-respect-cache-control` (or env `TOKPRESS_RESPECT_CACHE_CONTROL=0`) to allow rewriting inside
+the marked prefix. `--protect-prefix-messages <n>` (default 0; env
+`TOKPRESS_PROTECT_PREFIX_MESSAGES`) additionally keeps the first n messages/items verbatim for
+clients that delimit cache prefixes differently.
+
+Because pruning and dedup rewrite older turns, combining them with a cache boundary can reduce
+provider cache hits. A marker on a tool result therefore protects that result from pruning unless
+marker protection is explicitly disabled; markers themselves are always preserved on rewritten
+blocks. Tests assert byte-identical serialised message prefixes across turns for OpenAI chat,
+OpenAI Responses and Anthropic messages requests. Layer 3 is about cache stability, not additional
+token savings, so no new savings are claimed for it.
+
 Token estimates use a documented heuristic (ASCII ≈ 4 characters/token, non-ASCII one token
 per code point); an exact tokenizer may be added later.
 
-Status: M1 (CLI filter), M2 (OpenAI-compatible proxy), M3 (Anthropic-compatible proxy), and M4
-(conversation pruning + repeated-read dedup) complete. See [ROADMAP.md](ROADMAP.md) for the next
-cache-friendly ordering work.
+Status: M1 (CLI filter), M2 (OpenAI-compatible proxy), M3 (Anthropic-compatible proxy), M4
+(conversation pruning + repeated-read dedup) and M5 (cache-friendly ordering) complete. See
+[ROADMAP.md](ROADMAP.md) for the next stats/config/docs/benchmark work.
 
 License: Apache-2.0.

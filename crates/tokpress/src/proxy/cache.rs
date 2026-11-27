@@ -88,10 +88,7 @@ pub(crate) fn has_cache_control(value: &Value) -> bool {
     if object.contains_key("cache_control") {
         return true;
     }
-    object
-        .get("content")
-        .map(contains_marker)
-        .unwrap_or(false)
+    object.get("content").map(contains_marker).unwrap_or(false)
 }
 
 fn contains_marker(value: &Value) -> bool {

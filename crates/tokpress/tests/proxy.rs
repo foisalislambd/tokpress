@@ -303,6 +303,24 @@ fn start_proxy_with_prune(
     max_body_bytes: usize,
     prune: tokpress::proxy::PruneConfig,
 ) -> RunningProxy {
+    start_proxy_with_prune_and_cache(
+        upstream,
+        compress,
+        stats,
+        max_body_bytes,
+        prune,
+        tokpress::proxy::CacheConfig::default(),
+    )
+}
+
+fn start_proxy_with_prune_and_cache(
+    upstream: String,
+    compress: bool,
+    stats: bool,
+    max_body_bytes: usize,
+    prune: tokpress::proxy::PruneConfig,
+    cache: tokpress::proxy::CacheConfig,
+) -> RunningProxy {
     let logs = Arc::new(Mutex::new(Vec::new()));
     let sink = logs.clone();
     let config = ProxyConfig {
@@ -310,7 +328,7 @@ fn start_proxy_with_prune(
         upstream,
         compress,
         prune,
-        cache: tokpress::proxy::CacheConfig::default(),
+        cache,
         max_body_bytes,
         stats,
         logger: Some(Arc::new(move |line| {
@@ -1109,12 +1127,23 @@ fn anthropic_pruning_and_dedup_preserve_cache_markers_and_errors() {
         min_prune_bytes: 256,
         ..tokpress::proxy::PruneConfig::default()
     };
-    let proxy = start_proxy_with_prune(
+    // This test checks that pruning rewrites an old tool result while keeping
+    // its `cache_control` marker and error text. A marker on that result is
+    // also the layer-3 cache boundary, which by default protects the whole
+    // marked prefix from rewriting, so disable that protection here (the same
+    // opt-out as `--no-respect-cache-control`). Marker preservation is still
+    // asserted on the pruned block below.
+    let cache = tokpress::proxy::CacheConfig {
+        respect_cache_control: false,
+        ..tokpress::proxy::CacheConfig::default()
+    };
+    let proxy = start_proxy_with_prune_and_cache(
         format!("http://{mock_address}"),
         true,
         true,
         4 * 1024 * 1024,
         prune,
+        cache,
     );
     let body = json!({
         "model": "claude-test",

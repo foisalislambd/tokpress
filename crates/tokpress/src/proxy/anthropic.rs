@@ -17,12 +17,7 @@ use super::prune::{self, PruneConfig};
 /// in both estimated tokens and bytes. Callers then forward the original bytes.
 #[cfg(test)]
 pub(crate) fn compress_request_body(path: &str, body: &str) -> Option<BodyCompression> {
-    compress_request_body_with_prune(
-        path,
-        body,
-        &PruneConfig::default(),
-        &CacheConfig::default(),
-    )
+    compress_request_body_with_prune(path, body, &PruneConfig::default(), &CacheConfig::default())
 }
 
 /// Like [`compress_request_body`], but also applies optional layer-2 pruning,
@@ -282,16 +277,12 @@ mod tests {
 
     fn compress_with_cache(input: Value, cache: &CacheConfig) -> Option<(Value, BodyCompression)> {
         let body = input.to_string();
-        compress_request_body_with_prune(
-            "/v1/messages",
-            &body,
-            &PruneConfig::default(),
-            cache,
+        compress_request_body_with_prune("/v1/messages", &body, &PruneConfig::default(), cache).map(
+            |compressed| {
+                let output = serde_json::from_str(&compressed.text).expect("valid JSON");
+                (output, compressed)
+            },
         )
-        .map(|compressed| {
-            let output = serde_json::from_str(&compressed.text).expect("valid JSON");
-            (output, compressed)
-        })
     }
 
     fn tool_round(id: &str, result: &str) -> (Value, Value) {
@@ -460,10 +451,9 @@ mod tests {
             compress_with_cache(turn_two, &CacheConfig::default()).expect("turn two compresses");
 
         let prefix_one = serde_json::to_string(&compressed_one["messages"]).unwrap();
-        let prefix_two = serde_json::to_string(
-            &compressed_two["messages"].as_array().unwrap()[..turn_one_len],
-        )
-        .unwrap();
+        let prefix_two =
+            serde_json::to_string(&compressed_two["messages"].as_array().unwrap()[..turn_one_len])
+                .unwrap();
         assert_eq!(
             prefix_one, prefix_two,
             "the cached message prefix must be byte-identical between turns"

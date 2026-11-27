@@ -171,8 +171,9 @@ fn maybe_compress(
         return None;
     }
     let text = std::str::from_utf8(body).ok()?;
-    openai::compress_request_body_with_prune(url, text, &config.prune, &config.cache)
-        .or_else(|| anthropic::compress_request_body_with_prune(url, text, &config.prune, &config.cache))
+    openai::compress_request_body_with_prune(url, text, &config.prune, &config.cache).or_else(
+        || anthropic::compress_request_body_with_prune(url, text, &config.prune, &config.cache),
+    )
 }
 
 fn looks_like_json(headers: &[(String, String)]) -> bool {

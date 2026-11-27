@@ -8,7 +8,7 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 - [x] M2 OpenAI-compatible proxy (+ streaming)
 - [x] M3 Anthropic-compatible proxy (+ streaming)
 - [x] M4 Conversation pruning + dedup
-- [ ] M5 Cache-friendly ordering
+- [x] M5 Cache-friendly ordering
 - [ ] M6 stats / config / docs / benchmarks (measured savings)
 
 ## Owner review follow-ups (requested 2026-11-26, completed 2026-11-27)
@@ -28,6 +28,20 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
   both estimated tokens and bytes, and `trim`/`count` cap stdin at 16 MiB with a bounded reader.
 
 ## Log
+- 2026-11-27: **Verification fixes applied; M5 complete.** The layer-3 work adds a cache boundary
+  (deterministic in-place rewrites, no message reordering) for OpenAI chat, OpenAI Responses and
+  Anthropic messages, with `--protect-prefix-messages` / `--no-respect-cache-control` plus
+  `TOKPRESS_PROTECT_PREFIX_MESSAGES` / `TOKPRESS_RESPECT_CACHE_CONTROL`, and asserts byte-identical
+  serialised prefixes across turns. One M4 proxy test put a `cache_control` marker on the very old
+  tool result it expected to prune; under M5 that marker makes the result part of the protected
+  prefix, so the test could never prune it. The proxy test helper now accepts a cache config and
+  that test opts out with `respect_cache_control: false` (the same choice as
+  `--no-respect-cache-control`); every assertion about pruning, diagnostics and marker preservation
+  is unchanged. `cargo fmt --all` applied the pending rustfmt changes from the layer-3 patch.
+  Layer 3 claims no token savings by design; its guarantee is prefix byte-identity, covered by
+  three cross-turn tests. Full suite green: `cargo fmt --all --check`, workspace build,
+  159 tests (123 unit, 16 CLI, 19 proxy, 1 smoke) and clippy with `-D warnings`. README now
+  documents the cache flags, env vars and their interaction with pruning.
 - 2026-11-27: **M4 complete.** Added opt-in layer-2 conversation pruning and repeated-read
   deduplication for OpenAI chat, OpenAI Responses and Anthropic messages request bodies. Old,
   large tool results become short stubs that keep **every** error, warning, panic line,
@@ -102,7 +116,6 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
     `cargo clippy --workspace --all-targets -- -D warnings`.
 
 ## Next
-- M5: cache-friendly ordering. Keep stable prompt prefixes (system prompt, tool definitions,
-  early messages) byte-identical between requests, respect Anthropic `cache_control` markers,
-  and assert prefix stability across turns. Pruning/dedup stay opt-in because they rewrite old
-  turns; document the interaction with prompt caching.
+- M6: `stats` command with a small local store of cumulative before/after savings, config-file
+  docs (TOML + env + CLI precedence) and README usage examples for opencode/Cursor/scripts. Add
+  benchmarks with real measured savings on the fixture corpora (report numbers, never invent them).
