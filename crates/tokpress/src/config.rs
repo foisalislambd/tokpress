@@ -15,10 +15,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::compress::{Kind, Options};
-use crate::proxy::{CacheConfig, PruneConfig, ProxyConfig};
+use crate::proxy::{CacheConfig, ProxyConfig, PruneConfig};
 
 /// Parsed configuration file contents.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Config {
     /// Defaults for `tokpress trim`.
     pub trim: TrimConfig,
@@ -95,22 +95,12 @@ impl Default for ServeConfig {
 }
 
 /// Defaults for the local cumulative-stats store.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StatsConfig {
     /// Record measurements. `None` means "follow `--stats`".
     pub record: Option<bool>,
     /// Explicit store path (supports a leading `~/`).
     pub path: Option<PathBuf>,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            trim: TrimConfig::default(),
-            serve: ServeConfig::default(),
-            stats: StatsConfig::default(),
-        }
-    }
 }
 
 /// Parse configuration file `text`.
@@ -217,12 +207,8 @@ fn apply(
             })?;
         }
         ("trim", "strip_ansi") => config.trim.strip_ansi = bool_value(raw, line)?,
-        ("trim", "drop_passing_tests") => {
-            config.trim.drop_passing_tests = bool_value(raw, line)?
-        }
-        ("trim", "elide_diff_context") => {
-            config.trim.elide_diff_context = bool_value(raw, line)?
-        }
+        ("trim", "drop_passing_tests") => config.trim.drop_passing_tests = bool_value(raw, line)?,
+        ("trim", "elide_diff_context") => config.trim.elide_diff_context = bool_value(raw, line)?,
         ("trim", "drop_std_frames") => config.trim.drop_std_frames = bool_value(raw, line)?,
         ("trim", "collapse_repeats") => config.trim.collapse_repeats = bool_value(raw, line)?,
 
@@ -235,9 +221,7 @@ fn apply(
         ("serve", "stats") => config.serve.stats = bool_value(raw, line)?,
 
         ("serve.prune", "enabled") => config.serve.prune.enabled = bool_value(raw, line)?,
-        ("serve.prune", "dedup_reads") => {
-            config.serve.prune.dedup_reads = bool_value(raw, line)?
-        }
+        ("serve.prune", "dedup_reads") => config.serve.prune.dedup_reads = bool_value(raw, line)?,
         ("serve.prune", "keep_recent") => {
             config.serve.prune.keep_recent_results = usize_value(raw, line)?;
         }
@@ -338,9 +322,7 @@ fn string_value(raw: &str, line: usize) -> Result<String, String> {
                     None => return Err(format!("line {line}: trailing `\\` in string")),
                 },
                 '"' => {
-                    return Err(format!(
-                        "line {line}: unescaped `\"` inside a string"
-                    ));
+                    return Err(format!("line {line}: unescaped `\"` inside a string"));
                 }
                 other => output.push(other),
             }
@@ -376,9 +358,8 @@ fn bool_value(raw: &str, line: usize) -> Result<bool, String> {
 }
 
 fn usize_value(raw: &str, line: usize) -> Result<usize, String> {
-    raw.parse::<usize>().map_err(|_| {
-        format!("line {line}: expected a non-negative integer, found `{raw}`")
-    })
+    raw.parse::<usize>()
+        .map_err(|_| format!("line {line}: expected a non-negative integer, found `{raw}`"))
 }
 
 fn positive_usize(raw: &str, line: usize, name: &str) -> Result<usize, String> {
@@ -484,8 +465,12 @@ path = "~/tokpress-stats.jsonl"
 
     #[test]
     fn rejects_unknown_tables_keys_and_malformed_lines() {
-        assert!(parse("[wat]\nx = true\n").unwrap_err().contains("unknown table"));
-        assert!(parse("[trim]\nwat = true\n").unwrap_err().contains("unknown key"));
+        assert!(parse("[wat]\nx = true\n")
+            .unwrap_err()
+            .contains("unknown table"));
+        assert!(parse("[trim]\nwat = true\n")
+            .unwrap_err()
+            .contains("unknown key"));
         assert!(parse("kind = \"log\"\n")
             .unwrap_err()
             .contains("must be inside"));
@@ -535,6 +520,9 @@ path = "~/tokpress-stats.jsonl"
     #[test]
     fn expand_tilde_leaves_ordinary_paths_alone() {
         assert_eq!(expand_tilde("/tmp/x"), PathBuf::from("/tmp/x"));
-        assert_eq!(expand_tilde("relative.toml"), PathBuf::from("relative.toml"));
+        assert_eq!(
+            expand_tilde("relative.toml"),
+            PathBuf::from("relative.toml")
+        );
     }
 }

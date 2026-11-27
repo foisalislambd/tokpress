@@ -209,14 +209,6 @@ impl Totals {
         self.before_bytes = self.before_bytes.saturating_add(entry.before_bytes);
         self.after_bytes = self.after_bytes.saturating_add(entry.after_bytes);
     }
-
-    fn merge(&mut self, other: &Totals) {
-        self.requests += other.requests;
-        self.before_tokens = self.before_tokens.saturating_add(other.before_tokens);
-        self.after_tokens = self.after_tokens.saturating_add(other.after_tokens);
-        self.before_bytes = self.before_bytes.saturating_add(other.before_bytes);
-        self.after_bytes = self.after_bytes.saturating_add(other.after_bytes);
-    }
 }
 
 /// Totals for one compressor kind or proxy route.
@@ -271,7 +263,6 @@ impl Summary {
 
     /// Stable JSON report.
     pub fn to_json(&self, path: &Path) -> String {
-        let totals = totals_json(&self.totals);
         let trim = totals_json(&self.trim);
         let proxy = totals_json(&self.proxy);
         let kinds: Vec<Value> = self
@@ -399,10 +390,7 @@ mod tests {
 
     fn temp_dir() -> PathBuf {
         let id = NEXT.fetch_add(1, Ordering::SeqCst);
-        let dir = env::temp_dir().join(format!(
-            "tokpress-stats-unit-{}-{id}",
-            std::process::id()
-        ));
+        let dir = env::temp_dir().join(format!("tokpress-stats-unit-{}-{id}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("create temp dir");
         dir
@@ -424,7 +412,9 @@ mod tests {
     fn records_and_aggregates_entries() {
         let dir = temp_dir();
         let store = StatsStore::new(dir.join("nested").join("stats.jsonl"));
-        store.record(&entry(Source::Trim, "cargo", 100, 40)).unwrap();
+        store
+            .record(&entry(Source::Trim, "cargo", 100, 40))
+            .unwrap();
         store
             .record(&entry(Source::Proxy, "/v1/chat/completions", 200, 100))
             .unwrap();

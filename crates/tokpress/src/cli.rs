@@ -586,10 +586,7 @@ fn run_stats<W: Write, E: Write>(
         }
     };
     if args.json {
-        return write_text(
-            stdout,
-            &format!("{}\n", outcome.summary.to_json(&path)),
-        );
+        return write_text(stdout, &format!("{}\n", outcome.summary.to_json(&path)));
     }
 
     let summary = &outcome.summary;
@@ -632,10 +629,7 @@ fn run_stats<W: Write, E: Write>(
         }
     }
     if summary.skipped > 0 {
-        report.push_str(&format!(
-            "skipped: {} malformed line(s)\n",
-            summary.skipped
-        ));
+        report.push_str(&format!("skipped: {} malformed line(s)\n", summary.skipped));
     }
     write_text(stdout, &report)
 }
@@ -690,10 +684,7 @@ fn resolve_serve(args: &ServeArgs, config: &Config, env: &Env) -> ServeSettings 
         .clone()
         .or_else(|| env.upstream.clone())
         .unwrap_or_else(|| defaults.upstream.clone());
-    let compress = args
-        .compress
-        .or(env.compress)
-        .unwrap_or(defaults.compress);
+    let compress = args.compress.or(env.compress).unwrap_or(defaults.compress);
     let max_body_bytes = args
         .max_body_bytes
         .or(env.max_body_bytes)
@@ -1030,9 +1021,7 @@ fn env_count(name: &str) -> Result<Option<usize>, String> {
 
 fn env_positive_count(name: &str) -> Result<Option<usize>, String> {
     match env_count(name)? {
-        Some(0) => Err(format!(
-            "invalid {name} (expected a positive integer)"
-        )),
+        Some(0) => Err(format!("invalid {name} (expected a positive integer)")),
         value => Ok(value),
     }
 }
@@ -1428,21 +1417,21 @@ mod tests {
         assert!(!disabled);
         assert_eq!(rest, args(&["trim", "--stats"]));
 
-        let (path, disabled, rest) =
-            extract_config_arg(&args(&["--no-config", "trim"])).unwrap();
+        let (path, disabled, rest) = extract_config_arg(&args(&["--no-config", "trim"])).unwrap();
         assert!(path.is_none());
         assert!(disabled);
         assert_eq!(rest, args(&["trim"]));
 
         assert!(extract_config_arg(&args(&["trim", "--config"])).is_err());
-        assert!(
-            extract_config_arg(&args(&["--config", "a", "--no-config"])).is_err()
-        );
+        assert!(extract_config_arg(&args(&["--config", "a", "--no-config"])).is_err());
     }
 
     #[test]
     fn help_does_not_fail_on_a_missing_config_file() {
-        let (code, out, _) = execute(&["--config", "/definitely/missing/tokpress.toml", "--help"], b"");
+        let (code, out, _) = execute(
+            &["--config", "/definitely/missing/tokpress.toml", "--help"],
+            b"",
+        );
         assert_eq!(code, 0);
         assert!(String::from_utf8_lossy(&out).contains("USAGE"));
     }
@@ -1542,10 +1531,8 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let id = NEXT.fetch_add(1, Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!(
-            "tokpress-cli-unit-{}-{id}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("tokpress-cli-unit-{}-{id}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create temp dir");
         dir
@@ -1573,8 +1560,7 @@ mod tests {
 
         let (code, out, err) = execute(&["--config", config_arg, "stats", "--json"], b"");
         assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
-        let report: serde_json::Value =
-            serde_json::from_slice(&out).expect("stats JSON report");
+        let report: serde_json::Value = serde_json::from_slice(&out).expect("stats JSON report");
         assert_eq!(report["requests"], 1);
         assert_eq!(report["trim"]["requests"], 1);
         assert!(report["before_tokens"].as_u64().unwrap() > 0);
