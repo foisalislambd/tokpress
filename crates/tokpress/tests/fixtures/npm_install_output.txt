@@ -1,0 +1,45 @@
+npm http fetch GET 200 https://registry.npmjs.org/typescript 45ms (cache miss)
+npm http fetch GET 200 https://registry.npmjs.org/eslint 38ms (cache miss)
+npm http fetch GET 200 https://registry.npmjs.org/vitest 61ms (cache miss)
+npm http fetch GET 200 https://registry.npmjs.org/prettier 29ms (cache hit)
+npm http fetch GET 200 https://registry.npmjs.org/@types%2fnode 52ms (cache miss)
+npm http fetch GET 200 https://registry.npmjs.org/@typescript-eslint%2fparser 70ms (cache miss)
+npm http fetch GET 200 https://registry.npmjs.org/@typescript-eslint%2feslint-plugin 66ms (cache miss)
+npm http fetch GET 200 https://registry.npmjs.org/rollup 41ms (cache hit)
+npm http fetch GET 200 https://registry.npmjs.org/vite 47ms (cache miss)
+npm http fetch GET 200 https://registry.npmjs.org/postcss 33ms (cache hit)
+npm http fetch GET 200 https://registry.npmjs.org/tailwindcss 58ms (cache miss)
+npm http fetch GET 200 https://registry.npmjs.org/jsdom 44ms (cache miss)
+npm http fetch GET 200 https://registry.npmjs.org/happy-dom 39ms (cache hit)
+npm http fetch GET 200 https://registry.npmjs.org/tsx 36ms (cache miss)
+npm timing idealTree Completed in 312ms
+npm timing reifyNode:node_modules/react Completed in 87ms
+npm timing reifyNode:node_modules/react-dom Completed in 64ms
+npm timing reifyNode:node_modules/zod Completed in 41ms
+npm sill idealTree buildDeps
+npm sill placeDep ROOT esbuild@0.21.5 OK for: vite@5.4.0 want: ^0.21.3
+npm sill placeDep ROOT rollup@4.18.0 OK for: vite@5.4.0 want: ^4.18.0
+⸨⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⸩ ⠋ reify:typescript: timing reifyNode:node_modules/typescript
+⠙ idealTree:app: sill idealTree buildDeps
+⠹ reify:esbuild: timing reifyNode:node_modules/esbuild Completed in 22ms
+npm warn deprecated inflight@1.0.6: This module is not supported, and leaks memory.
+npm warn deprecated glob@7.2.3: Glob versions prior to v9 are no longer supported
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: 'vite@5.4.0',
+npm warn EBADENGINE   required: { node: '^18.0.0 || >=20.0.0' },
+npm warn EBADENGINE   current: { node: 'v16.20.2', npm: '8.19.4' }
+npm warn EBADENGINE }
+npm WARN optional SKIPPING OPTIONAL DEPENDENCY: fsevents@2.3.3 (node_modules/fsevents):
+npm WARN notsup SKIPPING OPTIONAL DEPENDENCY: Unsupported platform for fsevents@2.3.3: wanted {"os":"darwin"} (current: {"os":"linux"})
+
+added 128 packages, and audited 129 packages in 6s
+
+12 packages are looking for funding
+  run `npm fund` for details
+
+found 0 vulnerabilities
+npm notice
+npm notice New minor version of npm available! 10.8.0 -> 10.9.1
+npm notice Changelog: https://github.com/npm/cli/releases/tag/v10.9.1
+npm notice To update run: npm install -g npm@10.9.1
+npm notice

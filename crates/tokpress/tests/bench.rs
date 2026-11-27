@@ -47,6 +47,16 @@ const CASES: &[Case] = &[
         min_saved_permille: 150,
     },
     Case {
+        name: "npm_install_output.txt",
+        text: include_str!("fixtures/npm_install_output.txt"),
+        min_saved_permille: 600,
+    },
+    Case {
+        name: "pip_install_output.txt",
+        text: include_str!("fixtures/pip_install_output.txt"),
+        min_saved_permille: 450,
+    },
+    Case {
         name: "git_diff.txt",
         text: include_str!("fixtures/git_diff.txt"),
         min_saved_permille: 100,
@@ -148,8 +158,8 @@ fn fixture_corpus_measures_real_savings_without_growing() {
         .checked_div(total_before_tokens)
         .unwrap_or(0);
     assert!(
-        total_saved_permille >= 200,
-        "corpus saved {}.{}% tokens, expected at least 20.0%",
+        total_saved_permille >= 300,
+        "corpus saved {}.{}% tokens, expected at least 30.0%",
         total_saved_permille / 10,
         total_saved_permille % 10
     );
@@ -217,6 +227,42 @@ fn fixture_corpus_keeps_diagnostics_and_key_data() {
     assert!(grep
         .text
         .contains("Binary file src/assets/logo.png matches"));
+
+    let npm_fixture = include_str!("fixtures/npm_install_output.txt");
+    let npm = compress::compress(npm_fixture, &options);
+    assert_eq!(npm.kind, compress::Kind::Install);
+    assert!(npm.text.contains(
+        "npm warn deprecated inflight@1.0.6: This module is not supported, and leaks memory."
+    ));
+    assert!(npm
+        .text
+        .contains("npm warn EBADENGINE   package: 'vite@5.4.0',"));
+    assert!(npm.text.contains(
+        "npm WARN notsup SKIPPING OPTIONAL DEPENDENCY: Unsupported platform for fsevents@2.3.3"
+    ));
+    assert!(npm
+        .text
+        .contains("added 128 packages, and audited 129 packages in 6s"));
+    assert!(npm.text.contains("found 0 vulnerabilities"));
+    for line in npm_fixture
+        .lines()
+        .filter(|line| line.contains("npm warn") || line.contains("npm WARN"))
+    {
+        assert!(npm.text.contains(line), "lost npm warning: {line}");
+    }
+
+    let pip = compress::compress(include_str!("fixtures/pip_install_output.txt"), &options);
+    assert_eq!(pip.kind, compress::Kind::Install);
+    assert!(pip.text.contains("Collecting requests==2.31.0"));
+    assert!(pip
+        .text
+        .contains("Found existing installation: requests 2.30.0"));
+    assert!(pip.text.contains(
+        "Successfully installed certifi-2024.2.2 charset-normalizer-3.3.2 idna-3.6 pandas-2.2.0 python-dateutil-2.9.0 requests-2.31.0 urllib3-2.2.1"
+    ));
+    assert!(pip
+        .text
+        .contains("WARNING: Running pip as the 'root' user can result in broken permissions"));
 
     let diff = compress::compress(include_str!("fixtures/git_diff.txt"), &options);
     assert!(diff.text.contains("+        config.validate()?;"));
