@@ -202,7 +202,7 @@ fn apply(
             let value = string_value(raw, line)?;
             config.trim.kind = Kind::parse(&value).ok_or_else(|| {
                 format!(
-                    "line {line}: invalid trim.kind `{value}` (expected auto, cargo, diff, json, stacktrace or log)"
+                    "line {line}: invalid trim.kind `{value}` (expected auto, cargo, test, diff, json, stacktrace or log)"
                 )
             })?;
         }
@@ -506,6 +506,13 @@ path = "~/tokpress-stats.jsonl"
         assert!(parse("[trim]\nkind = \"a\\q\"\n")
             .unwrap_err()
             .contains("unsupported escape"));
+    }
+
+    #[test]
+    fn accepts_the_test_runner_kind() {
+        let config = parse("[trim]\nkind = \"test\"\n").unwrap();
+        assert_eq!(config.trim.kind, Kind::Test);
+        assert_eq!(config.trim.options().kind, Kind::Test);
     }
 
     #[test]

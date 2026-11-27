@@ -15,9 +15,10 @@ Layers:
 ## CLI (available now)
 
 ```sh
-# Compress whatever a tool printed. Auto-detects cargo output, diffs, JSON,
-# Rust/Python stack traces, and generic logs.
+# Compress whatever a tool printed. Auto-detects cargo output, pytest / go test /
+# Jest reports, diffs, JSON, Rust/Python stack traces, and generic logs.
 cargo test 2>&1 | tokpress trim
+pytest 2>&1 | tokpress trim --kind test
 git diff | tokpress trim --kind diff
 curl -s localhost:8080/api | tokpress trim --kind json
 
@@ -35,10 +36,12 @@ tokpress trim --kind stacktrace --no-drop-std-frames < backtrace.txt
 tokpress trim --kind log --no-collapse-repeats < repeated.log
 ```
 
-By default, `trim` strips ANSI escapes, drops passing test lines, elides long unchanged diff
-context, drops standard-library stack frames, and collapses consecutive repeated lines. Each
-lossy category has an independent opt-out flag shown above; error and diagnostic retention
-checks remain active in every configuration.
+By default, `trim` strips ANSI escapes, drops passing test lines (cargo, pytest, `go test`,
+Jest/Vitest), elides long unchanged diff context, drops standard-library stack frames, and
+collapses consecutive repeated lines. Each lossy category has an independent opt-out flag shown
+above; error and diagnostic retention checks remain active in every configuration. Test reports
+keep every `FAILED`/`FAIL`/`✕` line, exception or error message, `file:line` location, stack frame
+and result summary, and replace the removed passes with a counted marker.
 
 `trim` never makes output larger in estimated tokens or bytes: if compression cannot help (or
 the input is malformed, unknown, or not UTF-8), the original text is passed through unchanged.
@@ -167,7 +170,7 @@ order:
 recording independently of `--stats`, which only prints a line to stderr.
 
 `stats --source trim|proxy`, `--kind <kind>` and `--since <duration>` filter entries before
-aggregation; a kind is an exact compressor kind (`cargo`, `diff`, `json`, `stacktrace`, `log`,
+aggregation; a kind is an exact compressor kind (`cargo`, `test`, `diff`, `json`, `stacktrace`, `log`,
 `auto`) or request route (`/v1/chat/completions`, `/v1/responses`, `/v1/messages`). A duration is a
 non-negative number of seconds with an optional `s`/`m`/`h`/`d`/`w` suffix (`90s`, `2h`, `7d`),
 meaning "recorded at or after now minus that window". Filters can be combined, apply to the text,
@@ -261,6 +264,9 @@ includes two inputs that layer 1 deliberately cannot shrink, so the total is not
 | --- | --- | ---: | ---: | ---: | ---: |
 | `cargo_test_output.txt` | cargo | 455 → 349 | 23.3% | 1820 → 1395 | 23.4% |
 | `cargo_test_embedded_diff.txt` | cargo | 464 → 408 | 12.1% | 1856 → 1629 | 12.2% |
+| `pytest_output.txt` | test | 494 → 393 | 20.4% | 1974 → 1569 | 20.5% |
+| `go_test_output.txt` | test | 117 → 80 | 31.6% | 468 → 317 | 32.3% |
+| `jest_output.txt` | test | 277 → 168 | 39.4% | 1090 → 669 | 38.6% |
 | `git_diff.txt` | diff | 365 → 309 | 15.3% | 1457 → 1234 | 15.3% |
 | `rust_backtrace.txt` | stacktrace | 200 → 100 | 50.0% | 799 → 400 | 49.9% |
 | `python_traceback.txt` | stacktrace | 173 → 78 | 54.9% | 691 → 311 | 55.0% |
@@ -269,7 +275,7 @@ includes two inputs that layer 1 deliberately cannot shrink, so the total is not
 | `pretty.json` | json | 59 → 44 | 25.4% | 233 → 175 | 24.9% |
 | `invalid.json` | log (unchanged) | 15 → 15 | 0.0% | 60 → 60 | 0.0% |
 | `repeated_file_read.txt` | log (unchanged) | 479 → 479 | 0.0% | 1913 → 1913 | 0.0% |
-| **Total** | | **2400 → 1914** | **20.3%** | **9587 → 7642** | **20.3%** |
+| **Total** | | **3288 → 2555** | **22.3%** | **13119 → 10197** | **22.3%** |
 
 Layer-2 pruning and repeated-read deduplication are measured separately in the M4 notes in
 [ROADMAP.md](ROADMAP.md); layer 3 intentionally claims no token savings, only byte-identical
@@ -277,6 +283,7 @@ prefixes.
 
 Status: M1 (CLI filter), M2 (OpenAI-compatible proxy), M3 (Anthropic-compatible proxy), M4
 (conversation pruning + repeated-read dedup), M5 (cache-friendly ordering) and M6 (stats, config
-docs, client usage, measured benchmark) complete.
+docs, client usage, measured benchmark) complete. Layer 1 additionally handles pytest, `go test`
+and Jest/Vitest reports (the `test` compressor), with the savings measured in the table above.
 
 License: Apache-2.0.

@@ -116,6 +116,16 @@ fn is_stack_frame_line(line: &str) -> bool {
 /// heuristic: errors, warnings, panics, failures and similar signals.
 pub fn is_error_like(line: &str) -> bool {
     let lower = line.to_ascii_lowercase();
+    let t = lower.trim();
+    // Test runners use these uppercase markers instead of the words "error"
+    // or "failed". Pruning stubs and every compressor must keep them too.
+    if t == "fail"
+        || t.starts_with("fail\t")
+        || t.starts_with("fail ")
+        || t.starts_with("--- fail:")
+    {
+        return true;
+    }
     const SIGNALS: &[&str] = &[
         "error",
         "warning",
@@ -131,6 +141,8 @@ pub fn is_error_like(line: &str) -> bool {
         "abort",
         "segfault",
         "overflow",
+        "✕",
+        "×",
     ];
     SIGNALS.iter().any(|signal| lower.contains(signal))
 }
@@ -200,6 +212,9 @@ mod tests {
             "   2: demo::main",
             "             at ./src/main.rs:10:5",
             "  File \"/home/dev/app/main.py\", line 10, in <module>",
+            "--- FAIL: TestServerStart (0.02s)",
+            "FAIL\texample.com/app\t0.05s",
+            "  ✕ surfaces timeout error (18 ms)",
         ] {
             let input = owned(&[line, line, line]);
             assert_eq!(collapse_repeats(input.clone(), 3), input, "{line}");
@@ -211,6 +226,9 @@ mod tests {
         assert!(is_error_like("error: nope"));
         assert!(is_error_like("thread 'main' PANICKED"));
         assert!(is_error_like("test result: FAILED"));
+        assert!(is_error_like("FAIL\texample.com/app\t0.05s"));
+        assert!(is_error_like("--- FAIL: TestServerStart (0.02s)"));
+        assert!(is_error_like("  ✕ surfaces timeout error"));
         assert!(!is_error_like("Compiling serde v1.0.0"));
     }
 }

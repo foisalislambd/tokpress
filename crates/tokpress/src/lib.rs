@@ -3,8 +3,8 @@
 //! This crate implements the CLI filter (M1), OpenAI-compatible proxy (M2), and
 //! Anthropic-compatible proxy (M3):
 //!
-//! * [`compress`] holds the tool-output compressors (cargo/test logs, diffs,
-//!   JSON, stack traces, generic logs, ANSI noise).
+//! * [`compress`] holds the tool-output compressors (cargo and other test
+//!   runner logs, diffs, JSON, stack traces, generic logs, ANSI noise).
 //! * [`tokens`] holds the documented token estimator.
 //! * [`config`] loads optional TOML defaults (file < env < CLI).
 //! * [`stats`] stores and aggregates cumulative savings for `tokpress stats`.

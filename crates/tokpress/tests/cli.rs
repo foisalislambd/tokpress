@@ -18,6 +18,9 @@ const LOG: &str = include_str!("fixtures/repeated_log.txt");
 const JSON: &str = include_str!("fixtures/pretty.json");
 const INVALID_JSON: &str = include_str!("fixtures/invalid.json");
 const ANSI_LOG: &str = include_str!("fixtures/ansi_log.txt");
+const PYTEST: &str = include_str!("fixtures/pytest_output.txt");
+const GO_TEST: &str = include_str!("fixtures/go_test_output.txt");
+const JEST: &str = include_str!("fixtures/jest_output.txt");
 
 fn run(args: &[&str], input: &[u8]) -> Output {
     run_with(args, input, &[])
@@ -224,6 +227,79 @@ fn python_traceback_keeps_user_frames_and_exception() {
         text.len() < PYTHON_TRACEBACK.len(),
         "output must be smaller"
     );
+}
+
+#[test]
+fn pytest_report_keeps_failures_errors_and_locations() {
+    let output = run(&["trim", "--stats"], PYTEST.as_bytes());
+    assert!(output.status.success());
+    let text = stdout(&output);
+    let stats = stderr(&output);
+
+    assert!(stats.contains("kind=test"), "{stats}");
+    assert!(text.contains("FAILED tests/test_api.py::test_timeout"));
+    assert!(text.contains("ERROR tests/test_api.py::test_invalid_json"));
+    assert!(text.contains("tests/test_api.py:42: in test_timeout"));
+    assert!(text.contains("/home/dev/app/client.py:42: in fetch_user"));
+    assert!(text.contains("requests.exceptions.ReadTimeout: HTTPConnectionPool"));
+    assert!(text.contains("json.decoder.JSONDecodeError: Expecting value"));
+    assert!(text.contains("2 failed, 1 error, 3 passed in 1.23s"));
+    assert!(text.contains("passing test line(s) omitted"));
+    assert!(!text.contains("test_health PASSED"));
+    assert!(text.len() < PYTEST.len(), "output must be smaller");
+}
+
+#[test]
+fn go_test_report_keeps_failure_details_and_package_summary() {
+    let output = run(&["trim", "--stats"], GO_TEST.as_bytes());
+    assert!(output.status.success());
+    let text = stdout(&output);
+
+    assert!(stderr(&output).contains("kind=test"));
+    assert!(text.contains("--- FAIL: TestServerStart (0.02s)"));
+    assert!(text.contains("server_test.go:58: listen tcp 127.0.0.1:8080"));
+    assert!(text.contains("--- FAIL: TestRenderTemplate (0.00s)"));
+    assert!(text.contains("render_test.go:104: expected \"hello\", got \"\""));
+    assert!(text.contains("FAIL\texample.com/app\t0.05s"));
+    assert!(text.contains("passing test line(s) omitted"));
+    assert!(!text.contains("--- PASS: TestParseConfig"));
+    assert!(!text.contains("=== RUN   TestRetryBudget"));
+    assert!(text.len() < GO_TEST.len(), "output must be smaller");
+}
+
+#[test]
+fn jest_report_keeps_failing_tests_and_error_details() {
+    let output = run(&["trim"], JEST.as_bytes());
+    assert!(output.status.success());
+    let text = stdout(&output);
+
+    assert!(text.contains("FAIL  src/api.test.js"));
+    assert!(text.contains("✕ surfaces timeout error (18 ms)"));
+    assert!(text.contains("Error: connect ETIMEDOUT 10.0.0.4:5432"));
+    assert!(text.contains("/home/dev/app/src/api.js:42:15"));
+    assert!(text.contains("Expected: 200"));
+    assert!(text.contains("Received: 504"));
+    assert!(text.contains("Tests:       1 failed, 14 passed, 15 total"));
+    assert!(text.contains("passing test line(s) omitted"));
+    assert!(!text.contains("✓ loads defaults"));
+    assert!(text.len() < JEST.len(), "output must be smaller");
+}
+
+#[test]
+fn test_runner_kind_can_be_forced_and_passes_can_be_kept() {
+    let kept = run(
+        &["trim", "--kind", "test", "--no-drop-passing-tests"],
+        PYTEST.as_bytes(),
+    );
+    assert!(kept.status.success());
+    let text = stdout(&kept);
+    assert!(text.contains("test_health PASSED"));
+    assert!(text.contains("test_default_port PASSED"));
+    assert!(text.contains("FAILED tests/test_api.py::test_timeout"));
+
+    let unknown = run(&["trim", "--kind", "test"], b"just a plain line\n");
+    assert!(unknown.status.success());
+    assert_eq!(stdout(&unknown), "just a plain line\n");
 }
 
 #[test]

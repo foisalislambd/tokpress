@@ -27,6 +27,21 @@ const CASES: &[Case] = &[
         min_saved_permille: 100,
     },
     Case {
+        name: "pytest_output.txt",
+        text: include_str!("fixtures/pytest_output.txt"),
+        min_saved_permille: 150,
+    },
+    Case {
+        name: "go_test_output.txt",
+        text: include_str!("fixtures/go_test_output.txt"),
+        min_saved_permille: 250,
+    },
+    Case {
+        name: "jest_output.txt",
+        text: include_str!("fixtures/jest_output.txt"),
+        min_saved_permille: 300,
+    },
+    Case {
         name: "git_diff.txt",
         text: include_str!("fixtures/git_diff.txt"),
         min_saved_permille: 100,
@@ -128,8 +143,8 @@ fn fixture_corpus_measures_real_savings_without_growing() {
         .checked_div(total_before_tokens)
         .unwrap_or(0);
     assert!(
-        total_saved_permille >= 150,
-        "corpus saved {}.{}% tokens, expected at least 15.0%",
+        total_saved_permille >= 200,
+        "corpus saved {}.{}% tokens, expected at least 20.0%",
         total_saved_permille / 10,
         total_saved_permille % 10
     );
@@ -157,6 +172,33 @@ fn fixture_corpus_keeps_diagnostics_and_key_data() {
     assert!(embedded.text.contains("error[E0308]: mismatched types"));
     assert!(embedded.text.contains(" --> src/x.rs:42:13"));
     assert!(embedded.text.contains("tests::snapshot_matches ... FAILED"));
+
+    let pytest = compress::compress(include_str!("fixtures/pytest_output.txt"), &options);
+    assert!(pytest
+        .text
+        .contains("FAILED tests/test_api.py::test_timeout - ReadTimeout: Read timed out"));
+    assert!(pytest
+        .text
+        .contains("json.decoder.JSONDecodeError: Expecting value"));
+    assert!(pytest
+        .text
+        .contains("tests/test_api.py:42: in test_timeout"));
+    assert!(pytest.text.contains("2 failed, 1 error, 3 passed in 1.23s"));
+
+    let go = compress::compress(include_str!("fixtures/go_test_output.txt"), &options);
+    assert!(go.text.contains("--- FAIL: TestServerStart (0.02s)"));
+    assert!(go
+        .text
+        .contains("server_test.go:58: listen tcp 127.0.0.1:8080"));
+    assert!(go.text.contains("FAIL\texample.com/app\t0.05s"));
+
+    let jest = compress::compress(include_str!("fixtures/jest_output.txt"), &options);
+    assert!(jest.text.contains("✕ surfaces timeout error (18 ms)"));
+    assert!(jest.text.contains("Error: connect ETIMEDOUT 10.0.0.4:5432"));
+    assert!(jest.text.contains("/home/dev/app/src/api.js:42:15"));
+    assert!(jest
+        .text
+        .contains("Tests:       1 failed, 14 passed, 15 total"));
 
     let diff = compress::compress(include_str!("fixtures/git_diff.txt"), &options);
     assert!(diff.text.contains("+        config.validate()?;"));
