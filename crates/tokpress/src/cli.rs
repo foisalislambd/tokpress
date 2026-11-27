@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::compress::{self, Kind, Options};
 use crate::config::{self, Config};
 use crate::proxy::{self, CacheConfig, Proxy, ProxyConfig, PruneConfig};
+use crate::setup::{self, SetupOptions, UninstallOptions};
 use crate::stats::{self, Source, StatsEntry, StatsFilter, StatsStore};
 use crate::tokens;
 use crate::VERSION;
@@ -18,6 +19,11 @@ const MAX_STDIN_BYTES: usize = 16 * 1024 * 1024;
 
 const USAGE: &str = "\
 USAGE:
+  tokpress setup [--listen <addr>] [--no-env] [--no-tools] [--no-start]
+                 [--no-commands] | --undo
+  tokpress uninstall [--no-stop] [--no-commands]
+  tokpress doctor [--listen <addr>] [--no-commands]
+  tokpress install [--listen <addr>] [--no-start] [--no-commands]
   tokpress trim [--kind <kind>] [--no-ansi] [--stats] [--record|--no-record]
   tokpress count [--json]
   tokpress serve [--listen <addr>] [--upstream <url>] [--no-compress]
@@ -35,10 +41,30 @@ GLOBAL OPTIONS:
   --no-config      Do not read a config file.
 
 COMMANDS:
+  setup   One command: install the background service, set base-URL env vars,
+          and configure opencode, Claude Code, Cline, Continue and Aider.
+          `--undo` restores everything.
+  uninstall
+          Stop and remove the service, unset tokpress env vars, and restore
+          every backed-up tool config exactly.
+  doctor  Show binary, service state, listen address, env vars, tool configs
+          and a local health check. Never prints keys or tokens.
+  install Only install or enable the persistent background service.
   trim    Read stdin, write compressed text to stdout.
   count   Read stdin, print the estimated token count.
-  serve   Run the local OpenAI/Anthropic-compatible HTTP proxy.
+  serve   Run the local OpenAI/Anthropic-compatible HTTP proxy in the
+          foreground (the service runs this for you).
   stats   Show cumulative token/byte savings from the local store.
+
+SETUP OPTIONS:
+  --listen <addr>  Address the service and generated URLs use (default
+                   127.0.0.1:8787; config [serve] listen).
+  --no-env         Do not write OPENAI_BASE_URL / ANTHROPIC_BASE_URL / etc.
+  --no-tools       Do not touch opencode, Claude Code, Cline, Continue, Aider.
+  --no-start       Write the service and configs, but do not start the service.
+  --no-commands    Never run systemctl/launchctl (also env
+                   TOKPRESS_SETUP_NO_COMMANDS=1). Files are still written.
+  --undo           Same as `tokpress uninstall`.
 
 TRIM OPTIONS:
   --kind <kind>   Force a compressor: auto, cargo, test, search, install, diff,
@@ -134,6 +160,10 @@ TOKEN ESTIMATE:
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
+    Setup(SetupArgs),
+    Uninstall(UninstallArgs),
+    Doctor(DoctorArgs),
+    Install(InstallArgs),
     Trim(TrimArgs),
     Count(CountArgs),
     Serve(ServeArgs),
@@ -206,6 +236,35 @@ struct ServeArgs {
     record: Option<bool>,
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+struct SetupArgs {
+    listen: Option<String>,
+    env: Option<bool>,
+    tools: Option<bool>,
+    start: Option<bool>,
+    no_commands: bool,
+    undo: bool,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct UninstallArgs {
+    stop: Option<bool>,
+    no_commands: bool,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct DoctorArgs {
+    listen: Option<String>,
+    no_commands: bool,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct InstallArgs {
+    listen: Option<String>,
+    start: Option<bool>,
+    no_commands: bool,
+}
+
 /// Environment-variable defaults, read once per command.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Env {
@@ -272,6 +331,7 @@ struct TrimSettings {
 struct ServeSettings {
     listen: String,
     upstream: String,
+    routes: Vec<proxy::Route>,
     compress: bool,
     prune: PruneConfig,
     cache: CacheConfig,
@@ -311,6 +371,10 @@ pub fn run<R: Read, W: Write, E: Write>(
     match parse(&args) {
         Ok(Command::Help) => write_text(stdout, &help_text()),
         Ok(Command::Version) => write_text(stdout, &format!("tokpress {VERSION}\n")),
+        Ok(Command::Setup(args)) => run_setup(&args, &config, stdout, stderr),
+        Ok(Command::Uninstall(args)) => run_uninstall(&args, stdout, stderr),
+        Ok(Command::Doctor(args)) => run_doctor(&args, &config, stdout, stderr),
+        Ok(Command::Install(args)) => run_install(&args, &config, stdout, stderr),
         Ok(Command::Trim(args)) => run_trim(&args, &config, stdin, stdout, stderr),
         Ok(Command::Count(args)) => run_count(&args, stdin, stdout, stderr),
         Ok(Command::Serve(args)) => run_serve(&args, &config, stderr),
@@ -383,6 +447,139 @@ fn extract_config_arg(args: &[String]) -> Result<(Option<String>, bool, Vec<Stri
         return Err("--config and --no-config cannot be used together".to_string());
     }
     Ok((path, disabled, rest))
+}
+
+fn run_setup<W: Write, E: Write>(
+    args: &SetupArgs,
+    config: &Config,
+    stdout: &mut W,
+    stderr: &mut E,
+) -> i32 {
+    if args.undo {
+        return run_uninstall(
+            &UninstallArgs {
+                stop: Some(true),
+                no_commands: args.no_commands,
+            },
+            stdout,
+            stderr,
+        );
+    }
+    let listen = args
+        .listen
+        .clone()
+        .unwrap_or_else(|| config.serve.listen.clone());
+    let options = SetupOptions {
+        listen,
+        env: args.env.unwrap_or(true),
+        tools: args.tools.unwrap_or(true),
+        start_service: args.start.unwrap_or(true),
+        no_commands: args.no_commands,
+    };
+    match setup::setup(&options) {
+        Ok(outcome) => {
+            report_outcome("setup", &outcome, stdout, stderr);
+            0
+        }
+        Err(message) => {
+            let _ = writeln!(stderr, "error: setup failed: {message}");
+            1
+        }
+    }
+}
+
+fn run_uninstall<W: Write, E: Write>(args: &UninstallArgs, stdout: &mut W, stderr: &mut E) -> i32 {
+    let options = UninstallOptions {
+        stop_service: args.stop.unwrap_or(true),
+        no_commands: args.no_commands,
+    };
+    match setup::uninstall(&options) {
+        Ok(outcome) => {
+            if outcome.was_installed {
+                report_outcome("uninstall", &outcome, stdout, stderr);
+            } else {
+                let _ = writeln!(stdout, "tokpress uninstall: nothing to remove");
+            }
+            0
+        }
+        Err(message) => {
+            let _ = writeln!(stderr, "error: uninstall failed: {message}");
+            1
+        }
+    }
+}
+
+fn run_doctor<W: Write, E: Write>(
+    args: &DoctorArgs,
+    config: &Config,
+    stdout: &mut W,
+    stderr: &mut E,
+) -> i32 {
+    let listen = args
+        .listen
+        .clone()
+        .unwrap_or_else(|| config.serve.listen.clone());
+    match setup::doctor(&listen, args.no_commands) {
+        Ok(report) => write_text(stdout, &report),
+        Err(message) => {
+            let _ = writeln!(stderr, "error: doctor failed: {message}");
+            1
+        }
+    }
+}
+
+fn run_install<W: Write, E: Write>(
+    args: &InstallArgs,
+    config: &Config,
+    stdout: &mut W,
+    stderr: &mut E,
+) -> i32 {
+    let listen = args
+        .listen
+        .clone()
+        .unwrap_or_else(|| config.serve.listen.clone());
+    match setup::install_service(&listen, args.start.unwrap_or(true), args.no_commands) {
+        Ok(outcome) => {
+            report_outcome("install", &outcome, stdout, stderr);
+            0
+        }
+        Err(message) => {
+            let _ = writeln!(stderr, "error: install failed: {message}");
+            1
+        }
+    }
+}
+
+fn report_outcome<W: Write, E: Write>(
+    verb: &str,
+    outcome: &setup::SetupOutcome,
+    stdout: &mut W,
+    stderr: &mut E,
+) {
+    if outcome.changed.is_empty() {
+        let _ = writeln!(
+            stdout,
+            "tokpress {verb}: already up to date (nothing changed)"
+        );
+    } else {
+        let action = if verb == "uninstall" {
+            "restored"
+        } else {
+            "wrote"
+        };
+        for path in &outcome.changed {
+            let _ = writeln!(stdout, "tokpress {verb}: {action} {path}");
+        }
+    }
+    for warning in &outcome.warnings {
+        let _ = writeln!(stderr, "tokpress {verb}: warning: {warning}");
+    }
+    if verb == "setup" || verb == "install" {
+        let _ = writeln!(
+            stdout,
+            "tokpress {verb}: done. Run `tokpress doctor` to check; open a new shell for env vars."
+        );
+    }
 }
 
 fn run_trim<R: Read, W: Write, E: Write>(
@@ -527,6 +724,7 @@ fn run_serve<E: Write>(args: &ServeArgs, config: &Config, stderr: &mut E) -> i32
     let proxy_config = ProxyConfig {
         listen: settings.listen,
         upstream: settings.upstream.clone(),
+        routes: settings.routes,
         compress: settings.compress,
         prune: settings.prune,
         cache: settings.cache,
@@ -861,6 +1059,7 @@ fn resolve_serve(args: &ServeArgs, config: &Config, env: &Env) -> ServeSettings 
     ServeSettings {
         listen,
         upstream,
+        routes: defaults.routes.clone(),
         compress,
         prune,
         cache,
@@ -881,6 +1080,10 @@ fn parse(args: &[String]) -> Result<Command, String> {
         "count" => parse_count(&args[1..]),
         "serve" => parse_serve(&args[1..]),
         "stats" => parse_stats(&args[1..]),
+        "setup" => parse_setup(&args[1..]),
+        "uninstall" | "remove" => parse_uninstall(&args[1..]),
+        "doctor" => parse_doctor(&args[1..]),
+        "install" => parse_install(&args[1..]),
         other => Err(format!("unknown command `{other}`")),
     }
 }
@@ -997,6 +1200,95 @@ fn parse_stats(args: &[String]) -> Result<Command, String> {
 fn parse_source(value: &str) -> Result<Source, String> {
     Source::parse(value)
         .ok_or_else(|| format!("unknown stats source `{value}` (expected trim or proxy)"))
+}
+
+fn parse_setup(args: &[String]) -> Result<Command, String> {
+    let mut parsed = SetupArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--undo" => parsed.undo = true,
+            "--no-env" => parsed.env = Some(false),
+            "--env" => parsed.env = Some(true),
+            "--no-tools" => parsed.tools = Some(false),
+            "--tools" => parsed.tools = Some(true),
+            "--no-start" => parsed.start = Some(false),
+            "--start" => parsed.start = Some(true),
+            "--no-commands" => parsed.no_commands = true,
+            "--listen" => {
+                i += 1;
+                parsed.listen = Some(option_value(args, i, "--listen")?.to_string());
+            }
+            _ if arg.starts_with("--listen=") => {
+                parsed.listen = Some(arg["--listen=".len()..].to_string());
+            }
+            other => return Err(format!("unknown option `{other}` for setup")),
+        }
+        i += 1;
+    }
+    Ok(Command::Setup(parsed))
+}
+
+fn parse_uninstall(args: &[String]) -> Result<Command, String> {
+    let mut parsed = UninstallArgs::default();
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--no-stop" => parsed.stop = Some(false),
+            "--stop" => parsed.stop = Some(true),
+            "--no-commands" => parsed.no_commands = true,
+            other => return Err(format!("unknown option `{other}` for uninstall")),
+        }
+    }
+    Ok(Command::Uninstall(parsed))
+}
+
+fn parse_doctor(args: &[String]) -> Result<Command, String> {
+    let mut parsed = DoctorArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--no-commands" => parsed.no_commands = true,
+            "--listen" => {
+                i += 1;
+                parsed.listen = Some(option_value(args, i, "--listen")?.to_string());
+            }
+            _ if arg.starts_with("--listen=") => {
+                parsed.listen = Some(arg["--listen=".len()..].to_string());
+            }
+            other => return Err(format!("unknown option `{other}` for doctor")),
+        }
+        i += 1;
+    }
+    Ok(Command::Doctor(parsed))
+}
+
+fn parse_install(args: &[String]) -> Result<Command, String> {
+    let mut parsed = InstallArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--no-start" => parsed.start = Some(false),
+            "--start" => parsed.start = Some(true),
+            "--no-commands" => parsed.no_commands = true,
+            "--listen" => {
+                i += 1;
+                parsed.listen = Some(option_value(args, i, "--listen")?.to_string());
+            }
+            _ if arg.starts_with("--listen=") => {
+                parsed.listen = Some(arg["--listen=".len()..].to_string());
+            }
+            other => return Err(format!("unknown option `{other}` for install")),
+        }
+        i += 1;
+    }
+    Ok(Command::Install(parsed))
 }
 
 fn parse_serve(args: &[String]) -> Result<Command, String> {

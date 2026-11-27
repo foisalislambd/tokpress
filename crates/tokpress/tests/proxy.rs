@@ -365,6 +365,7 @@ fn start_proxy_full(
     let config = ProxyConfig {
         listen: "127.0.0.1:0".to_string(),
         upstream,
+        routes: tokpress::proxy::default_routes(),
         compress,
         prune,
         cache,

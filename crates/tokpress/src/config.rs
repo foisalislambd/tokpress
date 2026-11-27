@@ -15,7 +15,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::compress::{Kind, Options};
-use crate::proxy::{CacheConfig, ProxyConfig, PruneConfig};
+use crate::proxy::{CacheConfig, ProxyConfig, PruneConfig, Route};
 
 /// Parsed configuration file contents.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -77,6 +77,8 @@ pub struct ServeConfig {
     pub stats: bool,
     pub prune: PruneConfig,
     pub cache: CacheConfig,
+    /// Extra or overriding provider routes for the single local listener.
+    pub routes: Vec<Route>,
 }
 
 impl Default for ServeConfig {
@@ -90,6 +92,7 @@ impl Default for ServeConfig {
             stats: proxy.stats,
             prune: proxy.prune,
             cache: proxy.cache,
+            routes: proxy.routes,
         }
     }
 }
@@ -125,7 +128,7 @@ pub fn parse(text: &str) -> Result<Config, String> {
             let name = name.trim();
             if !matches!(
                 name,
-                "trim" | "serve" | "serve.prune" | "serve.cache" | "stats"
+                "trim" | "serve" | "serve.prune" | "serve.cache" | "serve.routes" | "stats"
             ) {
                 return Err(format!("line {line_number}: unknown table `[{name}]`"));
             }
@@ -243,6 +246,35 @@ fn apply(
         }
         ("serve.cache", "respect_cache_control") => {
             config.serve.cache.respect_cache_control = bool_value(raw, line)?;
+        }
+
+        ("serve.routes", name) => {
+            if name.is_empty()
+                || name.contains('/')
+                || name.starts_with('.')
+                || name.contains(char::is_whitespace)
+            {
+                return Err(format!(
+                    "line {line}: route name `{name}` must be non-empty and contain no `/` or whitespace"
+                ));
+            }
+            let value = string_value(raw, line)?;
+            if value.trim().is_empty() {
+                return Err(format!(
+                    "line {line}: serve.routes.{name} must not be empty"
+                ));
+            }
+            let route = Route::new(name, value);
+            if let Some(existing) = config
+                .serve
+                .routes
+                .iter_mut()
+                .find(|existing| existing.name == name)
+            {
+                *existing = route;
+            } else {
+                config.serve.routes.push(route);
+            }
         }
 
         ("stats", "record") => config.stats.record = Some(bool_value(raw, line)?),

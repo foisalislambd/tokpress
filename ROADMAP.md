@@ -13,7 +13,7 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 - [x] Layer 1 extension: non-Rust test reports (pytest, `go test`, Jest/Vitest) via `--kind test`
 - [x] Layer 1 extension: grep/ripgrep result lists via `--kind search` (path regrouping, diagnostics verbatim)
 - [x] Layer 1 extension: package-manager install logs (npm, pip, Yarn, pnpm) via `--kind install`
-- [ ] M7 Easy setup for beginners: one-command `tokpress setup` (background service, base-URL env, auto-config of known tools), `tokpress uninstall` / `tokpress setup --undo`, and `tokpress doctor`. Also expose the persistent-service command (`tokpress install` or `tokpress service install`).
+- [x] M7 Easy setup for beginners: one-command `tokpress setup` (background service, base-URL env, auto-config of known tools), `tokpress uninstall` / `tokpress setup --undo`, and `tokpress doctor`. Also expose the persistent-service command (`tokpress install` or `tokpress service install`).
 - [ ] M7b Session wrap: `tokpress wrap <tool>` / `tokpress unwrap <tool>` (opencode, claude, codex, cline, aider, continue, goose; Cursor gets printed instructions)
 - [ ] M8 Packaging and install methods: npm package `tokpress` (per-platform optionalDependencies + thin JS launcher), `cargo install tokpress`, curl|sh and PowerShell install scripts, Homebrew formula/tap, and release binaries for linux/mac/windows on x64 and arm64. Document the Rust crate API.
 - [ ] M9 Root `VERSION.md` + GitHub Actions release workflow (tag `vX.Y.Z` and a GitHub release only when the version increases and fmt/clippy/test/build all pass; skip npm/crates.io publish gracefully when a token is absent)
@@ -233,6 +233,31 @@ Acceptance:
   Entries retain their recorded Unix timestamp; exports contain only labels, sizes and counts.
 
 ## Log
+- 2026-11-28: **M7 complete.** Finished and verified beginner-friendly setup. `tokpress setup`
+  writes a per-user background service (systemd user unit on Linux, launchd agent on macOS,
+  Startup `.cmd` on Windows; the file is always written, service-manager commands are
+  best-effort and skipped with `--no-commands`/`TOKPRESS_SETUP_NO_COMMANDS=1`), a managed
+  `env.sh` sourced from the shell profile, and the configs of opencode, Claude Code, Cline,
+  Continue and Aider. OpenAI-style variables get `http://127.0.0.1:8787/v1`, Anthropic gets the
+  root URL, and OpenRouter/Gemini/Groq/DeepSeek/Together get their route prefixes. One listener
+  routes by path prefix (`/openrouter/...`, `/anthropic/...`, `/gemini/...`, …) and forwards
+  keys/headers untouched. Every changed file is backed up and `tokpress uninstall` /
+  `tokpress setup --undo` restores prior bytes exactly, removes setup-created files and empty
+  directories, and leaves user-owned files/lines untouched. `tokpress install` installs only the
+  persistent service; `tokpress serve` still works unchanged. `tokpress doctor` reports the
+  binary, platform, listen address, service file/state, env vars, shell profile, tool configs and
+  a local `/health` check without printing keys or tokens. Setup is idempotent and can run again
+  after uninstall. Added 8 end-to-end setup tests against a temp `HOME`/XDG tree and fake unit
+  dir (writes service/env/profile/tool configs, backups, invalid-config safety, missing vs
+  configured doctor state, running-proxy health, exact byte rollback, idempotency, `--undo`,
+  install-only, secret-free output) plus routing unit tests (prefix rewrite, query preservation,
+  whole-prefix matching, unsafe names). Fixed the verification failures: missing `dirs` in the
+  state test, clippy `unnecessary_map_or`/`needless_return`, and rustfmt drift. README now opens
+  with a "Quick start for beginners" section documenting `tokpress setup` first, every base URL,
+  `doctor`, rollback, install-only, all six methods easiest-first, and setup sandbox variables.
+  Suite now has **279 tests** (218 unit, 2 benchmark, 29 CLI, 21 proxy, 8 setup, 1 smoke).
+  `cargo fmt --all --check`, `cargo build --workspace`, `cargo test --workspace` and clippy with
+  `-D warnings` are green; no secrets or credentials appear in code, fixtures, docs or output.
 - 2026-11-27: **Roadmap extended with M7–M11 (owner request).** Added beginner-friendly
   easy setup (`tokpress setup`, doctor, uninstall, persistent service), session
   `wrap`/`unwrap` (M7b), packaging (npm, cargo, curl|sh, PowerShell, Homebrew,
@@ -455,9 +480,8 @@ Acceptance:
     `cargo clippy --workspace --all-targets -- -D warnings`.
 
 ## Next
-- Start M7 (easy `tokpress setup`, then the remaining M7 chunks, then M7b wrap/unwrap,
-  then M8–M11 in order). Do not start unnumbered follow-up work while these milestones
-  are unchecked. Keep the full suite, the measured-savings floors in `tests/bench.rs`
-  and the secret-free stats assertions green. Re-run
-  `cargo run --release --example bench` after any compressor change and update the
+- Start M7b (`tokpress wrap` / `tokpress unwrap`), then M8–M11 in order. Do not start
+  unnumbered follow-up work while these milestones are unchecked. Keep the full suite, the
+  measured-savings floors in `tests/bench.rs` and the secret-free stats assertions green.
+  Re-run `cargo run --release --example bench` after any compressor change and update the
   measured numbers in README/ROADMAP with the real output.
