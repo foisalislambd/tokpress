@@ -27,6 +27,8 @@ pub use server::{Proxy, ProxyError};
 
 use std::sync::Arc;
 
+use crate::stats::StatsStore;
+
 /// A log sink. Lines passed here never contain headers, bodies or credentials.
 pub type Logger = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -50,6 +52,10 @@ pub struct ProxyConfig {
     pub max_body_bytes: usize,
     /// Log a safe, secret-free measurement line per request.
     pub stats: bool,
+    /// Optional cumulative-savings store. When set, every measured request is
+    /// appended as one small JSON line. Recording failures never break a
+    /// request.
+    pub stats_store: Option<StatsStore>,
     /// Optional log sink; defaults to stderr.
     pub logger: Option<Logger>,
 }
@@ -64,6 +70,7 @@ impl Default for ProxyConfig {
             cache: CacheConfig::default(),
             max_body_bytes: 16 * 1024 * 1024,
             stats: false,
+            stats_store: None,
             logger: None,
         }
     }

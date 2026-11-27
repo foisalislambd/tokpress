@@ -331,6 +331,7 @@ fn start_proxy_with_prune_and_cache(
         cache,
         max_body_bytes,
         stats,
+        stats_store: None,
         logger: Some(Arc::new(move |line| {
             sink.lock().expect("log lock").push(line.to_string());
         })),
@@ -373,6 +374,7 @@ impl CliProxy {
                 &format!("http://{upstream}"),
                 "--stats",
             ])
+            .env("TOKPRESS_RECORD_STATS", "0")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())

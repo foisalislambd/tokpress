@@ -6,7 +6,9 @@
 use std::io::{self, Read, Write};
 
 use crate::compress::{self, Kind, Options};
+use crate::config::{self, Config};
 use crate::proxy::{self, CacheConfig, Proxy, ProxyConfig, PruneConfig};
+use crate::stats::{self, Source, StatsEntry, StatsStore};
 use crate::tokens;
 use crate::VERSION;
 
@@ -15,33 +17,45 @@ const MAX_STDIN_BYTES: usize = 16 * 1024 * 1024;
 
 const USAGE: &str = "\
 USAGE:
-  tokpress trim [--kind <kind>] [--no-ansi] [--stats]
+  tokpress trim [--kind <kind>] [--no-ansi] [--stats] [--record|--no-record]
   tokpress count [--json]
   tokpress serve [--listen <addr>] [--upstream <url>] [--no-compress]
-                 [--max-body-bytes <n>] [--stats]
-                 [--prune] [--keep-recent <n>] [--prune-min-bytes <n>]
-                 [--max-kept-lines <n>] [--dedup-reads] [--dedup-min-bytes <n>]
+                 [--max-body-bytes <n>] [--stats] [--record|--no-record]
+                 [--prune|--no-prune] [--keep-recent <n>] [--prune-min-bytes <n>]
+                 [--max-kept-lines <n>] [--dedup-reads|--no-dedup-reads]
+                 [--dedup-min-bytes <n>]
                  [--protect-prefix-messages <n>] [--no-respect-cache-control]
+  tokpress stats [--json] [--path]
   tokpress --help | --version
+
+GLOBAL OPTIONS:
+  --config <path>  Read defaults from this TOML file (env TOKPRESS_CONFIG).
+  --no-config      Do not read a config file.
 
 COMMANDS:
   trim    Read stdin, write compressed text to stdout.
   count   Read stdin, print the estimated token count.
   serve   Run the local OpenAI/Anthropic-compatible HTTP proxy.
+  stats   Show cumulative token/byte savings from the local store.
 
 TRIM OPTIONS:
   --kind <kind>   Force a compressor: auto, cargo, diff, json, stacktrace, log
                   (default: auto).
-  --no-ansi       Keep ANSI escape sequences instead of stripping them.
-  --no-drop-passing-tests
-                  Keep passing `test ... ok` lines (default: drop them).
-  --no-elide-diff-context
-                  Keep all unchanged diff context (default: elide long runs).
-  --no-drop-std-frames
-                  Keep standard-library stack frames (default: drop them).
-  --no-collapse-repeats
-                  Keep consecutive repeated lines (default: collapse with counts).
+  --strip-ansi / --no-ansi
+                  Strip ANSI escapes (default: strip).
+  --drop-passing-tests / --no-drop-passing-tests
+                  Drop passing `test ... ok` lines (default: drop).
+  --elide-diff-context / --no-elide-diff-context
+                  Elide long unchanged diff context (default: elide).
+  --drop-std-frames / --no-drop-std-frames
+                  Drop standard-library stack frames (default: drop).
+  --collapse-repeats / --no-collapse-repeats
+                  Collapse consecutive repeated lines with counts (default:
+                  collapse).
   --stats         Print token and byte counts before/after to stderr.
+  --record / --no-record
+                  Write measurements to the local stats store (default: off;
+                  env TOKPRESS_RECORD_STATS; config [stats] record).
 
 COUNT OPTIONS:
   --json          Print {\"tokens\":N,\"chars\":N,\"bytes\":N,\"lines\":N}.
@@ -53,11 +67,16 @@ SERVE OPTIONS:
   --listen <addr>        Local address (default 127.0.0.1:8787; env TOKPRESS_LISTEN).
   --upstream <url>       Upstream base URL (default https://api.openai.com;
                          env TOKPRESS_UPSTREAM).
-  --no-compress          Forward request bodies without compressing tool output.
+  --compress / --no-compress
+                         Compress tool output in request bodies (default:
+                         compress; env TOKPRESS_COMPRESS).
   --max-body-bytes <n>   Reject larger request bodies with 413
                          (default 16777216; env TOKPRESS_MAX_BODY_BYTES).
-  --stats                Log safe per-request token measurements to stderr.
-  --prune                Replace old, large tool results with short stubs that
+  --stats / --no-stats   Log safe per-request token measurements to stderr
+                         (default: off; env TOKPRESS_STATS).
+  --record / --no-record Record measurements in the stats store (default: off;
+                         env TOKPRESS_RECORD_STATS).
+  --prune / --no-prune   Replace old, large tool results with short stubs that
                          keep all diagnostics (default: off; env TOKPRESS_PRUNE).
   --keep-recent <n>      Tool results always kept verbatim (default 2;
                          env TOKPRESS_KEEP_RECENT).
@@ -66,8 +85,10 @@ SERVE OPTIONS:
   --max-kept-lines <n>   Leave a result intact instead of dropping diagnostics
                          beyond this many lines (default 32;
                          env TOKPRESS_MAX_KEPT_LINES).
-  --dedup-reads          Replace repeated identical file reads with a reference
-                         to the first read (default: off; env TOKPRESS_DEDUP_READS).
+  --dedup-reads / --no-dedup-reads
+                         Replace repeated identical file reads with a reference
+                         to the first read (default: off;
+                         env TOKPRESS_DEDUP_READS).
   --dedup-min-bytes <n>  Minimum read size before deduplication (default 256;
                          env TOKPRESS_DEDUP_MIN_BYTES).
   --protect-prefix-messages <n>
@@ -78,6 +99,19 @@ SERVE OPTIONS:
                          Rewrite content before Anthropic cache_control markers
                          too (default: everything up to and including the last
                          marker is protected; env TOKPRESS_RESPECT_CACHE_CONTROL).
+
+STATS OPTIONS:
+  --json          Print the cumulative report as JSON.
+  --path          Print the store path and exit.
+  The store path is TOKPRESS_STATS_PATH, then [stats] path, then
+  TOKPRESS_DATA_DIR/stats.jsonl, then $XDG_DATA_HOME/tokpress/stats.jsonl,
+  then $HOME/.local/share/tokpress/stats.jsonl.
+
+CONFIG FILE:
+  TOML sections [trim], [serve], [serve.prune], [serve.cache] and [stats].
+  Default path: $TOKPRESS_CONFIG, else $XDG_CONFIG_HOME/tokpress/config.toml,
+  else $HOME/.config/tokpress/config.toml. Precedence: CLI > env > file >
+  built-in defaults.
 
 TOKEN ESTIMATE:
   ASCII text is estimated at about one token per four characters; each
@@ -90,14 +124,26 @@ enum Command {
     Trim(TrimArgs),
     Count(CountArgs),
     Serve(ServeArgs),
+    Stats(StatsArgs),
     Help,
     Version,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 struct TrimArgs {
-    options: Options,
+    overrides: TrimOverrides,
     stats: bool,
+    record: Option<bool>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct TrimOverrides {
+    kind: Option<Kind>,
+    strip_ansi: Option<bool>,
+    drop_passing_tests: Option<bool>,
+    elide_diff_context: Option<bool>,
+    drop_std_frames: Option<bool>,
+    collapse_repeats: Option<bool>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -106,9 +152,15 @@ struct CountArgs {
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
+struct StatsArgs {
+    json: bool,
+    path_only: bool,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
 struct PruneArgs {
-    enabled: bool,
-    dedup_reads: bool,
+    enabled: Option<bool>,
+    dedup_reads: Option<bool>,
     keep_recent: Option<usize>,
     min_prune_bytes: Option<usize>,
     min_dedup_bytes: Option<usize>,
@@ -121,15 +173,90 @@ struct CacheArgs {
     respect_cache_control: Option<bool>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 struct ServeArgs {
     listen: Option<String>,
     upstream: Option<String>,
-    compress: bool,
+    compress: Option<bool>,
     prune: PruneArgs,
     cache: CacheArgs,
     max_body_bytes: Option<usize>,
+    stats: Option<bool>,
+    record: Option<bool>,
+}
+
+/// Environment-variable defaults, read once per command.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Env {
+    listen: Option<String>,
+    upstream: Option<String>,
+    compress: Option<bool>,
+    max_body_bytes: Option<usize>,
+    stats: Option<bool>,
+    record: Option<bool>,
+    prune: Option<bool>,
+    dedup_reads: Option<bool>,
+    keep_recent: Option<usize>,
+    min_prune_bytes: Option<usize>,
+    min_dedup_bytes: Option<usize>,
+    max_kept_lines: Option<usize>,
+    protect_prefix_messages: Option<usize>,
+    respect_cache_control: Option<bool>,
+    kind: Option<Kind>,
+    strip_ansi: Option<bool>,
+    drop_passing_tests: Option<bool>,
+    elide_diff_context: Option<bool>,
+    drop_std_frames: Option<bool>,
+    collapse_repeats: Option<bool>,
+}
+
+impl Env {
+    fn read() -> Result<Self, String> {
+        Ok(Self {
+            listen: env_string("TOKPRESS_LISTEN"),
+            upstream: env_string("TOKPRESS_UPSTREAM"),
+            compress: env_flag("TOKPRESS_COMPRESS")?,
+            max_body_bytes: env_positive_count("TOKPRESS_MAX_BODY_BYTES")?,
+            stats: env_flag("TOKPRESS_STATS")?,
+            record: env_flag("TOKPRESS_RECORD_STATS")?,
+            prune: env_flag("TOKPRESS_PRUNE")?,
+            dedup_reads: env_flag("TOKPRESS_DEDUP_READS")?,
+            keep_recent: env_count("TOKPRESS_KEEP_RECENT")?,
+            min_prune_bytes: env_positive_count("TOKPRESS_PRUNE_MIN_BYTES")?,
+            min_dedup_bytes: env_positive_count("TOKPRESS_DEDUP_MIN_BYTES")?,
+            max_kept_lines: env_positive_count("TOKPRESS_MAX_KEPT_LINES")?,
+            protect_prefix_messages: env_count("TOKPRESS_PROTECT_PREFIX_MESSAGES")?,
+            respect_cache_control: env_flag("TOKPRESS_RESPECT_CACHE_CONTROL")?,
+            kind: match env_string("TOKPRESS_KIND") {
+                Some(value) => Some(parse_kind(&value)?),
+                None => None,
+            },
+            strip_ansi: env_flag("TOKPRESS_STRIP_ANSI")?,
+            drop_passing_tests: env_flag("TOKPRESS_DROP_PASSING_TESTS")?,
+            elide_diff_context: env_flag("TOKPRESS_ELIDE_DIFF_CONTEXT")?,
+            drop_std_frames: env_flag("TOKPRESS_DROP_STD_FRAMES")?,
+            collapse_repeats: env_flag("TOKPRESS_COLLAPSE_REPEATS")?,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct TrimSettings {
+    options: Options,
     stats: bool,
+    record: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ServeSettings {
+    listen: String,
+    upstream: String,
+    compress: bool,
+    prune: PruneConfig,
+    cache: CacheConfig,
+    max_body_bytes: usize,
+    stats: bool,
+    record: bool,
 }
 
 /// Entry point used by `main`.
@@ -153,12 +280,20 @@ pub fn run<R: Read, W: Write, E: Write>(
     stdout: &mut W,
     stderr: &mut E,
 ) -> i32 {
-    match parse(args) {
+    let (config, args) = match config_for(args) {
+        Ok(result) => result,
+        Err(message) => {
+            let _ = writeln!(stderr, "error: {message}");
+            return 2;
+        }
+    };
+    match parse(&args) {
         Ok(Command::Help) => write_text(stdout, &help_text()),
         Ok(Command::Version) => write_text(stdout, &format!("tokpress {VERSION}\n")),
-        Ok(Command::Trim(args)) => run_trim(&args, stdin, stdout, stderr),
+        Ok(Command::Trim(args)) => run_trim(&args, &config, stdin, stdout, stderr),
         Ok(Command::Count(args)) => run_count(&args, stdin, stdout, stderr),
-        Ok(Command::Serve(args)) => run_serve(&args, stderr),
+        Ok(Command::Serve(args)) => run_serve(&args, &config, stderr),
+        Ok(Command::Stats(args)) => run_stats(&args, &config, stdout, stderr),
         Err(message) => {
             let _ = writeln!(stderr, "error: {message}");
             let _ = writeln!(stderr, "Try 'tokpress --help' for usage.");
@@ -167,12 +302,84 @@ pub fn run<R: Read, W: Write, E: Write>(
     }
 }
 
+/// Extract `--config`/`--no-config` and load the selected file.
+///
+/// Help and version requests never fail because of a broken config file.
+fn config_for(args: &[String]) -> Result<(Config, Vec<String>), String> {
+    let (path, disabled, rest) = extract_config_arg(args)?;
+    if rest
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "-h" | "--help" | "-V" | "--version"))
+    {
+        return Ok((Config::default(), rest));
+    }
+    if disabled {
+        return Ok((Config::default(), rest));
+    }
+
+    let path = path.or_else(|| env_string("TOKPRESS_CONFIG"));
+    let config = if let Some(path) = path {
+        config::load(&config::expand_tilde(&path))?
+    } else if let Some(path) = config::default_path() {
+        if path.is_file() {
+            config::load(&path)?
+        } else {
+            Config::default()
+        }
+    } else {
+        Config::default()
+    };
+    Ok((config, rest))
+}
+
+fn extract_config_arg(args: &[String]) -> Result<(Option<String>, bool, Vec<String>), String> {
+    let mut path = None;
+    let mut disabled = false;
+    let mut rest = Vec::with_capacity(args.len());
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--config" {
+            i += 1;
+            let value = args
+                .get(i)
+                .filter(|value| !value.trim().is_empty())
+                .ok_or_else(|| "--config requires a value".to_string())?;
+            path = Some(value.clone());
+        } else if let Some(value) = arg.strip_prefix("--config=") {
+            if value.trim().is_empty() {
+                return Err("--config requires a value".to_string());
+            }
+            path = Some(value.to_string());
+        } else if arg == "--no-config" {
+            disabled = true;
+        } else {
+            rest.push(arg.clone());
+        }
+        i += 1;
+    }
+    if disabled && path.is_some() {
+        return Err("--config and --no-config cannot be used together".to_string());
+    }
+    Ok((path, disabled, rest))
+}
+
 fn run_trim<R: Read, W: Write, E: Write>(
     args: &TrimArgs,
+    config: &Config,
     stdin: &mut R,
     stdout: &mut W,
     stderr: &mut E,
 ) -> i32 {
+    let env = match Env::read() {
+        Ok(env) => env,
+        Err(message) => {
+            let _ = writeln!(stderr, "error: {message}");
+            return 2;
+        }
+    };
+    let settings = resolve_trim(args, config, &env);
+
     let raw = match read_all(stdin) {
         Ok(bytes) => bytes,
         Err(error) => {
@@ -189,31 +396,52 @@ fn run_trim<R: Read, W: Write, E: Write>(
         };
     };
 
-    let outcome = compress::compress(input, &args.options);
+    let outcome = compress::compress(input, &settings.options);
     if stdout.write_all(outcome.text.as_bytes()).is_err() {
         return 1;
     }
 
-    if args.stats {
-        let before = tokens::measure(input);
-        let after = tokens::measure(&outcome.text);
-        let saved = before.tokens.saturating_sub(after.tokens);
-        let percent = if before.tokens == 0 {
-            0.0
-        } else {
-            saved as f64 * 100.0 / before.tokens as f64
-        };
+    let before = tokens::measure(input);
+    let after = tokens::measure(&outcome.text);
+    if settings.stats {
         let _ = writeln!(
             stderr,
-            "tokpress: kind={} tokens {} -> {} ({percent:.1}% saved), bytes {} -> {}",
+            "tokpress: kind={} tokens {} -> {} ({:.1}% saved), bytes {} -> {}",
             outcome.kind.as_str(),
             before.tokens,
             after.tokens,
+            stats::percent(before.tokens.saturating_sub(after.tokens), before.tokens),
             before.bytes,
             after.bytes
         );
     }
+    if settings.record {
+        let entry = StatsEntry::new(
+            Source::Trim,
+            outcome.kind.as_str(),
+            before.tokens,
+            after.tokens,
+            before.bytes,
+            after.bytes,
+        );
+        record_entry(config, entry, stderr);
+    }
     0
+}
+
+fn record_entry<E: Write>(config: &Config, entry: StatsEntry, stderr: &mut E) {
+    match stats::resolve_path(config.stats.path.as_deref()) {
+        Some(path) => {
+            // Measurement must never break a filter run.
+            let _ = StatsStore::new(path).record(&entry);
+        }
+        None => {
+            let _ = writeln!(
+                stderr,
+                "tokpress: stats recording skipped (set TOKPRESS_STATS_PATH or [stats] path)"
+            );
+        }
+    }
 }
 
 fn run_count<R: Read, W: Write, E: Write>(
@@ -250,64 +478,44 @@ fn run_count<R: Read, W: Write, E: Write>(
     }
 }
 
-fn run_serve<E: Write>(args: &ServeArgs, stderr: &mut E) -> i32 {
-    let defaults = ProxyConfig::default();
-    let listen = args
-        .listen
-        .clone()
-        .or_else(|| std::env::var("TOKPRESS_LISTEN").ok())
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or(defaults.listen);
-    let upstream = args
-        .upstream
-        .clone()
-        .or_else(|| std::env::var("TOKPRESS_UPSTREAM").ok())
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or(defaults.upstream);
-    let max_body_bytes = match args.max_body_bytes {
-        Some(value) => value,
-        None => match std::env::var("TOKPRESS_MAX_BODY_BYTES") {
-            Ok(value) => match value.trim().parse::<usize>() {
-                Ok(value) if value > 0 => value,
-                _ => {
-                    let _ = writeln!(
-                        stderr,
-                        "error: invalid TOKPRESS_MAX_BODY_BYTES (expected a positive integer)"
-                    );
-                    return 2;
-                }
-            },
-            Err(_) => defaults.max_body_bytes,
-        },
-    };
-
-    let prune = match prune_config(&args.prune) {
-        Ok(prune) => prune,
+fn run_serve<E: Write>(args: &ServeArgs, config: &Config, stderr: &mut E) -> i32 {
+    let env = match Env::read() {
+        Ok(env) => env,
         Err(message) => {
             let _ = writeln!(stderr, "error: {message}");
             return 2;
         }
     };
-    let cache = match cache_config(&args.cache) {
-        Ok(cache) => cache,
-        Err(message) => {
-            let _ = writeln!(stderr, "error: {message}");
-            return 2;
+    let settings = resolve_serve(args, config, &env);
+
+    let store = if settings.record {
+        match stats::resolve_path(config.stats.path.as_deref()) {
+            Some(path) => Some(StatsStore::new(path)),
+            None => {
+                let _ = writeln!(
+                    stderr,
+                    "tokpress: stats recording disabled (set TOKPRESS_STATS_PATH or [stats] path)"
+                );
+                None
+            }
         }
+    } else {
+        None
     };
 
-    let config = ProxyConfig {
-        listen,
-        upstream: upstream.clone(),
-        compress: args.compress,
-        prune,
-        cache,
-        max_body_bytes,
-        stats: args.stats,
+    let proxy_config = ProxyConfig {
+        listen: settings.listen,
+        upstream: settings.upstream.clone(),
+        compress: settings.compress,
+        prune: settings.prune,
+        cache: settings.cache,
+        max_body_bytes: settings.max_body_bytes,
+        stats: settings.stats,
+        stats_store: store.clone(),
         logger: None,
     };
 
-    let proxy = match Proxy::bind(config) {
+    let proxy = match Proxy::bind(proxy_config) {
         Ok(proxy) => proxy,
         Err(error) => {
             let _ = writeln!(stderr, "error: {error}");
@@ -320,12 +528,12 @@ fn run_serve<E: Write>(args: &ServeArgs, stderr: &mut E) -> i32 {
     let _ = writeln!(
         stderr,
         "tokpress: upstream {} (compression {}, pruning {}, read dedup {}, cache prefix {}, cache_control {})",
-        proxy::display_url(&upstream),
-        if args.compress { "on" } else { "off" },
-        if prune.enabled { "on" } else { "off" },
-        if prune.dedup_reads { "on" } else { "off" },
-        cache.protect_prefix_messages,
-        if cache.respect_cache_control {
+        proxy::display_url(&settings.upstream),
+        if settings.compress { "on" } else { "off" },
+        if settings.prune.enabled { "on" } else { "off" },
+        if settings.prune.dedup_reads { "on" } else { "off" },
+        settings.cache.protect_prefix_messages,
+        if settings.cache.respect_cache_control {
             "respected"
         } else {
             "ignored"
@@ -335,6 +543,13 @@ fn run_serve<E: Write>(args: &ServeArgs, stderr: &mut E) -> i32 {
         stderr,
         "tokpress: client base URLs: OpenAI http://{address}/v1; Anthropic http://{address} (keys forwarded, never logged)"
     );
+    if let Some(store) = &store {
+        let _ = writeln!(
+            stderr,
+            "tokpress: stats recording to {}",
+            store.path().display()
+        );
+    }
     let _ = stderr.flush();
 
     match proxy.run() {
@@ -343,6 +558,195 @@ fn run_serve<E: Write>(args: &ServeArgs, stderr: &mut E) -> i32 {
             let _ = writeln!(stderr, "error: proxy stopped: {error}");
             1
         }
+    }
+}
+
+fn run_stats<W: Write, E: Write>(
+    args: &StatsArgs,
+    config: &Config,
+    stdout: &mut W,
+    stderr: &mut E,
+) -> i32 {
+    let Some(path) = stats::resolve_path(config.stats.path.as_deref()) else {
+        let _ = writeln!(
+            stderr,
+            "error: cannot determine a stats path (set TOKPRESS_STATS_PATH or [stats] path)"
+        );
+        return 1;
+    };
+    if args.path_only {
+        return write_text(stdout, &format!("{}\n", path.display()));
+    }
+
+    let outcome = match StatsStore::new(&path).read() {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            let _ = writeln!(stderr, "error: failed to read {}: {error}", path.display());
+            return 1;
+        }
+    };
+    if args.json {
+        return write_text(stdout, &format!("{}\n", outcome.summary.to_json(&path)));
+    }
+
+    let summary = &outcome.summary;
+    let mut report = String::new();
+    report.push_str("tokpress stats\n");
+    report.push_str(&format!("store: {}\n", path.display()));
+    if summary.totals.requests == 0 {
+        report.push_str("no requests recorded yet\n");
+    } else {
+        report.push_str(&format!(
+            "requests: {} (trim {}, proxy {})\n",
+            summary.totals.requests, summary.trim.requests, summary.proxy.requests
+        ));
+        report.push_str(&format!(
+            "tokens: {} -> {} ({} saved, {:.1}%)\n",
+            summary.totals.before_tokens,
+            summary.totals.after_tokens,
+            summary.totals.saved_tokens(),
+            stats::percent(summary.totals.saved_tokens(), summary.totals.before_tokens)
+        ));
+        report.push_str(&format!(
+            "bytes: {} -> {} ({} saved, {:.1}%)\n",
+            summary.totals.before_bytes,
+            summary.totals.after_bytes,
+            summary.totals.saved_bytes(),
+            stats::percent(summary.totals.saved_bytes(), summary.totals.before_bytes)
+        ));
+        if !summary.by_kind.is_empty() {
+            report.push_str("by kind:\n");
+            for item in &summary.by_kind {
+                report.push_str(&format!(
+                    "  {:<24} {:>5} request(s)  {} -> {} tokens ({:.1}%)\n",
+                    item.kind,
+                    item.totals.requests,
+                    item.totals.before_tokens,
+                    item.totals.after_tokens,
+                    stats::percent(item.totals.saved_tokens(), item.totals.before_tokens)
+                ));
+            }
+        }
+    }
+    if summary.skipped > 0 {
+        report.push_str(&format!("skipped: {} malformed line(s)\n", summary.skipped));
+    }
+    write_text(stdout, &report)
+}
+
+fn resolve_trim(args: &TrimArgs, config: &Config, env: &Env) -> TrimSettings {
+    let defaults = &config.trim;
+    let overrides = &args.overrides;
+    let options = Options {
+        kind: overrides.kind.or(env.kind).unwrap_or(defaults.kind),
+        strip_ansi: overrides
+            .strip_ansi
+            .or(env.strip_ansi)
+            .unwrap_or(defaults.strip_ansi),
+        drop_passing_tests: overrides
+            .drop_passing_tests
+            .or(env.drop_passing_tests)
+            .unwrap_or(defaults.drop_passing_tests),
+        elide_diff_context: overrides
+            .elide_diff_context
+            .or(env.elide_diff_context)
+            .unwrap_or(defaults.elide_diff_context),
+        drop_std_frames: overrides
+            .drop_std_frames
+            .or(env.drop_std_frames)
+            .unwrap_or(defaults.drop_std_frames),
+        collapse_repeats: overrides
+            .collapse_repeats
+            .or(env.collapse_repeats)
+            .unwrap_or(defaults.collapse_repeats),
+    };
+    let stats = args.stats;
+    let record = args
+        .record
+        .or(env.record)
+        .unwrap_or(config.stats.record.unwrap_or(false));
+    TrimSettings {
+        options,
+        stats,
+        record,
+    }
+}
+
+fn resolve_serve(args: &ServeArgs, config: &Config, env: &Env) -> ServeSettings {
+    let defaults = &config.serve;
+    let listen = args
+        .listen
+        .clone()
+        .or_else(|| env.listen.clone())
+        .unwrap_or_else(|| defaults.listen.clone());
+    let upstream = args
+        .upstream
+        .clone()
+        .or_else(|| env.upstream.clone())
+        .unwrap_or_else(|| defaults.upstream.clone());
+    let compress = args.compress.or(env.compress).unwrap_or(defaults.compress);
+    let max_body_bytes = args
+        .max_body_bytes
+        .or(env.max_body_bytes)
+        .unwrap_or(defaults.max_body_bytes);
+    let stats = args.stats.or(env.stats).unwrap_or(defaults.stats);
+    let record = args
+        .record
+        .or(env.record)
+        .unwrap_or(config.stats.record.unwrap_or(false));
+    let prune = PruneConfig {
+        enabled: args
+            .prune
+            .enabled
+            .or(env.prune)
+            .unwrap_or(defaults.prune.enabled),
+        dedup_reads: args
+            .prune
+            .dedup_reads
+            .or(env.dedup_reads)
+            .unwrap_or(defaults.prune.dedup_reads),
+        keep_recent_results: args
+            .prune
+            .keep_recent
+            .or(env.keep_recent)
+            .unwrap_or(defaults.prune.keep_recent_results),
+        min_prune_bytes: args
+            .prune
+            .min_prune_bytes
+            .or(env.min_prune_bytes)
+            .unwrap_or(defaults.prune.min_prune_bytes),
+        min_dedup_bytes: args
+            .prune
+            .min_dedup_bytes
+            .or(env.min_dedup_bytes)
+            .unwrap_or(defaults.prune.min_dedup_bytes),
+        max_kept_lines: args
+            .prune
+            .max_kept_lines
+            .or(env.max_kept_lines)
+            .unwrap_or(defaults.prune.max_kept_lines),
+    };
+    let cache = CacheConfig {
+        protect_prefix_messages: args
+            .cache
+            .protect_prefix_messages
+            .or(env.protect_prefix_messages)
+            .unwrap_or(defaults.cache.protect_prefix_messages),
+        respect_cache_control: args
+            .cache
+            .respect_cache_control
+            .or(env.respect_cache_control)
+            .unwrap_or(defaults.cache.respect_cache_control),
+    };
+    ServeSettings {
+        listen,
+        upstream,
+        compress,
+        prune,
+        cache,
+        max_body_bytes,
+        stats,
+        record,
     }
 }
 
@@ -356,38 +760,51 @@ fn parse(args: &[String]) -> Result<Command, String> {
         "trim" => parse_trim(&args[1..]),
         "count" => parse_count(&args[1..]),
         "serve" => parse_serve(&args[1..]),
+        "stats" => parse_stats(&args[1..]),
         other => Err(format!("unknown command `{other}`")),
     }
 }
 
 fn parse_trim(args: &[String]) -> Result<Command, String> {
-    let mut options = Options::default();
+    let mut overrides = TrimOverrides::default();
     let mut stats = false;
+    let mut record = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "-h" | "--help" => return Ok(Command::Help),
             "--stats" => stats = true,
-            "--no-ansi" => options.strip_ansi = false,
-            "--no-drop-passing-tests" => options.drop_passing_tests = false,
-            "--no-elide-diff-context" => options.elide_diff_context = false,
-            "--no-drop-std-frames" => options.drop_std_frames = false,
-            "--no-collapse-repeats" => options.collapse_repeats = false,
+            "--record" => record = Some(true),
+            "--no-record" => record = Some(false),
+            "--strip-ansi" => overrides.strip_ansi = Some(true),
+            "--no-ansi" => overrides.strip_ansi = Some(false),
+            "--drop-passing-tests" => overrides.drop_passing_tests = Some(true),
+            "--no-drop-passing-tests" => overrides.drop_passing_tests = Some(false),
+            "--elide-diff-context" => overrides.elide_diff_context = Some(true),
+            "--no-elide-diff-context" => overrides.elide_diff_context = Some(false),
+            "--drop-std-frames" => overrides.drop_std_frames = Some(true),
+            "--no-drop-std-frames" => overrides.drop_std_frames = Some(false),
+            "--collapse-repeats" => overrides.collapse_repeats = Some(true),
+            "--no-collapse-repeats" => overrides.collapse_repeats = Some(false),
             "--kind" => {
                 i += 1;
                 let value = args
                     .get(i)
                     .ok_or_else(|| "--kind requires a value".to_string())?;
-                options.kind = parse_kind(value)?;
+                overrides.kind = Some(parse_kind(value)?);
             }
             arg if arg.starts_with("--kind=") => {
-                options.kind = parse_kind(&arg["--kind=".len()..])?;
+                overrides.kind = Some(parse_kind(&arg["--kind=".len()..])?);
             }
             other => return Err(format!("unknown option `{other}` for trim")),
         }
         i += 1;
     }
-    Ok(Command::Trim(TrimArgs { options, stats }))
+    Ok(Command::Trim(TrimArgs {
+        overrides,
+        stats,
+        record,
+    }))
 }
 
 fn parse_count(args: &[String]) -> Result<Command, String> {
@@ -402,23 +819,44 @@ fn parse_count(args: &[String]) -> Result<Command, String> {
     Ok(Command::Count(CountArgs { json }))
 }
 
+fn parse_stats(args: &[String]) -> Result<Command, String> {
+    let mut json = false;
+    let mut path_only = false;
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--json" => json = true,
+            "--path" => path_only = true,
+            other => return Err(format!("unknown option `{other}` for stats")),
+        }
+    }
+    Ok(Command::Stats(StatsArgs { json, path_only }))
+}
+
 fn parse_serve(args: &[String]) -> Result<Command, String> {
     let mut listen = None;
     let mut upstream = None;
-    let mut compress = true;
+    let mut compress = None;
     let mut prune = PruneArgs::default();
     let mut cache = CacheArgs::default();
     let mut max_body_bytes = None;
-    let mut stats = false;
+    let mut stats = None;
+    let mut record = None;
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
         match arg {
             "-h" | "--help" => return Ok(Command::Help),
-            "--no-compress" => compress = false,
-            "--stats" => stats = true,
-            "--prune" => prune.enabled = true,
-            "--dedup-reads" => prune.dedup_reads = true,
+            "--compress" => compress = Some(true),
+            "--no-compress" => compress = Some(false),
+            "--stats" => stats = Some(true),
+            "--no-stats" => stats = Some(false),
+            "--record" => record = Some(true),
+            "--no-record" => record = Some(false),
+            "--prune" => prune.enabled = Some(true),
+            "--no-prune" => prune.enabled = Some(false),
+            "--dedup-reads" => prune.dedup_reads = Some(true),
+            "--no-dedup-reads" => prune.dedup_reads = Some(false),
             "--no-respect-cache-control" => cache.respect_cache_control = Some(false),
             "--respect-cache-control" => cache.respect_cache_control = Some(true),
             "--listen" => {
@@ -519,6 +957,7 @@ fn parse_serve(args: &[String]) -> Result<Command, String> {
         cache,
         max_body_bytes,
         stats,
+        record,
     }))
 }
 
@@ -549,44 +988,10 @@ fn parse_positive_usize(value: &str, name: &str) -> Result<usize, String> {
     }
 }
 
-/// Build a pruning configuration from CLI flags and environment defaults.
-fn prune_config(args: &PruneArgs) -> Result<PruneConfig, String> {
-    let defaults = PruneConfig::default();
-    Ok(PruneConfig {
-        enabled: args.enabled || env_flag("TOKPRESS_PRUNE")?.unwrap_or(false),
-        dedup_reads: args.dedup_reads || env_flag("TOKPRESS_DEDUP_READS")?.unwrap_or(false),
-        keep_recent_results: args
-            .keep_recent
-            .or(env_count("TOKPRESS_KEEP_RECENT")?)
-            .unwrap_or(defaults.keep_recent_results),
-        min_prune_bytes: args
-            .min_prune_bytes
-            .or(env_count("TOKPRESS_PRUNE_MIN_BYTES")?)
-            .unwrap_or(defaults.min_prune_bytes),
-        min_dedup_bytes: args
-            .min_dedup_bytes
-            .or(env_count("TOKPRESS_DEDUP_MIN_BYTES")?)
-            .unwrap_or(defaults.min_dedup_bytes),
-        max_kept_lines: args
-            .max_kept_lines
-            .or(env_count("TOKPRESS_MAX_KEPT_LINES")?)
-            .unwrap_or(defaults.max_kept_lines),
-    })
-}
-
-/// Build a layer-3 cache configuration from CLI flags and environment defaults.
-fn cache_config(args: &CacheArgs) -> Result<CacheConfig, String> {
-    let defaults = CacheConfig::default();
-    Ok(CacheConfig {
-        protect_prefix_messages: args
-            .protect_prefix_messages
-            .or(env_count("TOKPRESS_PROTECT_PREFIX_MESSAGES")?)
-            .unwrap_or(defaults.protect_prefix_messages),
-        respect_cache_control: args
-            .respect_cache_control
-            .or(env_flag("TOKPRESS_RESPECT_CACHE_CONTROL")?)
-            .unwrap_or(defaults.respect_cache_control),
-    })
+fn env_string(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
 }
 
 fn env_flag(name: &str) -> Result<Option<bool>, String> {
@@ -611,6 +1016,13 @@ fn env_count(name: &str) -> Result<Option<usize>, String> {
         Err(_) => Err(format!(
             "invalid {name} `{value}` (expected a non-negative integer)"
         )),
+    }
+}
+
+fn env_positive_count(name: &str) -> Result<Option<usize>, String> {
+    match env_count(name)? {
+        Some(0) => Err(format!("invalid {name} (expected a positive integer)")),
+        value => Ok(value),
     }
 }
 
@@ -661,10 +1073,18 @@ mod tests {
     }
 
     fn execute(items: &[&str], input: &[u8]) -> (i32, Vec<u8>, Vec<u8>) {
+        let mut all = Vec::new();
+        let has_config = items.iter().any(|item| {
+            *item == "--config" || *item == "--no-config" || item.starts_with("--config=")
+        });
+        if !has_config {
+            all.push("--no-config".to_string());
+        }
+        all.extend(items.iter().map(|item| (*item).to_string()));
         let mut stdin = Cursor::new(input.to_vec());
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
-        let code = run(&args(items), &mut stdin, &mut stdout, &mut stderr);
+        let code = run(&all, &mut stdin, &mut stdout, &mut stderr);
         (code, stdout, stderr)
     }
 
@@ -673,8 +1093,9 @@ mod tests {
         assert_eq!(
             parse(&args(&["trim"])),
             Ok(Command::Trim(TrimArgs {
-                options: Options::default(),
+                overrides: TrimOverrides::default(),
                 stats: false,
+                record: None,
             }))
         );
     }
@@ -682,12 +1103,13 @@ mod tests {
     #[test]
     fn parses_trim_options_in_both_kind_forms() {
         let expected = Ok(Command::Trim(TrimArgs {
-            options: Options {
-                kind: Kind::Diff,
-                strip_ansi: false,
-                ..Options::default()
+            overrides: TrimOverrides {
+                kind: Some(Kind::Diff),
+                strip_ansi: Some(false),
+                ..TrimOverrides::default()
             },
             stats: true,
+            record: None,
         }));
         assert_eq!(
             parse(&args(&["trim", "--kind", "diff", "--no-ansi", "--stats"])),
@@ -710,14 +1132,58 @@ mod tests {
                 "--no-collapse-repeats",
             ])),
             Ok(Command::Trim(TrimArgs {
-                options: Options {
-                    drop_passing_tests: false,
-                    elide_diff_context: false,
-                    drop_std_frames: false,
-                    collapse_repeats: false,
-                    ..Options::default()
+                overrides: TrimOverrides {
+                    drop_passing_tests: Some(false),
+                    elide_diff_context: Some(false),
+                    drop_std_frames: Some(false),
+                    collapse_repeats: Some(false),
+                    ..TrimOverrides::default()
                 },
                 stats: false,
+                record: None,
+            }))
+        );
+
+        let positive = parse(&args(&[
+            "trim",
+            "--strip-ansi",
+            "--drop-passing-tests",
+            "--elide-diff-context",
+            "--drop-std-frames",
+            "--collapse-repeats",
+        ]));
+        assert_eq!(
+            positive,
+            Ok(Command::Trim(TrimArgs {
+                overrides: TrimOverrides {
+                    strip_ansi: Some(true),
+                    drop_passing_tests: Some(true),
+                    elide_diff_context: Some(true),
+                    drop_std_frames: Some(true),
+                    collapse_repeats: Some(true),
+                    ..TrimOverrides::default()
+                },
+                stats: false,
+                record: None,
+            }))
+        );
+    }
+
+    #[test]
+    fn parses_record_flags() {
+        assert_eq!(
+            parse(&args(&["trim", "--record"])),
+            Ok(Command::Trim(TrimArgs {
+                overrides: TrimOverrides::default(),
+                stats: false,
+                record: Some(true),
+            }))
+        );
+        assert_eq!(
+            parse(&args(&["serve", "--no-record"])),
+            Ok(Command::Serve(ServeArgs {
+                record: Some(false),
+                ..ServeArgs::default()
             }))
         );
     }
@@ -729,6 +1195,7 @@ mod tests {
         assert!(parse(&args(&["trim", "--wat"])).is_err());
         assert!(parse(&args(&["count", "--wat"])).is_err());
         assert!(parse(&args(&["serve", "--wat"])).is_err());
+        assert!(parse(&args(&["stats", "--wat"])).is_err());
         assert!(parse(&args(&["serve", "--max-body-bytes", "0"])).is_err());
         assert!(parse(&args(&["serve", "--keep-recent", "x"])).is_err());
         assert!(parse(&args(&["serve", "--keep-recent", "-1"])).is_err());
@@ -746,11 +1213,12 @@ mod tests {
         let expected = Ok(Command::Serve(ServeArgs {
             listen: Some("127.0.0.1:9000".to_string()),
             upstream: Some("http://127.0.0.1:8080".to_string()),
-            compress: false,
+            compress: Some(false),
             prune: PruneArgs::default(),
             cache: CacheArgs::default(),
             max_body_bytes: Some(1024),
-            stats: true,
+            stats: Some(true),
+            record: None,
         }));
         assert_eq!(
             parse(&args(&[
@@ -779,35 +1247,22 @@ mod tests {
         );
         assert_eq!(
             parse(&args(&["serve"])),
-            Ok(Command::Serve(ServeArgs {
-                listen: None,
-                upstream: None,
-                compress: true,
-                prune: PruneArgs::default(),
-                cache: CacheArgs::default(),
-                max_body_bytes: None,
-                stats: false,
-            }))
+            Ok(Command::Serve(ServeArgs::default()))
         );
     }
 
     #[test]
     fn parses_pruning_options_in_both_forms() {
         let expected = Ok(Command::Serve(ServeArgs {
-            listen: None,
-            upstream: None,
-            compress: true,
             prune: PruneArgs {
-                enabled: true,
-                dedup_reads: true,
+                enabled: Some(true),
+                dedup_reads: Some(true),
                 keep_recent: Some(3),
                 min_prune_bytes: Some(512),
                 min_dedup_bytes: Some(128),
                 max_kept_lines: Some(16),
             },
-            cache: CacheArgs::default(),
-            max_body_bytes: None,
-            stats: false,
+            ..ServeArgs::default()
         }));
         assert_eq!(
             parse(&args(&[
@@ -837,21 +1292,27 @@ mod tests {
             ])),
             expected
         );
+        assert_eq!(
+            parse(&args(&["serve", "--no-prune", "--no-dedup-reads"])),
+            Ok(Command::Serve(ServeArgs {
+                prune: PruneArgs {
+                    enabled: Some(false),
+                    dedup_reads: Some(false),
+                    ..PruneArgs::default()
+                },
+                ..ServeArgs::default()
+            }))
+        );
     }
 
     #[test]
     fn parses_cache_options_in_both_forms() {
         let expected = Ok(Command::Serve(ServeArgs {
-            listen: None,
-            upstream: None,
-            compress: true,
-            prune: PruneArgs::default(),
             cache: CacheArgs {
                 protect_prefix_messages: Some(4),
                 respect_cache_control: Some(false),
             },
-            max_body_bytes: None,
-            stats: false,
+            ..ServeArgs::default()
         }));
         assert_eq!(
             parse(&args(&[
@@ -870,14 +1331,109 @@ mod tests {
             ])),
             expected
         );
+    }
 
-        let cache = cache_config(&CacheArgs {
-            protect_prefix_messages: Some(3),
-            respect_cache_control: Some(false),
-        })
-        .expect("valid cache config");
-        assert_eq!(cache.protect_prefix_messages, 3);
-        assert!(!cache.respect_cache_control);
+    #[test]
+    fn parses_stats_options() {
+        assert_eq!(
+            parse(&args(&["stats"])),
+            Ok(Command::Stats(StatsArgs::default()))
+        );
+        assert_eq!(
+            parse(&args(&["stats", "--json", "--path"])),
+            Ok(Command::Stats(StatsArgs {
+                json: true,
+                path_only: true,
+            }))
+        );
+    }
+
+    #[test]
+    fn cli_beats_env_beats_config() {
+        let mut config = Config::default();
+        config.trim.kind = Kind::Json;
+        config.trim.strip_ansi = false;
+        config.serve.listen = "127.0.0.1:1111".to_string();
+        config.serve.prune.enabled = false;
+        config.serve.stats = false;
+
+        let env = Env {
+            kind: Some(Kind::Cargo),
+            strip_ansi: Some(true),
+            listen: Some("127.0.0.1:2222".to_string()),
+            prune: Some(true),
+            stats: Some(true),
+            ..Env::default()
+        };
+
+        // CLI wins.
+        let trim = TrimArgs {
+            overrides: TrimOverrides {
+                kind: Some(Kind::Diff),
+                ..TrimOverrides::default()
+            },
+            ..TrimArgs::default()
+        };
+        let settings = resolve_trim(&trim, &config, &env);
+        assert_eq!(settings.options.kind, Kind::Diff);
+        assert!(settings.options.strip_ansi);
+        assert!(!settings.record);
+
+        let serve = ServeArgs {
+            listen: Some("127.0.0.1:3333".to_string()),
+            prune: PruneArgs {
+                enabled: Some(false),
+                ..PruneArgs::default()
+            },
+            ..ServeArgs::default()
+        };
+        let settings = resolve_serve(&serve, &config, &env);
+        assert_eq!(settings.listen, "127.0.0.1:3333");
+        assert!(!settings.prune.enabled);
+        assert!(settings.stats);
+
+        // Env wins over config when the CLI is silent.
+        let settings = resolve_trim(&TrimArgs::default(), &config, &env);
+        assert_eq!(settings.options.kind, Kind::Cargo);
+        let settings = resolve_serve(&ServeArgs::default(), &config, &env);
+        assert_eq!(settings.listen, "127.0.0.1:2222");
+        assert!(settings.prune.enabled);
+        assert!(settings.stats);
+
+        // Config wins over defaults when neither CLI nor env is set.
+        let settings = resolve_trim(&TrimArgs::default(), &config, &Env::default());
+        assert_eq!(settings.options.kind, Kind::Json);
+        assert!(!settings.options.strip_ansi);
+        let settings = resolve_serve(&ServeArgs::default(), &config, &Env::default());
+        assert_eq!(settings.listen, "127.0.0.1:1111");
+        assert!(!settings.stats);
+    }
+
+    #[test]
+    fn config_flags_are_extracted_and_validated() {
+        let (path, disabled, rest) =
+            extract_config_arg(&args(&["trim", "--config", "/tmp/a.toml", "--stats"])).unwrap();
+        assert_eq!(path.as_deref(), Some("/tmp/a.toml"));
+        assert!(!disabled);
+        assert_eq!(rest, args(&["trim", "--stats"]));
+
+        let (path, disabled, rest) = extract_config_arg(&args(&["--no-config", "trim"])).unwrap();
+        assert!(path.is_none());
+        assert!(disabled);
+        assert_eq!(rest, args(&["trim"]));
+
+        assert!(extract_config_arg(&args(&["trim", "--config"])).is_err());
+        assert!(extract_config_arg(&args(&["--config", "a", "--no-config"])).is_err());
+    }
+
+    #[test]
+    fn help_does_not_fail_on_a_missing_config_file() {
+        let (code, out, _) = execute(
+            &["--config", "/definitely/missing/tokpress.toml", "--help"],
+            b"",
+        );
+        assert_eq!(code, 0);
+        assert!(String::from_utf8_lossy(&out).contains("USAGE"));
     }
 
     #[test]
@@ -969,5 +1525,97 @@ mod tests {
             String::from_utf8_lossy(&out),
             "{\"error\":\"bad\",\"code\":500}"
         );
+    }
+
+    fn temp_dir() -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let id = NEXT.fetch_add(1, Ordering::SeqCst);
+        let dir =
+            std::env::temp_dir().join(format!("tokpress-cli-unit-{}-{id}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn trim_record_writes_to_the_configured_store_and_stats_reports_it() {
+        let dir = temp_dir();
+        let store = dir.join("stats.jsonl");
+        let config = dir.join("config.toml");
+        std::fs::write(
+            &config,
+            format!("[stats]\npath = \"{}\"\n", store.display()),
+        )
+        .expect("write config");
+        let config_arg = config.to_str().expect("utf-8 config path");
+
+        let input = b"   Compiling demo v0.1.0\n   Compiling a v1.0.0\n   Finished dev\n";
+        let (code, _, _) = execute(
+            &["--config", config_arg, "trim", "--record", "--stats"],
+            input,
+        );
+        assert_eq!(code, 0);
+        assert!(store.is_file(), "store must be created");
+
+        let (code, out, err) = execute(&["--config", config_arg, "stats", "--json"], b"");
+        assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
+        let report: serde_json::Value = serde_json::from_slice(&out).expect("stats JSON report");
+        assert_eq!(report["requests"], 1);
+        assert_eq!(report["trim"]["requests"], 1);
+        assert!(report["before_tokens"].as_u64().unwrap() > 0);
+        assert!(report["saved_tokens"].as_u64().unwrap() > 0);
+        assert_eq!(report["by_kind"][0]["kind"], "cargo");
+
+        let (code, out, _) = execute(&["--config", config_arg, "stats", "--path"], b"");
+        assert_eq!(code, 0);
+        assert_eq!(
+            String::from_utf8_lossy(&out).trim(),
+            store.to_str().unwrap()
+        );
+
+        // Logging without --record must not add entries.
+        let (code, _, _) = execute(&["--config", config_arg, "trim", "--stats"], input);
+        assert_eq!(code, 0);
+        let (code, out, _) = execute(&["--config", config_arg, "stats", "--json"], b"");
+        assert_eq!(code, 0);
+        let report: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(report["requests"], 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stats_human_report_and_missing_store() {
+        let dir = temp_dir();
+        let store = dir.join("absent.jsonl");
+        let config = dir.join("config.toml");
+        std::fs::write(
+            &config,
+            format!("[stats]\npath = \"{}\"\n", store.display()),
+        )
+        .unwrap();
+        let config_arg = config.to_str().unwrap();
+
+        let (code, out, _) = execute(&["--config", config_arg, "stats"], b"");
+        assert_eq!(code, 0);
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.contains("no requests recorded yet"), "{text}");
+        assert!(text.contains("store:"), "{text}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invalid_config_fails_with_line_context() {
+        let dir = temp_dir();
+        let config = dir.join("config.toml");
+        std::fs::write(&config, "[trim]\nkind = \"yaml\"\n").unwrap();
+        let (code, _, err) = execute(&["--config", config.to_str().unwrap(), "trim"], b"");
+        assert_eq!(code, 2);
+        let err = String::from_utf8_lossy(&err);
+        assert!(err.contains("invalid trim.kind"), "{err}");
+        assert!(err.contains("line 2"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
