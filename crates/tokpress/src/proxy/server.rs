@@ -171,8 +171,8 @@ fn maybe_compress(
         return None;
     }
     let text = std::str::from_utf8(body).ok()?;
-    openai::compress_request_body_with_prune(url, text, &config.prune)
-        .or_else(|| anthropic::compress_request_body_with_prune(url, text, &config.prune))
+    openai::compress_request_body_with_prune(url, text, &config.prune, &config.cache)
+        .or_else(|| anthropic::compress_request_body_with_prune(url, text, &config.prune, &config.cache))
 }
 
 fn looks_like_json(headers: &[(String, String)]) -> bool {
@@ -269,12 +269,13 @@ fn forward(
         if let Some(compression) = &compression {
             let saved = compression.before_tokens - compression.after_tokens;
             config.log(&format!(
-                "{method} {path} tool output {before} -> {after} tokens ({saved} fewer, {count} field(s), {pruned} pruned result(s), {deduped} deduped read(s)), bytes {before_bytes} -> {after_bytes}, upstream {status}",
+                "{method} {path} tool output {before} -> {after} tokens ({saved} fewer, {count} field(s), {pruned} pruned result(s), {deduped} deduped read(s), {protected} cache-protected message(s)), bytes {before_bytes} -> {after_bytes}, upstream {status}",
                 before = compression.before_tokens,
                 after = compression.after_tokens,
                 count = compression.tool_outputs,
                 pruned = compression.pruned_results,
                 deduped = compression.deduped_reads,
+                protected = compression.protected_messages,
                 before_bytes = compression.before_bytes,
                 after_bytes = compression.after_bytes,
             ));

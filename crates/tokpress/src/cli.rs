@@ -6,7 +6,7 @@
 use std::io::{self, Read, Write};
 
 use crate::compress::{self, Kind, Options};
-use crate::proxy::{self, Proxy, ProxyConfig, PruneConfig};
+use crate::proxy::{self, CacheConfig, Proxy, ProxyConfig, PruneConfig};
 use crate::tokens;
 use crate::VERSION;
 
@@ -21,6 +21,7 @@ USAGE:
                  [--max-body-bytes <n>] [--stats]
                  [--prune] [--keep-recent <n>] [--prune-min-bytes <n>]
                  [--max-kept-lines <n>] [--dedup-reads] [--dedup-min-bytes <n>]
+                 [--protect-prefix-messages <n>] [--no-respect-cache-control]
   tokpress --help | --version
 
 COMMANDS:
@@ -69,6 +70,14 @@ SERVE OPTIONS:
                          to the first read (default: off; env TOKPRESS_DEDUP_READS).
   --dedup-min-bytes <n>  Minimum read size before deduplication (default 256;
                          env TOKPRESS_DEDUP_MIN_BYTES).
+  --protect-prefix-messages <n>
+                         Never rewrite the first n messages/items, keeping the
+                         prompt prefix stable for provider caching (default 0;
+                         env TOKPRESS_PROTECT_PREFIX_MESSAGES).
+  --no-respect-cache-control
+                         Rewrite content before Anthropic cache_control markers
+                         too (default: everything up to and including the last
+                         marker is protected; env TOKPRESS_RESPECT_CACHE_CONTROL).
 
 TOKEN ESTIMATE:
   ASCII text is estimated at about one token per four characters; each
@@ -106,12 +115,19 @@ struct PruneArgs {
     max_kept_lines: Option<usize>,
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+struct CacheArgs {
+    protect_prefix_messages: Option<usize>,
+    respect_cache_control: Option<bool>,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct ServeArgs {
     listen: Option<String>,
     upstream: Option<String>,
     compress: bool,
     prune: PruneArgs,
+    cache: CacheArgs,
     max_body_bytes: Option<usize>,
     stats: bool,
 }
@@ -272,12 +288,20 @@ fn run_serve<E: Write>(args: &ServeArgs, stderr: &mut E) -> i32 {
             return 2;
         }
     };
+    let cache = match cache_config(&args.cache) {
+        Ok(cache) => cache,
+        Err(message) => {
+            let _ = writeln!(stderr, "error: {message}");
+            return 2;
+        }
+    };
 
     let config = ProxyConfig {
         listen,
         upstream: upstream.clone(),
         compress: args.compress,
         prune,
+        cache,
         max_body_bytes,
         stats: args.stats,
         logger: None,
@@ -295,11 +319,17 @@ fn run_serve<E: Write>(args: &ServeArgs, stderr: &mut E) -> i32 {
     let _ = writeln!(stderr, "tokpress {VERSION}: listening on http://{address}");
     let _ = writeln!(
         stderr,
-        "tokpress: upstream {} (compression {}, pruning {}, read dedup {})",
+        "tokpress: upstream {} (compression {}, pruning {}, read dedup {}, cache prefix {}, cache_control {})",
         proxy::display_url(&upstream),
         if args.compress { "on" } else { "off" },
         if prune.enabled { "on" } else { "off" },
-        if prune.dedup_reads { "on" } else { "off" }
+        if prune.dedup_reads { "on" } else { "off" },
+        cache.protect_prefix_messages,
+        if cache.respect_cache_control {
+            "respected"
+        } else {
+            "ignored"
+        }
     );
     let _ = writeln!(
         stderr,
@@ -377,6 +407,7 @@ fn parse_serve(args: &[String]) -> Result<Command, String> {
     let mut upstream = None;
     let mut compress = true;
     let mut prune = PruneArgs::default();
+    let mut cache = CacheArgs::default();
     let mut max_body_bytes = None;
     let mut stats = false;
     let mut i = 0;
@@ -388,6 +419,8 @@ fn parse_serve(args: &[String]) -> Result<Command, String> {
             "--stats" => stats = true,
             "--prune" => prune.enabled = true,
             "--dedup-reads" => prune.dedup_reads = true,
+            "--no-respect-cache-control" => cache.respect_cache_control = Some(false),
+            "--respect-cache-control" => cache.respect_cache_control = Some(true),
             "--listen" => {
                 i += 1;
                 listen = Some(option_value(args, i, "--listen")?.to_string());
@@ -428,6 +461,13 @@ fn parse_serve(args: &[String]) -> Result<Command, String> {
                     "--max-kept-lines",
                 )?);
             }
+            "--protect-prefix-messages" => {
+                i += 1;
+                cache.protect_prefix_messages = Some(parse_usize(
+                    option_value(args, i, "--protect-prefix-messages")?,
+                    "--protect-prefix-messages",
+                )?);
+            }
             _ if arg.starts_with("--listen=") => {
                 listen = Some(arg["--listen=".len()..].to_string());
             }
@@ -461,6 +501,12 @@ fn parse_serve(args: &[String]) -> Result<Command, String> {
                     "--max-kept-lines",
                 )?);
             }
+            _ if arg.starts_with("--protect-prefix-messages=") => {
+                cache.protect_prefix_messages = Some(parse_usize(
+                    &arg["--protect-prefix-messages=".len()..],
+                    "--protect-prefix-messages",
+                )?);
+            }
             other => return Err(format!("unknown option `{other}` for serve")),
         }
         i += 1;
@@ -470,6 +516,7 @@ fn parse_serve(args: &[String]) -> Result<Command, String> {
         upstream,
         compress,
         prune,
+        cache,
         max_body_bytes,
         stats,
     }))
@@ -524,6 +571,21 @@ fn prune_config(args: &PruneArgs) -> Result<PruneConfig, String> {
             .max_kept_lines
             .or(env_count("TOKPRESS_MAX_KEPT_LINES")?)
             .unwrap_or(defaults.max_kept_lines),
+    })
+}
+
+/// Build a layer-3 cache configuration from CLI flags and environment defaults.
+fn cache_config(args: &CacheArgs) -> Result<CacheConfig, String> {
+    let defaults = CacheConfig::default();
+    Ok(CacheConfig {
+        protect_prefix_messages: args
+            .protect_prefix_messages
+            .or(env_count("TOKPRESS_PROTECT_PREFIX_MESSAGES")?)
+            .unwrap_or(defaults.protect_prefix_messages),
+        respect_cache_control: args
+            .respect_cache_control
+            .or(env_flag("TOKPRESS_RESPECT_CACHE_CONTROL")?)
+            .unwrap_or(defaults.respect_cache_control),
     })
 }
 
@@ -673,6 +735,8 @@ mod tests {
         assert!(parse(&args(&["serve", "--prune-min-bytes", "0"])).is_err());
         assert!(parse(&args(&["serve", "--dedup-min-bytes", "0"])).is_err());
         assert!(parse(&args(&["serve", "--max-kept-lines", "0"])).is_err());
+        assert!(parse(&args(&["serve", "--protect-prefix-messages", "-1"])).is_err());
+        assert!(parse(&args(&["serve", "--protect-prefix-messages", "x"])).is_err());
         assert!(parse(&args(&["serve", "--listen"])).is_err());
         assert!(parse(&args(&["frobnicate"])).is_err());
     }
@@ -684,6 +748,7 @@ mod tests {
             upstream: Some("http://127.0.0.1:8080".to_string()),
             compress: false,
             prune: PruneArgs::default(),
+            cache: CacheArgs::default(),
             max_body_bytes: Some(1024),
             stats: true,
         }));
@@ -719,6 +784,7 @@ mod tests {
                 upstream: None,
                 compress: true,
                 prune: PruneArgs::default(),
+                cache: CacheArgs::default(),
                 max_body_bytes: None,
                 stats: false,
             }))
@@ -739,6 +805,7 @@ mod tests {
                 min_dedup_bytes: Some(128),
                 max_kept_lines: Some(16),
             },
+            cache: CacheArgs::default(),
             max_body_bytes: None,
             stats: false,
         }));
@@ -770,6 +837,47 @@ mod tests {
             ])),
             expected
         );
+    }
+
+    #[test]
+    fn parses_cache_options_in_both_forms() {
+        let expected = Ok(Command::Serve(ServeArgs {
+            listen: None,
+            upstream: None,
+            compress: true,
+            prune: PruneArgs::default(),
+            cache: CacheArgs {
+                protect_prefix_messages: Some(4),
+                respect_cache_control: Some(false),
+            },
+            max_body_bytes: None,
+            stats: false,
+        }));
+        assert_eq!(
+            parse(&args(&[
+                "serve",
+                "--protect-prefix-messages",
+                "4",
+                "--no-respect-cache-control",
+            ])),
+            expected
+        );
+        assert_eq!(
+            parse(&args(&[
+                "serve",
+                "--protect-prefix-messages=4",
+                "--no-respect-cache-control",
+            ])),
+            expected
+        );
+
+        let cache = cache_config(&CacheArgs {
+            protect_prefix_messages: Some(3),
+            respect_cache_control: Some(false),
+        })
+        .expect("valid cache config");
+        assert_eq!(cache.protect_prefix_messages, 3);
+        assert!(!cache.respect_cache_control);
     }
 
     #[test]

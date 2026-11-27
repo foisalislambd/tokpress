@@ -7,6 +7,7 @@
 use serde_json::{Map, Value};
 
 use super::body::{compress_text, compressed_json, BodyCompression, Edits};
+use super::cache::{self, CacheConfig};
 use super::prune::{self, PruneConfig};
 
 /// Which OpenAI-compatible request shape a path uses.
@@ -37,15 +38,21 @@ fn endpoint_for(path: &str) -> Endpoint {
 /// original bytes unchanged.
 #[cfg(test)]
 pub fn compress_request_body(path: &str, body: &str) -> Option<BodyCompression> {
-    compress_request_body_with_prune(path, body, &PruneConfig::default())
+    compress_request_body_with_prune(
+        path,
+        body,
+        &PruneConfig::default(),
+        &CacheConfig::default(),
+    )
 }
 
-/// Like [`compress_request_body`], but also applies optional layer-2 pruning
-/// and repeated-read deduplication.
+/// Like [`compress_request_body`], but also applies optional layer-2 pruning,
+/// repeated-read deduplication and layer-3 cache-boundary protection.
 pub(crate) fn compress_request_body_with_prune(
     path: &str,
     body: &str,
     prune_config: &PruneConfig,
+    cache_config: &CacheConfig,
 ) -> Option<BodyCompression> {
     let endpoint = endpoint_for(path);
     if endpoint == Endpoint::Other {
@@ -53,36 +60,48 @@ pub(crate) fn compress_request_body_with_prune(
     }
 
     let mut value: Value = serde_json::from_str(body).ok()?;
-    let (deduped_reads, pruned_results) = match endpoint {
-        Endpoint::Chat => (
-            prune::dedup_chat(&mut value, prune_config),
-            prune::prune_chat(&mut value, prune_config),
-        ),
-        Endpoint::Responses => (
-            prune::dedup_responses(&mut value, prune_config),
-            prune::prune_responses(&mut value, prune_config),
-        ),
-        Endpoint::Other => (0, 0),
+    let (protected_messages, deduped_reads, pruned_results) = match endpoint {
+        Endpoint::Chat => {
+            let protected = cache::chat_boundary(&value, cache_config);
+            (
+                protected,
+                prune::dedup_chat(&mut value, prune_config, protected),
+                prune::prune_chat(&mut value, prune_config, protected),
+            )
+        }
+        Endpoint::Responses => {
+            let protected = cache::responses_boundary(&value, cache_config);
+            (
+                protected,
+                prune::dedup_responses(&mut value, prune_config, protected),
+                prune::prune_responses(&mut value, prune_config, protected),
+            )
+        }
+        Endpoint::Other => (0, 0, 0),
     };
     let tool_outputs = match endpoint {
-        Endpoint::Chat => compress_chat(&mut value),
-        Endpoint::Responses => compress_responses(&mut value),
+        Endpoint::Chat => compress_chat(&mut value, protected_messages),
+        Endpoint::Responses => compress_responses(&mut value, protected_messages),
         Endpoint::Other => 0,
     };
     let edits = Edits {
         tool_outputs,
         pruned_results,
         deduped_reads,
+        protected_messages,
     };
     compressed_json(body, &value, edits)
 }
 
-fn compress_chat(root: &mut Value) -> usize {
+fn compress_chat(root: &mut Value, protected: usize) -> usize {
     let Some(messages) = root.get_mut("messages").and_then(Value::as_array_mut) else {
         return 0;
     };
     let mut count = 0;
-    for message in messages.iter_mut() {
+    for (index, message) in messages.iter_mut().enumerate() {
+        if index < protected {
+            continue;
+        }
         let Some(object) = message.as_object_mut() else {
             continue;
         };
@@ -105,12 +124,15 @@ const RESPONSES_OUTPUT_TYPES: [&str; 5] = [
     "mcp_call_output",
 ];
 
-fn compress_responses(root: &mut Value) -> usize {
+fn compress_responses(root: &mut Value, protected: usize) -> usize {
     let Some(input) = root.get_mut("input").and_then(Value::as_array_mut) else {
         return 0;
     };
     let mut count = 0;
-    for item in input.iter_mut() {
+    for (index, item) in input.iter_mut().enumerate() {
+        if index < protected {
+            continue;
+        }
         let Some(object) = item.as_object_mut() else {
             continue;
         };
@@ -319,5 +341,180 @@ mod tests {
         assert_eq!(body.after_bytes, body.text.len());
         assert_eq!(body.tool_outputs, 1);
         assert!(body.text.len() < input.to_string().len());
+    }
+
+    fn compress_with_cache(path: &str, input: Value, cache: &CacheConfig) -> Option<(Value, BodyCompression)> {
+        let body = input.to_string();
+        compress_request_body_with_prune(path, &body, &PruneConfig::default(), cache).map(
+            |compressed| {
+                let output = serde_json::from_str(&compressed.text).expect("valid JSON");
+                (output, compressed)
+            },
+        )
+    }
+
+    fn chat_tool_round(id: &str, result: &str) -> (Value, Value) {
+        (
+            json!({
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{
+                    "id": id,
+                    "type": "function",
+                    "function": {"name": "shell", "arguments": "{\"command\":\"cargo test\"}"}
+                }]
+            }),
+            json!({"role": "tool", "tool_call_id": id, "content": result}),
+        )
+    }
+
+    #[test]
+    fn cache_control_protects_marked_openai_content_parts() {
+        let input = json!({
+            "messages": [
+                {"role": "user", "content": "run tests twice"},
+                {"role": "tool", "tool_call_id": "old", "content": [{
+                    "type": "text", "text": CARGO,
+                    "cache_control": {"type": "ephemeral"}
+                }]},
+                {"role": "tool", "tool_call_id": "new", "content": CARGO}
+            ]
+        });
+        let (output, measurement) =
+            compress_with_cache("/v1/chat/completions", input, &CacheConfig::default())
+                .expect("later tool result compresses");
+        assert_eq!(measurement.protected_messages, 2);
+        assert_eq!(output["messages"][1]["content"][0]["text"], CARGO);
+        assert_eq!(
+            output["messages"][1]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+        let later = output["messages"][2]["content"].as_str().unwrap();
+        assert!(later.len() < CARGO.len());
+        assert!(later.contains("error[E0425]"));
+        assert!(later.contains("attempt to divide by zero"));
+    }
+
+    #[test]
+    fn protect_prefix_messages_keeps_early_openai_results_verbatim() {
+        let input = json!({
+            "messages": [
+                {"role": "tool", "tool_call_id": "old", "content": CARGO},
+                {"role": "user", "content": "continue"},
+                {"role": "tool", "tool_call_id": "new", "content": CARGO}
+            ]
+        });
+        let cache = CacheConfig {
+            protect_prefix_messages: 1,
+            respect_cache_control: true,
+        };
+        let (output, measurement) =
+            compress_with_cache("/v1/chat/completions", input, &cache).expect("later result shrinks");
+        assert_eq!(measurement.protected_messages, 1);
+        assert_eq!(output["messages"][0]["content"], CARGO);
+        assert!(output["messages"][2]["content"]
+            .as_str()
+            .unwrap()
+            .contains("error[E0425]"));
+    }
+
+    #[test]
+    fn chat_message_prefix_is_byte_identical_across_turns() {
+        let (call_one, result_one) = chat_tool_round("call_1", CARGO);
+        let turn_one = json!({
+            "model": "gpt-4o-mini",
+            "messages": [
+                {"role": "system", "content": "You are terse."},
+                {"role": "user", "content": "run the tests"},
+                call_one,
+                result_one
+            ],
+            "stream": false
+        });
+        let turn_one_len = turn_one["messages"].as_array().unwrap().len();
+
+        let (call_two, result_two) = chat_tool_round("call_2", CARGO);
+        let mut messages = turn_one["messages"].as_array().unwrap().clone();
+        messages.push(json!({"role": "assistant", "content": "retry"}));
+        messages.push(json!({"role": "user", "content": "again"}));
+        messages.push(call_two);
+        messages.push(result_two);
+        let turn_two = json!({
+            "model": "gpt-4o-mini",
+            "messages": messages,
+            "stream": false
+        });
+
+        let (compressed_one, _) =
+            compress_with_cache("/v1/chat/completions", turn_one, &CacheConfig::default())
+                .expect("turn one compresses");
+        let (compressed_two, _) =
+            compress_with_cache("/v1/chat/completions", turn_two, &CacheConfig::default())
+                .expect("turn two compresses");
+
+        let prefix_one = serde_json::to_string(&compressed_one["messages"]).unwrap();
+        let prefix_two = serde_json::to_string(
+            &compressed_two["messages"].as_array().unwrap()[..turn_one_len],
+        )
+        .unwrap();
+        assert_eq!(
+            prefix_one, prefix_two,
+            "the cached message prefix must be byte-identical between turns"
+        );
+        assert!(prefix_one.contains("error[E0425]"));
+        assert!(prefix_one.contains("test result: FAILED"));
+
+        // Order is never changed.
+        let roles: Vec<&str> = compressed_two["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|message| message["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            roles,
+            ["system", "user", "assistant", "tool", "assistant", "user", "assistant", "tool"]
+        );
+    }
+
+    #[test]
+    fn responses_input_prefix_is_byte_identical_across_turns() {
+        let turn_one = json!({
+            "model": "gpt-5",
+            "input": [
+                {"type": "message", "role": "system", "content": "You are terse."},
+                {"type": "message", "role": "user", "content": "run the tests"},
+                {"type": "function_call", "call_id": "call_1", "name": "shell",
+                 "arguments": "{\"command\":\"cargo test\"}"},
+                {"type": "function_call_output", "call_id": "call_1", "output": CARGO}
+            ]
+        });
+        let turn_one_len = turn_one["input"].as_array().unwrap().len();
+
+        let mut items = turn_one["input"].as_array().unwrap().clone();
+        items.push(json!({"type": "message", "role": "assistant", "content": "retry"}));
+        items.push(json!({"type": "message", "role": "user", "content": "again"}));
+        items.push(json!({"type": "function_call", "call_id": "call_2", "name": "shell",
+                          "arguments": "{\"command\":\"cargo test\"}"}));
+        items.push(json!({"type": "function_call_output", "call_id": "call_2", "output": CARGO}));
+        let turn_two = json!({"model": "gpt-5", "input": items});
+
+        let (compressed_one, _) =
+            compress_with_cache("/v1/responses", turn_one, &CacheConfig::default())
+                .expect("turn one compresses");
+        let (compressed_two, _) =
+            compress_with_cache("/v1/responses", turn_two, &CacheConfig::default())
+                .expect("turn two compresses");
+
+        let prefix_one = serde_json::to_string(&compressed_one["input"]).unwrap();
+        let prefix_two =
+            serde_json::to_string(&compressed_two["input"].as_array().unwrap()[..turn_one_len])
+                .unwrap();
+        assert_eq!(
+            prefix_one, prefix_two,
+            "the cached Responses prefix must be byte-identical between turns"
+        );
+        assert!(prefix_one.contains("src/lib.rs:5:9"));
+        assert!(prefix_one.contains("attempt to divide by zero"));
     }
 }

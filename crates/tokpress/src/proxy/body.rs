@@ -14,6 +14,8 @@ pub(crate) struct Edits {
     pub(crate) pruned_results: usize,
     /// Repeated file reads replaced by an "already read" reference.
     pub(crate) deduped_reads: usize,
+    /// Leading messages/items left untouched by the layer-3 cache boundary.
+    pub(crate) protected_messages: usize,
 }
 
 impl Edits {
@@ -42,6 +44,8 @@ pub(crate) struct BodyCompression {
     pub(crate) pruned_results: usize,
     /// Number of repeated file reads replaced by a reference.
     pub(crate) deduped_reads: usize,
+    /// Number of leading messages/items protected by the cache boundary.
+    pub(crate) protected_messages: usize,
 }
 
 /// Serialise a rewritten request only when at least one edit was made and the
@@ -73,6 +77,7 @@ pub(crate) fn compressed_json(
         tool_outputs: edits.tool_outputs,
         pruned_results: edits.pruned_results,
         deduped_reads: edits.deduped_reads,
+        protected_messages: edits.protected_messages,
     })
 }
 

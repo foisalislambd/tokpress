@@ -58,7 +58,10 @@ impl Default for PruneConfig {
 // ---------------------------------------------------------------------------
 
 /// Deduplicate repeated file reads in OpenAI chat messages.
-pub(crate) fn dedup_chat(root: &mut Value, config: &PruneConfig) -> usize {
+///
+/// `protected` is the layer-3 cache boundary: reads before it are recorded but
+/// never rewritten.
+pub(crate) fn dedup_chat(root: &mut Value, config: &PruneConfig, protected: usize) -> usize {
     if !config.dedup_reads {
         return 0;
     }
@@ -102,6 +105,9 @@ pub(crate) fn dedup_chat(root: &mut Value, config: &PruneConfig) -> usize {
             .and_then(|reads| reads.iter().find(|(_, earlier)| earlier == text))
             .map(|(index, _)| *index);
         if let Some(previous) = previous {
+            if index < protected {
+                continue;
+            }
             let stub = dedup_stub(previous);
             if smaller_than(&stub, text) {
                 *content = Value::String(stub);
@@ -117,7 +123,7 @@ pub(crate) fn dedup_chat(root: &mut Value, config: &PruneConfig) -> usize {
 }
 
 /// Prune old, large tool results in OpenAI chat messages.
-pub(crate) fn prune_chat(root: &mut Value, config: &PruneConfig) -> usize {
+pub(crate) fn prune_chat(root: &mut Value, config: &PruneConfig, protected: usize) -> usize {
     if !config.enabled {
         return 0;
     }
@@ -127,7 +133,10 @@ pub(crate) fn prune_chat(root: &mut Value, config: &PruneConfig) -> usize {
     let indices: Vec<usize> = messages
         .iter()
         .enumerate()
-        .filter(|(_, message)| {
+        .filter(|(index, message)| {
+            if *index < protected {
+                return false;
+            }
             let role = message.get("role").and_then(Value::as_str).unwrap_or("");
             role == "tool" || role == "function"
         })
@@ -192,7 +201,7 @@ const RESPONSES_OUTPUT_TYPES: [&str; 5] = [
 ];
 
 /// Deduplicate repeated file reads in OpenAI Responses input items.
-pub(crate) fn dedup_responses(root: &mut Value, config: &PruneConfig) -> usize {
+pub(crate) fn dedup_responses(root: &mut Value, config: &PruneConfig, protected: usize) -> usize {
     if !config.dedup_reads {
         return 0;
     }
@@ -236,6 +245,9 @@ pub(crate) fn dedup_responses(root: &mut Value, config: &PruneConfig) -> usize {
             .and_then(|reads| reads.iter().find(|(_, earlier)| earlier == text))
             .map(|(index, _)| *index);
         if let Some(previous) = previous {
+            if index < protected {
+                continue;
+            }
             let stub = dedup_stub(previous);
             if smaller_than(&stub, text) {
                 *output = Value::String(stub);
@@ -251,7 +263,7 @@ pub(crate) fn dedup_responses(root: &mut Value, config: &PruneConfig) -> usize {
 }
 
 /// Prune old, large tool outputs in OpenAI Responses input items.
-pub(crate) fn prune_responses(root: &mut Value, config: &PruneConfig) -> usize {
+pub(crate) fn prune_responses(root: &mut Value, config: &PruneConfig, protected: usize) -> usize {
     if !config.enabled {
         return 0;
     }
@@ -261,7 +273,10 @@ pub(crate) fn prune_responses(root: &mut Value, config: &PruneConfig) -> usize {
     let indices: Vec<usize> = input
         .iter()
         .enumerate()
-        .filter(|(_, item)| {
+        .filter(|(index, item)| {
+            if *index < protected {
+                return false;
+            }
             item.get("type")
                 .and_then(Value::as_str)
                 .map(|kind| RESPONSES_OUTPUT_TYPES.contains(&kind))
@@ -313,7 +328,7 @@ fn responses_call_paths(input: &[Value]) -> HashMap<String, String> {
 // ---------------------------------------------------------------------------
 
 /// Deduplicate repeated file reads in Anthropic `tool_result` blocks.
-pub(crate) fn dedup_anthropic(root: &mut Value, config: &PruneConfig) -> usize {
+pub(crate) fn dedup_anthropic(root: &mut Value, config: &PruneConfig, protected: usize) -> usize {
     if !config.dedup_reads {
         return 0;
     }
@@ -363,6 +378,9 @@ pub(crate) fn dedup_anthropic(root: &mut Value, config: &PruneConfig) -> usize {
                 .and_then(|reads| reads.iter().find(|(_, earlier)| earlier == text))
                 .map(|(index, _)| *index);
             if let Some(previous) = previous {
+                if message_index < protected {
+                    continue;
+                }
                 let stub = dedup_stub(previous);
                 if smaller_than(&stub, text) {
                     *content = Value::String(stub);
@@ -379,7 +397,7 @@ pub(crate) fn dedup_anthropic(root: &mut Value, config: &PruneConfig) -> usize {
 }
 
 /// Prune old, large `tool_result` bodies in Anthropic messages.
-pub(crate) fn prune_anthropic(root: &mut Value, config: &PruneConfig) -> usize {
+pub(crate) fn prune_anthropic(root: &mut Value, config: &PruneConfig, protected: usize) -> usize {
     if !config.enabled {
         return 0;
     }
@@ -388,6 +406,9 @@ pub(crate) fn prune_anthropic(root: &mut Value, config: &PruneConfig) -> usize {
     };
     let mut positions = Vec::new();
     for (message_index, message) in messages.iter().enumerate() {
+        if message_index < protected {
+            continue;
+        }
         let Some(blocks) = message.get("content").and_then(Value::as_array) else {
             continue;
         };
@@ -663,7 +684,7 @@ mod tests {
                 {"role": "tool", "tool_call_id": "new", "content": CARGO}
             ]
         });
-        let pruned = prune_chat(&mut root, &enabled());
+        let pruned = prune_chat(&mut root, &enabled(), 0);
         assert_eq!(pruned, 1);
 
         let old = root["messages"][1]["content"].as_str().unwrap();
@@ -700,7 +721,7 @@ mod tests {
             keep_recent_results: 1,
             ..enabled()
         };
-        assert_eq!(prune_chat(&mut root, &config), 0);
+        assert_eq!(prune_chat(&mut root, &config, 0), 0);
         assert!(root["messages"][0]["content"]
             .as_str()
             .unwrap()
@@ -713,7 +734,7 @@ mod tests {
                 {"role": "tool", "content": "newer"}
             ]
         });
-        assert_eq!(prune_chat(&mut tiny, &enabled()), 0);
+        assert_eq!(prune_chat(&mut tiny, &enabled(), 0), 0);
         assert_eq!(tiny["messages"][0]["content"], "ok\n");
     }
 
@@ -726,7 +747,7 @@ mod tests {
             ]
         });
         let before = root.clone();
-        assert_eq!(prune_chat(&mut root, &PruneConfig::default()), 0);
+        assert_eq!(prune_chat(&mut root, &PruneConfig::default(), 0), 0);
         assert_eq!(root, before);
     }
 
@@ -742,7 +763,7 @@ mod tests {
                 {"role": "tool", "tool_call_id": "call_2", "content": READ}
             ]
         });
-        let deduped = dedup_chat(&mut root, &enabled());
+        let deduped = dedup_chat(&mut root, &enabled(), 0);
         assert_eq!(deduped, 1);
         assert_eq!(root["messages"][2]["content"], READ);
         assert_eq!(root["messages"][2]["tool_call_id"], "call_1");
@@ -765,7 +786,7 @@ mod tests {
                 {"role": "tool", "tool_call_id": "call_3", "content": READ}
             ]
         });
-        assert_eq!(dedup_chat(&mut root, &enabled()), 1);
+        assert_eq!(dedup_chat(&mut root, &enabled(), 0), 1);
         assert_eq!(root["messages"][3]["content"], "changed contents\n");
         assert!(root["messages"][5]["content"]
             .as_str()
@@ -789,7 +810,7 @@ mod tests {
                 {"role": "tool", "tool_call_id": "write_2", "content": READ}
             ]
         });
-        assert_eq!(dedup_chat(&mut root, &enabled()), 0);
+        assert_eq!(dedup_chat(&mut root, &enabled(), 0), 0);
         assert_eq!(root["messages"][3]["content"], READ);
 
         let mut shell = json!({
@@ -806,7 +827,7 @@ mod tests {
                 {"role": "tool", "tool_call_id": "s2", "content": READ}
             ]
         });
-        assert_eq!(dedup_chat(&mut shell, &enabled()), 0);
+        assert_eq!(dedup_chat(&mut shell, &enabled(), 0), 0);
     }
 
     #[test]
@@ -820,7 +841,7 @@ mod tests {
             ]
         });
         let before = root.clone();
-        assert_eq!(dedup_chat(&mut root, &PruneConfig::default()), 0);
+        assert_eq!(dedup_chat(&mut root, &PruneConfig::default(), 0), 0);
         assert_eq!(root, before);
     }
 
@@ -834,7 +855,7 @@ mod tests {
                 {"type": "function_call_output", "call_id": "new", "output": CARGO}
             ]
         });
-        assert_eq!(prune_responses(&mut root, &enabled()), 1);
+        assert_eq!(prune_responses(&mut root, &enabled(), 0), 1);
         let old = root["input"][1]["output"].as_str().unwrap();
         assert!(old.contains("error[E0425]"));
         assert!(old.contains("test result: FAILED"));
@@ -854,7 +875,7 @@ mod tests {
                 {"type": "function_call_output", "call_id": "call_2", "output": READ}
             ]
         });
-        assert_eq!(dedup_responses(&mut root, &enabled()), 1);
+        assert_eq!(dedup_responses(&mut root, &enabled(), 0), 1);
         assert!(root["input"][3]["output"]
             .as_str()
             .unwrap()
@@ -886,7 +907,7 @@ mod tests {
                 }]}
             ]
         });
-        assert_eq!(prune_anthropic(&mut root, &enabled()), 1);
+        assert_eq!(prune_anthropic(&mut root, &enabled(), 0), 1);
         let result = &root["messages"][2]["content"][0];
         let stub = result["content"].as_str().unwrap();
         assert!(stub.contains("error[E0425]"));
@@ -939,7 +960,7 @@ mod tests {
         });
         // The first read is a plain string; the second is an array and the
         // fourth is an error, so only the third result is deduplicated.
-        assert_eq!(dedup_anthropic(&mut root, &enabled()), 1);
+        assert_eq!(dedup_anthropic(&mut root, &enabled(), 0), 1);
         assert_eq!(root["messages"][1]["content"][0]["content"], READ);
         assert_eq!(
             root["messages"][1]["content"][0]["cache_control"]["type"],
@@ -972,12 +993,81 @@ mod tests {
         });
         let before = body.to_string();
         let mut root = body.clone();
-        let deduped = dedup_chat(&mut root, &enabled());
-        let pruned = prune_chat(&mut root, &enabled());
+        let deduped = dedup_chat(&mut root, &enabled(), 0);
+        let pruned = prune_chat(&mut root, &enabled(), 0);
         let after = root.to_string();
         assert_eq!(deduped, 1);
         assert!(pruned >= 1);
         assert!(tokens::estimate(&after) < tokens::estimate(&before));
         assert!(after.len() < before.len());
+    }
+
+    #[test]
+    fn cache_boundary_prevents_pruning_and_dedup_rewrites() {
+        let mut root = json!({
+            "messages": [
+                read_call("call_1", "src/lib.rs"),
+                {"role": "tool", "tool_call_id": "call_1", "content": READ},
+                read_call("call_2", "src/lib.rs"),
+                {"role": "tool", "tool_call_id": "call_2", "content": READ},
+                {"role": "tool", "tool_call_id": "old", "content": CARGO},
+                {"role": "tool", "tool_call_id": "new", "content": CARGO}
+            ]
+        });
+        let before = root.clone();
+
+        // Everything up to and including message 5 is inside the cached
+        // prefix, so no result or read may be rewritten.
+        assert_eq!(dedup_chat(&mut root, &enabled(), 6), 0);
+        assert_eq!(prune_chat(&mut root, &enabled(), 6), 0);
+        assert_eq!(root, before);
+    }
+
+    #[test]
+    fn cache_boundary_still_lets_later_reads_reference_protected_ones() {
+        let mut root = json!({
+            "messages": [
+                read_call("call_1", "src/lib.rs"),
+                {"role": "tool", "tool_call_id": "call_1", "content": READ},
+                {"role": "assistant", "content": "again"},
+                read_call("call_2", "src/lib.rs"),
+                {"role": "tool", "tool_call_id": "call_2", "content": READ}
+            ]
+        });
+        // The first read (message 2) is protected; the second (message 5) is
+        // not, so it may point back at the protected original.
+        assert_eq!(dedup_chat(&mut root, &enabled(), 2), 1);
+        assert_eq!(root["messages"][1]["content"], READ);
+        assert!(root["messages"][4]["content"]
+            .as_str()
+            .unwrap()
+            .contains("already read above at message 2"));
+    }
+
+    #[test]
+    fn cache_boundary_applies_to_responses_and_anthropic_shapes() {
+        let mut responses = json!({
+            "input": [
+                {"type": "function_call_output", "call_id": "old", "output": CARGO},
+                {"type": "function_call_output", "call_id": "new", "output": CARGO}
+            ]
+        });
+        let before = responses.clone();
+        assert_eq!(prune_responses(&mut responses, &enabled(), 2), 0);
+        assert_eq!(responses, before);
+
+        let mut anthropic = json!({
+            "messages": [
+                {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "old", "content": CARGO}
+                ]},
+                {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "new", "content": CARGO}
+                ]}
+            ]
+        });
+        let before = anthropic.clone();
+        assert_eq!(prune_anthropic(&mut anthropic, &enabled(), 2), 0);
+        assert_eq!(anthropic, before);
     }
 }

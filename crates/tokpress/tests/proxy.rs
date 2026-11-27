@@ -310,6 +310,7 @@ fn start_proxy_with_prune(
         upstream,
         compress,
         prune,
+        cache: tokpress::proxy::CacheConfig::default(),
         max_body_bytes,
         stats,
         logger: Some(Arc::new(move |line| {
@@ -452,8 +453,7 @@ fn anthropic_request(tool_content: &str, stream: bool) -> String {
                 "type": "tool_result",
                 "tool_use_id": "toolu_1",
                 "is_error": true,
-                "content": tool_content,
-                "cache_control": {"type": "ephemeral"}
+                "content": tool_content
             }]}
         ],
         "stream": stream
@@ -1261,10 +1261,6 @@ fn anthropic_tool_results_compress_and_preserve_headers_and_errors() {
         );
         assert_eq!(body["messages"][2]["content"][0]["tool_use_id"], "toolu_1");
         assert_eq!(body["messages"][2]["content"][0]["is_error"], true);
-        assert_eq!(
-            body["messages"][2]["content"][0]["cache_control"]["type"],
-            "ephemeral"
-        );
         assert_eq!(body["stream"], false);
 
         respond(
