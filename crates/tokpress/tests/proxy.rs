@@ -366,6 +366,7 @@ fn start_proxy_full(
         listen: "127.0.0.1:0".to_string(),
         upstream,
         routes: tokpress::proxy::default_routes(),
+        host_routes: Vec::new(),
         compress,
         prune,
         cache,
