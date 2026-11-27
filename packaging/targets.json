@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "repository": "foisalislambd/tokpress",
+  "crate": "tokpress",
+  "archive": "tokpress-{target}.tar.gz",
+  "checksum": "tokpress-{target}.tar.gz.sha256",
+  "targets": [
+    {
+      "triple": "x86_64-unknown-linux-gnu",
+      "os": "linux",
+      "arch": "x64",
+      "npm": "tokpress-linux-x64"
+    },
+    {
+      "triple": "aarch64-unknown-linux-gnu",
+      "os": "linux",
+      "arch": "arm64",
+      "npm": "tokpress-linux-arm64"
+    },
+    {
+      "triple": "x86_64-apple-darwin",
+      "os": "darwin",
+      "arch": "x64",
+      "npm": "tokpress-darwin-x64"
+    },
+    {
+      "triple": "aarch64-apple-darwin",
+      "os": "darwin",
+      "arch": "arm64",
+      "npm": "tokpress-darwin-arm64"
+    },
+    {
+      "triple": "x86_64-pc-windows-msvc",
+      "os": "win32",
+      "arch": "x64",
+      "npm": "tokpress-win32-x64"
+    },
+    {
+      "triple": "aarch64-pc-windows-msvc",
+      "os": "win32",
+      "arch": "arm64",
+      "npm": "tokpress-win32-arm64"
+    }
+  ]
+}

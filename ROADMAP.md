@@ -15,7 +15,7 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 - [x] Layer 1 extension: package-manager install logs (npm, pip, Yarn, pnpm) via `--kind install`
 - [x] M7 Easy setup for beginners: one-command `tokpress setup` (background service, base-URL env, auto-config of known tools), `tokpress uninstall` / `tokpress setup --undo`, and `tokpress doctor`. Also expose the persistent-service command (`tokpress install` or `tokpress service install`).
 - [x] M7b Session wrap: `tokpress wrap <tool>` / `tokpress unwrap <tool>` (opencode, claude, codex, cline, aider, continue, goose; Cursor gets printed instructions)
-- [ ] M8 Packaging and install methods: npm package `tokpress` (per-platform optionalDependencies + thin JS launcher), `cargo install tokpress`, curl|sh and PowerShell install scripts, Homebrew formula/tap, and release binaries for linux/mac/windows on x64 and arm64. Document the Rust crate API.
+- [x] M8 Packaging and install methods: npm package `tokpress` (per-platform optionalDependencies + thin JS launcher), `cargo install tokpress`, curl|sh and PowerShell install scripts, Homebrew formula/tap, and release binaries for linux/mac/windows on x64 and arm64. Document the Rust crate API.
 - [ ] M9 Root `VERSION.md` + GitHub Actions release workflow (tag `vX.Y.Z` and a GitHub release only when the version increases and fmt/clippy/test/build all pass; skip npm/crates.io publish gracefully when a token is absent)
 - [ ] M10 Optional transparent mode (local CA + DNS/hosts redirect for apps that ignore env vars; opt-in, per-host, skip pinned apps, secure CA key, clean rollback)
 - [ ] M11 Deep audit and production readiness: fix any design/security/reliability issue, e2e test script, CI, README "Quick start for beginners" documenting every setup method with the easiest first, production-readiness checklist
@@ -233,6 +233,46 @@ Acceptance:
   Entries retain their recorded Unix timestamp; exports contain only labels, sizes and counts.
 
 ## Log
+- 2026-11-28: **M8 complete — packaging and install methods.** Release packaging now has a
+  single source of truth, `packaging/targets.json`: six targets (linux x64/arm64, macOS
+  x64/arm64, Windows x64/arm64) mapped to `tokpress-<triple>.tar.gz`, an adjacent
+  `.sha256` file and the npm package name for each. `scripts/package-release.sh` stages the
+  binary plus LICENSE/NOTICE/README, writes the archive and checksum, and supports
+  `--bin` for an already-built binary, `--out`, `--version` and `--print-plan`.
+  `scripts/install.sh` is a POSIX shell installer for Linux/macOS: it detects `uname`,
+  refuses Windows targets with a pointer to PowerShell, downloads from GitHub releases or a
+  mirror (`TOKPRESS_DOWNLOAD_BASE_URL`), verifies SHA-256 by default (`--no-verify` warns
+  explicitly), installs by atomic rename into `~/.local/bin` or `--dir`, prints the PATH
+  hint and always ends with the `tokpress setup` next step. `scripts/install.ps1` does the
+  same for Windows (`RuntimeInformation.OSArchitecture`, `Get-FileHash`, built-in `tar.exe`,
+  `%LOCALAPPDATA%\tokpress\bin`, user-PATH update, `-DryRun`, `-NoVerify`). The npm package
+  `npm/tokpress` is a thin Node launcher (`bin/tokpress.js`) plus a tested platform table
+  (`lib/platform.js`); six `npm/platforms/tokpress-{linux,darwin,win32}-{x64,arm64}` packages
+  supply the binary through optionalDependencies and contain no binary in git.
+  `scripts/pack-npm.sh` fills them from release archives and optionally runs `npm pack`;
+  it refuses version drift between Cargo.toml, the platform packages and
+  optionalDependencies. `Formula/tokpress.rb` builds the tagged source release with
+  Homebrew's Rust toolchain (git URL, no source checksum), and
+  `scripts/update-homebrew.sh --version X.Y.Z` rewrites only the version and tag.
+  The crate is publishable: `crates/tokpress/Cargo.toml` now carries authors,
+  documentation, readme, `rust-version = "1.82"`, keywords, categories and docs.rs metadata,
+  with a crate README and expanded `src/lib.rs` module docs containing a doctest. README
+  install order is npm → one-line installers → cargo → Homebrew → manual release binaries,
+  each ending in `tokpress setup`, plus a Library / Rust crate API section. `packaging/README.md`
+  documents the matrix, asset layout, publish order and the M9 release checklist.
+  Measured locally on this machine (release build): `tokpress` binary 4,520,928 bytes,
+  `tokpress-x86_64-unknown-linux-gnu.tar.gz` 1,809,125 bytes with SHA-256
+  `dc97e261…3541e4e`; nothing generated is committed. Added 20 packaging tests covering the
+  target matrix ↔ npm ↔ installer consistency, npm launcher execution (argument and exit-code
+  forwarding, missing optional dependency), `node --test`, a loopback mock release server for
+  install success / bad checksum / `--no-verify` / unsupported targets / `--dry-run`, POSIX
+  syntax + help, archive contents and checksum, npm staging + version-drift rejection,
+  Homebrew rendering/update, publishable crate metadata, no committed binaries and README
+  method ordering. Suite now has **319 tests** (226 unit, 2 benchmark, 29 CLI, 20 packaging,
+  21 proxy, 8 setup, 1 smoke, 11 wrap, 1 doctest). `cargo fmt --all --check`,
+  `cargo build --workspace`, `cargo test --workspace` and clippy with `-D warnings` are green;
+  no secrets or credentials appear in code, fixtures, docs or output. M9 owns `VERSION.md`,
+  the tag, the release workflow and the actual npm/crates.io publish.
 - 2026-11-28: **M7b complete — session `wrap` / `unwrap`.** `tokpress wrap <tool>` is a
   session-scoped alternative to `setup`: it checks `GET /health` on the listen address, starts
   a foreground `tokpress serve` when nothing answers (and stops only that process on exit),
@@ -510,8 +550,11 @@ Acceptance:
     `cargo clippy --workspace --all-targets -- -D warnings`.
 
 ## Next
-- Start M8 (packaging and install methods: npm, `cargo install`, curl|sh, PowerShell,
-  Homebrew, release-binary matrix, Rust crate API docs), then M9–M11 in order. Do not start
+- Start M9 (`VERSION.md` + GitHub Actions release workflow) and then M10–M11 in order. M9 should
+  reuse `packaging/targets.json`, `scripts/package-release.sh`, `scripts/pack-npm.sh`,
+  `scripts/update-homebrew.sh` and the install scripts: build the six targets, attach the
+  archives and `.sha256` files to the `vX.Y.Z` release, bump the npm/platform package versions,
+  run the Homebrew updater, and publish npm/crates.io only when the tokens exist. Do not start
   unnumbered follow-up work while these milestones are unchecked. Keep the full suite, the
   measured-savings floors in `tests/bench.rs` and the secret-free stats assertions green.
   Re-run `cargo run --release --example bench` after any compressor change and update the

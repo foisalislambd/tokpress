@@ -1,2 +1,10 @@
 /target
+/dist
 *.log
+*.tgz
+
+# Release binaries are attached to GitHub Releases, never committed.
+npm/platforms/*/bin/
+npm/platforms/*/LICENSE
+npm/tokpress/LICENSE
+
