@@ -57,12 +57,15 @@ tokpress serve --upstream https://api.anthropic.com --stats
 tokpress serve --listen 127.0.0.1:8787 --upstream https://api.example.com
 ```
 
-Point the client's base URL at `http://127.0.0.1:8787/v1`. The proxy supports
-`/v1/chat/completions`, `/v1/responses`, `/v1/models`, and Anthropic `/v1/messages`; other paths
-are forwarded unchanged. Both ordinary responses and streaming SSE responses are passed through,
-with streamed chunks flushed as they arrive. Anthropic event streams (including `message_start`,
-content-block deltas, and `message_stop`) are forwarded without rewriting. API keys, other
-end-to-end headers, and query strings are forwarded to the upstream and are never logged.
+For OpenAI-style clients, set the base URL to `http://127.0.0.1:8787/v1`. For Anthropic SDKs,
+set it to the root `http://127.0.0.1:8787` because the SDK appends `/v1/messages` itself. Use the
+corresponding root upstream (`https://api.anthropic.com`, not `https://api.anthropic.com/v1`);
+request paths are appended verbatim. The proxy supports `/v1/chat/completions`, `/v1/responses`,
+`/v1/models`, and Anthropic `/v1/messages`; other paths are forwarded unchanged. Both ordinary
+responses and streaming SSE responses are passed through, with streamed chunks flushed as they
+arrive. Anthropic event streams (including `message_start`, content-block deltas, and
+`message_stop`) are forwarded without rewriting. API keys, other end-to-end headers, and query
+strings are forwarded to the upstream and are never logged.
 
 On supported OpenAI requests, only tool/function result text is compressed. On Anthropic messages
 requests, only string `tool_result` content and text blocks inside `tool_result` content arrays

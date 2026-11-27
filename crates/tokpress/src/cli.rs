@@ -266,7 +266,7 @@ fn run_serve<E: Write>(args: &ServeArgs, stderr: &mut E) -> i32 {
     );
     let _ = writeln!(
         stderr,
-        "tokpress: point your client's base URL at http://{address}/v1 (keys are forwarded, never logged)"
+        "tokpress: client base URLs: OpenAI http://{address}/v1; Anthropic http://{address} (keys forwarded, never logged)"
     );
     let _ = stderr.flush();
 
