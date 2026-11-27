@@ -6,7 +6,7 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 - [x] M0 scaffold (workspace, LICENSE, NOTICE, README, AGENTS.md)
 - [x] M1 CLI `trim` + `count` + safety tests
 - [x] M2 OpenAI-compatible proxy (+ streaming)
-- [ ] M3 Anthropic-compatible proxy (+ streaming)
+- [x] M3 Anthropic-compatible proxy (+ streaming)
 - [ ] M4 Conversation pruning + dedup
 - [ ] M5 Cache-friendly ordering
 - [ ] M6 stats / config / docs / benchmarks (measured savings)
@@ -28,6 +28,14 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
   both estimated tokens and bytes, and `trim`/`count` cap stdin at 16 MiB with a bounded reader.
 
 ## Log
+- 2026-11-27: **M3 complete.** Added Anthropic `/v1/messages` compression for string
+  `tool_result` content and text content blocks while preserving non-tool content, tool-use
+  inputs, images, documents, `cache_control`, failure diagnostics and user locations. Shared
+  OpenAI/Anthropic body measurement keeps the never-grow guard in both tokens and bytes.
+  Loopback tests prove `x-api-key`/Anthropic headers remain untouched and secret-free, and SSE
+  events stream immediately and verbatim. The measured compact Anthropic cargo-failure request
+  went from 592 → 483 estimated tokens (−18.4%) and 2,367 → 1,931 bytes. The suite now has
+  124 tests (91 unit and 33 integration/smoke). Build, test, formatting and clippy checks are green.
 - 2026-11-27: **M2 complete; verification fixes applied.** The OpenAI-compatible proxy covers
   chat completions, responses, models, health, non-streaming and SSE pass-through, tool-result
   compression, configurable limits, and secret-free measurements. Fixed the CLI rustfmt regression
@@ -71,6 +79,6 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
     `cargo clippy --workspace --all-targets -- -D warnings`.
 
 ## Next
-- M3: Anthropic-compatible local proxy (`/v1/messages`) with `tool_result` compression and
-  streaming event pass-through, using loopback mock-server integration tests and the same
-  secret-free header forwarding and measurement guarantees as M2.
+- M4: Conversation pruning with configurable thresholds and deduplication of repeated file reads,
+  preserving recent context, diagnostic content and request validity; add focused unit and
+  loopback proxy regression tests before moving to cache-friendly ordering.

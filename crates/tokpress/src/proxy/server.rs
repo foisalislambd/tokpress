@@ -1,4 +1,4 @@
-//! The blocking HTTP server and upstream forwarding (milestone M2).
+//! The blocking HTTP server and upstream forwarding (milestones M2 and M3).
 //!
 //! Built on `tiny_http` for the local listener and `ureq` for the upstream
 //! client. Streaming bodies are copied chunk by chunk, so SSE deltas reach the
@@ -14,8 +14,8 @@ use tiny_http::{Header, Request, Response, Server, StatusCode};
 use ureq::http::header::{HeaderName, HeaderValue};
 use ureq::http::Method;
 
-use super::openai::{self, BodyCompression};
-use super::{normalized_upstream, ProxyConfig};
+use super::body::BodyCompression;
+use super::{anthropic, normalized_upstream, openai, ProxyConfig};
 
 /// A bound local proxy. Clone it to run and shut down from different threads.
 #[derive(Clone)]
@@ -171,7 +171,7 @@ fn maybe_compress(
         return None;
     }
     let text = std::str::from_utf8(body).ok()?;
-    openai::compress_request_body(url, text)
+    openai::compress_request_body(url, text).or_else(|| anthropic::compress_request_body(url, text))
 }
 
 fn looks_like_json(headers: &[(String, String)]) -> bool {

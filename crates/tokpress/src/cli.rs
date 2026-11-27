@@ -24,7 +24,7 @@ USAGE:
 COMMANDS:
   trim    Read stdin, write compressed text to stdout.
   count   Read stdin, print the estimated token count.
-  serve   Run the local OpenAI-compatible HTTP proxy.
+  serve   Run the local OpenAI/Anthropic-compatible HTTP proxy.
 
 TRIM OPTIONS:
   --kind <kind>   Force a compressor: auto, cargo, diff, json, stacktrace, log
@@ -266,7 +266,7 @@ fn run_serve<E: Write>(args: &ServeArgs, stderr: &mut E) -> i32 {
     );
     let _ = writeln!(
         stderr,
-        "tokpress: point your client's base URL at http://{address}/v1 (keys are forwarded, never logged)"
+        "tokpress: client base URLs: OpenAI http://{address}/v1; Anthropic http://{address} (keys forwarded, never logged)"
     );
     let _ = stderr.flush();
 
