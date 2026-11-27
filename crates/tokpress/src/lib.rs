@@ -19,6 +19,7 @@ pub mod cli;
 pub mod compress;
 pub mod config;
 pub mod proxy;
+pub mod setup;
 pub mod stats;
 pub mod tokens;
 
