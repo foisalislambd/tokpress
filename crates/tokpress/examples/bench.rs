@@ -30,6 +30,18 @@ const CASES: &[Case] = &[
         text: include_str!("../tests/fixtures/cargo_test_embedded_diff.txt"),
     },
     Case {
+        name: "pytest_output.txt",
+        text: include_str!("../tests/fixtures/pytest_output.txt"),
+    },
+    Case {
+        name: "go_test_output.txt",
+        text: include_str!("../tests/fixtures/go_test_output.txt"),
+    },
+    Case {
+        name: "jest_output.txt",
+        text: include_str!("../tests/fixtures/jest_output.txt"),
+    },
+    Case {
         name: "git_diff.txt",
         text: include_str!("../tests/fixtures/git_diff.txt"),
     },

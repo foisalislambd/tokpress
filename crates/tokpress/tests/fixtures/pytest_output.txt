@@ -1,0 +1,33 @@
+============================= test session starts ==============================
+platform linux -- Python 3.11.8, pytest-8.2.0, pluggy-1.5.0
+rootdir: /home/dev/app
+plugins: anyio-4.3.0, cov-5.0.0
+collected 6 items
+
+tests/test_api.py::test_health PASSED                                    [ 16%]
+tests/test_api.py::test_list_users PASSED                                [ 33%]
+tests/test_api.py::test_create_user PASSED                               [ 50%]
+tests/test_api.py::test_timeout FAILED                                   [ 66%]
+tests/test_api.py::test_invalid_json ERROR                               [ 83%]
+tests/test_config.py::test_default_port PASSED                           [100%]
+
+=================================== FAILURES ===================================
+_______________________________ test_timeout ________________________________
+tests/test_api.py:42: in test_timeout
+    response = client.get("/users", timeout=0.01)
+/usr/lib/python3.11/site-packages/requests/api.py:59: in get
+    return request("get", url, params=params, **kwargs)
+/usr/lib/python3.11/site-packages/requests/api.py:73: in request
+    resp = session.request(method=method, url=url, **kwargs)
+/home/dev/app/client.py:42: in fetch_user
+    resp.raise_for_status()
+E   requests.exceptions.ReadTimeout: HTTPConnectionPool(host='api.internal', port=80): Read timed out.
+=============================== ERRORS ========================================
+______________________ ERROR at setup of test_invalid_json ______________________
+tests/test_api.py:31: in fixture_json
+    return json.loads(payload)
+E   json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)
+========================= short test summary info ============================
+FAILED tests/test_api.py::test_timeout - ReadTimeout: Read timed out
+ERROR tests/test_api.py::test_invalid_json - JSONDecodeError: Expecting value
+================ 2 failed, 1 error, 3 passed in 1.23s ===========================

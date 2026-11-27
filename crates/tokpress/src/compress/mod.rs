@@ -6,7 +6,8 @@
 //!
 //! 1. ANSI escape sequences are stripped (unless disabled, and never for JSON,
 //!    where they could be part of a string value).
-//! 2. A compressor is chosen: explicit [`Kind`] or auto-detection.
+//! 2. A compressor is chosen: explicit [`Kind`] or auto-detection. Both cargo
+//!    and other test runners (pytest, `go test`, Jest) are recognised.
 //! 3. If the result is not smaller (by both estimated tokens and bytes) than
 //!    the input, the original text is returned unchanged. Compression must
 //!    never grow a request.
@@ -17,6 +18,7 @@ mod diff;
 mod json;
 mod log;
 mod stacktrace;
+mod test;
 mod util;
 
 use std::borrow::Cow;
@@ -37,6 +39,8 @@ pub enum Kind {
     Json,
     /// Rust or Python stack traces.
     Stacktrace,
+    /// Non-Rust test-runner reports (pytest, `go test`, Jest/Vitest).
+    Test,
     /// Anything else: generic log cleanup.
     Log,
 }
@@ -50,6 +54,7 @@ impl Kind {
             "diff" => Some(Self::Diff),
             "json" => Some(Self::Json),
             "stacktrace" => Some(Self::Stacktrace),
+            "test" => Some(Self::Test),
             "log" => Some(Self::Log),
             _ => None,
         }
@@ -63,6 +68,7 @@ impl Kind {
             Self::Diff => "diff",
             Self::Json => "json",
             Self::Stacktrace => "stacktrace",
+            Self::Test => "test",
             Self::Log => "log",
         }
     }
@@ -131,6 +137,7 @@ pub fn compress(input: &str, options: &Options) -> Outcome {
         Kind::Diff => diff::compress_with_options(&prepared, options),
         Kind::Json => json::compress(&prepared).unwrap_or_else(|| prepared.to_string()),
         Kind::Stacktrace => stacktrace::compress_with_options(&prepared, options),
+        Kind::Test => test::compress_with_options(&prepared, options),
         Kind::Log => log::compress_with_options(&prepared, options),
         Kind::Auto => unreachable!("auto detection always resolves to a concrete kind"),
     };
@@ -169,6 +176,8 @@ pub fn detect(input: &str) -> Kind {
         Kind::Diff
     } else if cargo::looks_like(input) {
         Kind::Cargo
+    } else if test::looks_like(input) {
+        Kind::Test
     } else if stacktrace::looks_like(input) {
         Kind::Stacktrace
     } else {
@@ -182,7 +191,7 @@ mod tests {
 
     #[test]
     fn kind_round_trips() {
-        for name in ["auto", "cargo", "diff", "json", "stacktrace", "log"] {
+        for name in ["auto", "cargo", "diff", "json", "stacktrace", "test", "log"] {
             assert_eq!(Kind::parse(name).map(Kind::as_str), Some(name));
         }
         assert_eq!(Kind::parse("nope"), None);
@@ -205,6 +214,26 @@ mod tests {
         assert_eq!(
             detect("thread 'main' panicked at src/main.rs:1:1:\n"),
             Kind::Stacktrace
+        );
+        assert_eq!(
+            detect("tests/test_x.py::test_ok PASSED\n==== 1 passed in 0.1s ====\n"),
+            Kind::Test
+        );
+    }
+
+    #[test]
+    fn test_runner_reports_are_detected_before_generic_logs_and_traces() {
+        assert_eq!(
+            detect(include_str!("../../tests/fixtures/pytest_output.txt")),
+            Kind::Test
+        );
+        assert_eq!(
+            detect(include_str!("../../tests/fixtures/go_test_output.txt")),
+            Kind::Test
+        );
+        assert_eq!(
+            detect(include_str!("../../tests/fixtures/jest_output.txt")),
+            Kind::Test
         );
     }
 

@@ -10,6 +10,7 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 - [x] M4 Conversation pruning + dedup
 - [x] M5 Cache-friendly ordering
 - [x] M6 stats / config / docs / benchmarks (measured savings)
+- [x] Layer 1 extension: non-Rust test reports (pytest, `go test`, Jest/Vitest) via `--kind test`
 
 ## Owner review follow-ups (requested 2026-11-26, completed 2026-11-27)
 - [x] Auto-detection validates JSON before selecting JSON, keeps cargo/test output with embedded
@@ -34,6 +35,31 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
   Entries retain their recorded Unix timestamp; exports contain only labels, sizes and counts.
 
 ## Log
+- 2026-11-27: **Non-Rust test report compression complete (next layer-1 chunk).** All milestones
+  were already ticked, so this is the next coherent chunk of layer 1 rather than a new milestone:
+  `tokpress trim` now auto-detects and compresses pytest, `go test -v` and Jest/Vitest reports, and
+  `--kind test` forces the new compressor (also accepted in `[trim] kind`, `TOKPRESS_KIND` and
+  `stats --kind` filters). Detection requires real report signals (a result line plus a summary),
+  so a stray `✓` or `PASS` in a generic log still passes through untouched. Only pass lines,
+  `=== RUN`/`--- PASS` markers, passing package lines, jest suite headers and the pytest session
+  preamble are removed; each run is replaced by a counted
+  `[tokpress: N passing test line(s) omitted]` marker. Every `FAILED`/`ERROR`, `--- FAIL:`,
+  uppercase `FAIL` (including `FAIL\tpackage`), `✕`/`×`, AssertionError/timeout line, exception
+  type, `file:line` location, stack frame and result summary survives. The shared
+  `util::is_error_like` now recognises those uppercase/unicode test-failure markers too, so
+  conversation pruning (layer 2) protects the same lines as layer 1. New fixtures
+  `pytest_output.txt`, `go_test_output.txt` and `jest_output.txt` were written for this project and
+  are covered by unit, CLI and benchmark tests, including forced-kind, opt-out (`--no-drop-passing-tests`)
+  and unknown-input pass-through. They are added to `examples/bench.rs` and `tests/bench.rs` with
+  raised saving floors (pytest 15%, go 25%, jest 30%) and diagnostics assertions. Real measured
+  savings with the default pipeline: pytest 494 → 393 estimated tokens (−20.4%) and 1974 → 1569
+  bytes (−20.5%); go test 117 → 80 (−31.6%) and 468 → 317 bytes (−32.3%); Jest 277 → 168 (−39.4%)
+  and 1090 → 669 bytes (−38.6%). The whole 13-fixture corpus now measures **3288 → 2555 estimated
+  tokens (−22.3%)** and **13119 → 10197 bytes (−22.3%)**; README table and `tests/bench.rs`
+  aggregate floor (20%) updated to those real numbers. Suite now has **216 tests** (167 unit,
+  2 benchmark, 25 CLI, 21 proxy, 1 smoke). `cargo fmt --all --check`, workspace build, workspace
+  tests and clippy with `-D warnings` are green; no secrets or credentials appear in new code,
+  fixtures or logs.
 - 2026-11-27: **`stats` filtering + CSV export complete.** The first candidate follow-up is done.
   `StatsEntry` now keeps the recorded Unix timestamp, and `StatsStore::read_filtered` aggregates
   matching entries while counting valid-but-excluded lines separately from malformed ones. The
@@ -168,8 +194,8 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
     `cargo clippy --workspace --all-targets -- -D warnings`.
 
 ## Next
-- M1–M6 and the stats filtering/export follow-up are complete. Next is owner review; keep the full
-  suite, the measured-savings floors in `tests/bench.rs` and the secret-free stats assertions green.
-  Remaining candidate follow-ups (not started, no commitment): optional exact tokenizer and release
-  packaging. Re-run `cargo run --release --example bench` after any compressor change and update the
-  measured numbers in README/ROADMAP with the real output.
+- M1–M6, the stats filtering/export follow-up and the non-Rust test-report compressor are complete.
+  Next is owner review; keep the full suite, the measured-savings floors in `tests/bench.rs` and the
+  secret-free stats assertions green. Remaining candidate follow-ups (not started, no commitment):
+  optional exact tokenizer and release packaging. Re-run `cargo run --release --example bench` after
+  any compressor change and update the measured numbers in README/ROADMAP with the real output.

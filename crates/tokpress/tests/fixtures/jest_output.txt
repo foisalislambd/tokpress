@@ -1,0 +1,34 @@
+PASS  src/config.test.js
+  ✓ loads defaults (5 ms)
+  ✓ validates the port (3 ms)
+  ✓ rejects unknown keys (4 ms)
+  ✓ expands tilde paths (2 ms)
+  ✓ reads env overrides (6 ms)
+  ✓ merges nested tables (3 ms)
+  ✓ reports typos loudly (4 ms)
+  ✓ keeps comments (1 ms)
+PASS  src/tokens.test.js
+  ✓ counts ASCII text (2 ms)
+  ✓ counts non-ASCII code points (3 ms)
+  ✓ measures raw sizes (1 ms)
+  ✓ handles empty input (1 ms)
+FAIL  src/api.test.js
+  ✓ retries once (7 ms)
+  ✓ keeps the API key secret (2 ms)
+  ✕ surfaces timeout error (18 ms)
+
+  ● src/api.test.js › surfaces timeout error
+
+    Error: connect ETIMEDOUT 10.0.0.4:5432
+        at Client.request (/home/dev/app/node_modules/pg/lib/client.js:526:9)
+        at Object.fetchUser (/home/dev/app/src/api.js:42:15)
+        at Object.<anonymous> (/home/dev/app/src/api.test.js:77:11)
+
+    expect(received).toBe(expected) // Object.is equality
+    Expected: 200
+    Received: 504
+
+Test Suites: 1 failed, 2 passed, 3 total
+Tests:       1 failed, 14 passed, 15 total
+Snapshots:   0 total
+Time:        1.234 s
