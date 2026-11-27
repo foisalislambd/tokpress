@@ -180,6 +180,7 @@ mod tests {
     use serde_json::json;
 
     const CARGO: &str = include_str!("../../tests/fixtures/cargo_test_output.txt");
+    const GREP: &str = include_str!("../../tests/fixtures/grep_output.txt");
 
     fn chat(body: Value) -> Value {
         let text = compress_request_body("/v1/chat/completions", &body.to_string())
@@ -225,6 +226,34 @@ mod tests {
             "shell"
         );
         assert_eq!(output["stream"], false);
+    }
+
+    #[test]
+    fn compresses_grep_search_tool_output_and_keeps_error_matches() {
+        let input = json!({
+            "model": "gpt-4o-mini",
+            "messages": [
+                {"role": "user", "content": "where is fetch_user used?"},
+                {"role": "assistant", "content": null, "tool_calls": [
+                    {"id": "call_1", "type": "function", "function": {"name": "grep", "arguments": "{}"}}
+                ]},
+                {"role": "tool", "tool_call_id": "call_1", "content": GREP}
+            ]
+        });
+        let output = chat(input);
+
+        let content = output["messages"][2]["content"]
+            .as_str()
+            .expect("tool content is a string");
+        assert!(content.len() < GREP.len(), "search output must shrink");
+        assert!(content.contains("src/api.rs:"));
+        assert!(content.contains("src/client.rs:"));
+        assert!(content.contains("7:pub struct Client {"));
+        assert!(!content.contains("src/client.rs:7:pub struct Client"));
+        assert!(content
+            .contains("src/tests/api_test.rs:46:    let error = fetch_user(7).unwrap_err();"));
+        assert!(content.contains("grep: src/generated.rs: Permission denied"));
+        assert_eq!(output["messages"][2]["tool_call_id"], "call_1");
     }
 
     #[test]

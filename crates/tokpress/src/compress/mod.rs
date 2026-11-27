@@ -6,8 +6,9 @@
 //!
 //! 1. ANSI escape sequences are stripped (unless disabled, and never for JSON,
 //!    where they could be part of a string value).
-//! 2. A compressor is chosen: explicit [`Kind`] or auto-detection. Both cargo
-//!    and other test runners (pytest, `go test`, Jest) are recognised.
+//! 2. A compressor is chosen: explicit [`Kind`] or auto-detection. Cargo,
+//!    other test runners (pytest, `go test`, Jest) and grep/ripgrep result
+//!    lists are recognised.
 //! 3. If the result is not smaller (by both estimated tokens and bytes) than
 //!    the input, the original text is returned unchanged. Compression must
 //!    never grow a request.
@@ -17,6 +18,7 @@ mod cargo;
 mod diff;
 mod json;
 mod log;
+mod search;
 mod stacktrace;
 mod test;
 mod util;
@@ -41,6 +43,8 @@ pub enum Kind {
     Stacktrace,
     /// Non-Rust test-runner reports (pytest, `go test`, Jest/Vitest).
     Test,
+    /// `grep` / `ripgrep`-style `path:line:content` result lists.
+    Search,
     /// Anything else: generic log cleanup.
     Log,
 }
@@ -55,6 +59,7 @@ impl Kind {
             "json" => Some(Self::Json),
             "stacktrace" => Some(Self::Stacktrace),
             "test" => Some(Self::Test),
+            "search" => Some(Self::Search),
             "log" => Some(Self::Log),
             _ => None,
         }
@@ -69,6 +74,7 @@ impl Kind {
             Self::Json => "json",
             Self::Stacktrace => "stacktrace",
             Self::Test => "test",
+            Self::Search => "search",
             Self::Log => "log",
         }
     }
@@ -138,6 +144,7 @@ pub fn compress(input: &str, options: &Options) -> Outcome {
         Kind::Json => json::compress(&prepared).unwrap_or_else(|| prepared.to_string()),
         Kind::Stacktrace => stacktrace::compress_with_options(&prepared, options),
         Kind::Test => test::compress_with_options(&prepared, options),
+        Kind::Search => search::compress_with_options(&prepared, options),
         Kind::Log => log::compress_with_options(&prepared, options),
         Kind::Auto => unreachable!("auto detection always resolves to a concrete kind"),
     };
@@ -178,6 +185,8 @@ pub fn detect(input: &str) -> Kind {
         Kind::Cargo
     } else if test::looks_like(input) {
         Kind::Test
+    } else if search::looks_like(input) {
+        Kind::Search
     } else if stacktrace::looks_like(input) {
         Kind::Stacktrace
     } else {
@@ -191,7 +200,16 @@ mod tests {
 
     #[test]
     fn kind_round_trips() {
-        for name in ["auto", "cargo", "diff", "json", "stacktrace", "test", "log"] {
+        for name in [
+            "auto",
+            "cargo",
+            "diff",
+            "json",
+            "stacktrace",
+            "test",
+            "search",
+            "log",
+        ] {
             assert_eq!(Kind::parse(name).map(Kind::as_str), Some(name));
         }
         assert_eq!(Kind::parse("nope"), None);
@@ -218,6 +236,23 @@ mod tests {
         assert_eq!(
             detect("tests/test_x.py::test_ok PASSED\n==== 1 passed in 0.1s ====\n"),
             Kind::Test
+        );
+        assert_eq!(
+            detect(
+                "src/api.rs:12:use crate::client::Client;\n\
+                 src/api.rs:28:pub fn fetch(id: u64) -> User {\n\
+                 src/client.rs:7:pub struct Client {\n\
+                 src/client.rs:8:    base: String,\n"
+            ),
+            Kind::Search
+        );
+    }
+
+    #[test]
+    fn search_results_are_detected_before_generic_logs_and_traces() {
+        assert_eq!(
+            detect(include_str!("../../tests/fixtures/grep_output.txt")),
+            Kind::Search
         );
     }
 

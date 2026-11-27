@@ -7,7 +7,7 @@ and LLM APIs (OpenAI-compatible and Anthropic-compatible, streaming included). Y
 the base URL. It also works as a **CLI filter** (`cargo test 2>&1 | tokpress trim`).
 
 Layers:
-1. Tool output trimming (build/test logs, git diffs, stack traces, JSON, repeated lines, ANSI noise), keeping errors intact.
+1. Tool output trimming (build/test logs, grep results, git diffs, stack traces, JSON, repeated lines, ANSI noise), keeping errors intact.
 2. Conversation pruning (old large tool results become short stubs; repeated file reads are deduplicated).
 3. Cache-friendly ordering (stable prompt prefixes stay byte-identical so provider prompt caching hits).
 4. Measurement (tokens before/after per request, `tokpress stats`).
@@ -16,9 +16,11 @@ Layers:
 
 ```sh
 # Compress whatever a tool printed. Auto-detects cargo output, pytest / go test /
-# Jest reports, diffs, JSON, Rust/Python stack traces, and generic logs.
+# Jest reports, grep/ripgrep results, diffs, JSON, Rust/Python stack traces, and
+# generic logs.
 cargo test 2>&1 | tokpress trim
 pytest 2>&1 | tokpress trim --kind test
+rg -n "fetch_user" src | tokpress trim
 git diff | tokpress trim --kind diff
 curl -s localhost:8080/api | tokpress trim --kind json
 
@@ -41,7 +43,11 @@ Jest/Vitest), elides long unchanged diff context, drops standard-library stack f
 collapses consecutive repeated lines. Each lossy category has an independent opt-out flag shown
 above; error and diagnostic retention checks remain active in every configuration. Test reports
 keep every `FAILED`/`FAIL`/`✕` line, exception or error message, `file:line` location, stack frame
-and result summary, and replace the removed passes with a counted marker.
+and result summary, and replace the removed passes with a counted marker. Grep/ripgrep result
+lists are regrouped under one `path:` header per run of matches from the same file: every line
+number and every byte of matched content is kept, and any line that looks like a diagnostic
+(`error`, `warning`, panic, assertion, `file:line`, stack frame) stays completely verbatim with
+its full path.
 
 `trim` never makes output larger in estimated tokens or bytes: if compression cannot help (or
 the input is malformed, unknown, or not UTF-8), the original text is passed through unchanged.
@@ -170,8 +176,9 @@ order:
 recording independently of `--stats`, which only prints a line to stderr.
 
 `stats --source trim|proxy`, `--kind <kind>` and `--since <duration>` filter entries before
-aggregation; a kind is an exact compressor kind (`cargo`, `test`, `diff`, `json`, `stacktrace`, `log`,
-`auto`) or request route (`/v1/chat/completions`, `/v1/responses`, `/v1/messages`). A duration is a
+aggregation; a kind is an exact compressor kind (`cargo`, `test`, `search`, `diff`, `json`,
+`stacktrace`, `log`, `auto`) or request route (`/v1/chat/completions`, `/v1/responses`,
+`/v1/messages`). A duration is a
 non-negative number of seconds with an optional `s`/`m`/`h`/`d`/`w` suffix (`90s`, `2h`, `7d`),
 meaning "recorded at or after now minus that window". Filters can be combined, apply to the text,
 JSON and CSV reports, and are echoed in JSON under `filters` alongside `filtered_lines`. Malformed
@@ -267,6 +274,7 @@ includes two inputs that layer 1 deliberately cannot shrink, so the total is not
 | `pytest_output.txt` | test | 494 → 393 | 20.4% | 1974 → 1569 | 20.5% |
 | `go_test_output.txt` | test | 117 → 80 | 31.6% | 468 → 317 | 32.3% |
 | `jest_output.txt` | test | 277 → 168 | 39.4% | 1090 → 669 | 38.6% |
+| `grep_output.txt` | search | 339 → 283 | 16.5% | 1353 → 1131 | 16.4% |
 | `git_diff.txt` | diff | 365 → 309 | 15.3% | 1457 → 1234 | 15.3% |
 | `rust_backtrace.txt` | stacktrace | 200 → 100 | 50.0% | 799 → 400 | 49.9% |
 | `python_traceback.txt` | stacktrace | 173 → 78 | 54.9% | 691 → 311 | 55.0% |
@@ -275,7 +283,7 @@ includes two inputs that layer 1 deliberately cannot shrink, so the total is not
 | `pretty.json` | json | 59 → 44 | 25.4% | 233 → 175 | 24.9% |
 | `invalid.json` | log (unchanged) | 15 → 15 | 0.0% | 60 → 60 | 0.0% |
 | `repeated_file_read.txt` | log (unchanged) | 479 → 479 | 0.0% | 1913 → 1913 | 0.0% |
-| **Total** | | **3288 → 2555** | **22.3%** | **13119 → 10197** | **22.3%** |
+| **Total** | | **3627 → 2838** | **21.8%** | **14472 → 11328** | **21.7%** |
 
 Layer-2 pruning and repeated-read deduplication are measured separately in the M4 notes in
 [ROADMAP.md](ROADMAP.md); layer 3 intentionally claims no token savings, only byte-identical
@@ -283,7 +291,8 @@ prefixes.
 
 Status: M1 (CLI filter), M2 (OpenAI-compatible proxy), M3 (Anthropic-compatible proxy), M4
 (conversation pruning + repeated-read dedup), M5 (cache-friendly ordering) and M6 (stats, config
-docs, client usage, measured benchmark) complete. Layer 1 additionally handles pytest, `go test`
-and Jest/Vitest reports (the `test` compressor), with the savings measured in the table above.
+docs, client usage, measured benchmark) complete. Layer 1 additionally handles pytest, `go test`,
+Jest/Vitest reports (the `test` compressor) and grep/ripgrep result lists (the `search`
+compressor), with the savings measured in the table above.
 
 License: Apache-2.0.
