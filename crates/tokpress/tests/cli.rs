@@ -441,6 +441,109 @@ fn stats_skips_corrupt_lines_and_reports_an_empty_store() {
 }
 
 #[test]
+fn stats_filters_and_csv_export_use_the_real_binary() {
+    use tokpress::stats::{Source, StatsEntry, StatsStore};
+
+    let dir = temp_dir("stats-filters");
+    let store = dir.join("stats.jsonl");
+    let store_text = store.display().to_string();
+    let env = [("TOKPRESS_STATS_PATH", store_text.as_str())];
+
+    // Real CLI runs: the cargo failure diagnostics must still survive trim.
+    let cargo = run_with(&["trim", "--record"], CARGO.as_bytes(), &env);
+    assert!(cargo.status.success());
+    assert!(
+        stdout(&cargo).contains("error[E0425]"),
+        "compression must keep the failure diagnostic"
+    );
+    let json = run_with(
+        &["trim", "--record", "--kind", "json"],
+        JSON.as_bytes(),
+        &env,
+    );
+    assert!(json.status.success());
+    StatsStore::new(&store)
+        .record(&StatsEntry::new(
+            Source::Proxy,
+            "/v1/chat/completions",
+            200,
+            100,
+            800,
+            400,
+        ))
+        .expect("record proxy measurement");
+
+    let filtered = run_with(
+        &["stats", "--json", "--source", "trim", "--kind", "cargo"],
+        b"",
+        &env,
+    );
+    assert!(filtered.status.success(), "{}", stderr(&filtered));
+    let value: serde_json::Value =
+        serde_json::from_str(stdout(&filtered).trim()).expect("filtered stats JSON");
+    assert_eq!(value["requests"], 1);
+    assert_eq!(value["trim"]["requests"], 1);
+    assert_eq!(value["proxy"]["requests"], 0);
+    assert_eq!(value["by_kind"][0]["kind"], "cargo");
+    assert_eq!(value["filters"]["source"], "trim");
+    assert_eq!(value["filters"]["kind"], "cargo");
+    assert_eq!(value["filtered_lines"], 2);
+    assert!(value["saved_tokens"].as_u64().unwrap() > 0);
+
+    let text = run_with(&["stats", "--source", "proxy", "--since", "7d"], b"", &env);
+    assert!(text.status.success());
+    let text = stdout(&text);
+    assert!(text.contains("filters: source=proxy since=7d"), "{text}");
+    assert!(text.contains("requests: 1 (trim 0, proxy 1)"), "{text}");
+    assert!(text.contains("filtered: 2 line(s) excluded"), "{text}");
+
+    let empty = run_with(
+        &["stats", "--source", "trim", "--kind", "never-used"],
+        b"",
+        &env,
+    );
+    assert!(empty.status.success());
+    let empty = stdout(&empty);
+    assert!(empty.contains("no matching requests recorded"), "{empty}");
+    assert!(empty.contains("filtered: 3 line(s) excluded"), "{empty}");
+
+    let csv = run_with(&["stats", "--csv", "--source", "proxy"], b"", &env);
+    assert!(csv.status.success(), "{}", stderr(&csv));
+    let rows = stdout(&csv);
+    assert!(rows.starts_with(&format!("{}\n", tokpress::stats::StatsEntry::CSV_HEADER)));
+    assert!(rows.contains(",proxy,/v1/chat/completions,200,100,800,400,0,0,0\n"));
+    assert!(!rows.contains("error[E0425]"));
+    assert!(!rows.contains("Authorization"));
+    assert!(!rows.contains("sk-test"));
+
+    let export = dir.join("export.csv");
+    let exported = run_with(
+        &[
+            "stats",
+            "--export",
+            export.to_str().expect("UTF-8 path"),
+            "--source",
+            "proxy",
+        ],
+        b"",
+        &env,
+    );
+    assert!(exported.status.success(), "{}", stderr(&exported));
+    assert!(stdout(&exported).is_empty());
+    assert!(stderr(&exported).contains("exported 1 entry"));
+    assert_eq!(fs::read_to_string(&export).expect("exported CSV"), rows);
+
+    let bad = run_with(&["stats", "--since", "tomorrow"], b"", &env);
+    assert_eq!(bad.status.code(), Some(2));
+    assert!(stderr(&bad).contains("invalid duration"));
+    let conflict = run_with(&["stats", "--json", "--csv"], b"", &env);
+    assert_eq!(conflict.status.code(), Some(2));
+    assert!(stderr(&conflict).contains("cannot be combined"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn config_file_defaults_are_overridden_by_env_and_cli() {
     let dir = temp_dir("config");
     let store = dir.join("stats.jsonl");

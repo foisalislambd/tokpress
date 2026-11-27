@@ -4,11 +4,12 @@
 //! generic readers/writers, which keeps it testable without spawning a process.
 
 use std::io::{self, Read, Write};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::compress::{self, Kind, Options};
 use crate::config::{self, Config};
 use crate::proxy::{self, CacheConfig, Proxy, ProxyConfig, PruneConfig};
-use crate::stats::{self, Source, StatsEntry, StatsStore};
+use crate::stats::{self, Source, StatsEntry, StatsFilter, StatsStore};
 use crate::tokens;
 use crate::VERSION;
 
@@ -25,7 +26,8 @@ USAGE:
                  [--max-kept-lines <n>] [--dedup-reads|--no-dedup-reads]
                  [--dedup-min-bytes <n>]
                  [--protect-prefix-messages <n>] [--no-respect-cache-control]
-  tokpress stats [--json] [--path]
+  tokpress stats [--json] [--csv] [--export <path>] [--source <trim|proxy>]
+                 [--kind <kind>] [--since <duration>] [--path]
   tokpress --help | --version
 
 GLOBAL OPTIONS:
@@ -101,11 +103,22 @@ SERVE OPTIONS:
                          marker is protected; env TOKPRESS_RESPECT_CACHE_CONTROL).
 
 STATS OPTIONS:
-  --json          Print the cumulative report as JSON.
+  --source <trim|proxy>
+                  Count only entries from that source.
+  --kind <kind>   Count only entries with that exact compressor kind or route.
+  --since <duration>
+                  Count only entries recorded in the last duration: a number of
+                  seconds, or a value with an s/m/h/d/w suffix (e.g. 90s, 2h,
+                  7d).
+  --json          Print the cumulative report as JSON (includes filters).
+  --csv           Print matching entries as CSV instead of the report.
+  --export <path> Write the same CSV to a private (0600) file instead.
+  --json, --csv and --export cannot be combined.
   --path          Print the store path and exit.
   The store path is TOKPRESS_STATS_PATH, then [stats] path, then
   TOKPRESS_DATA_DIR/stats.jsonl, then $XDG_DATA_HOME/tokpress/stats.jsonl,
-  then $HOME/.local/share/tokpress/stats.jsonl.
+  then $HOME/.local/share/tokpress/stats.jsonl. CSV rows contain only
+  timestamps, sources, kinds and sizes — never bodies, keys or headers.
 
 CONFIG FILE:
   TOML sections [trim], [serve], [serve.prune], [serve.cache] and [stats].
@@ -154,6 +167,14 @@ struct CountArgs {
 #[derive(Debug, Default, PartialEq, Eq)]
 struct StatsArgs {
     json: bool,
+    csv: bool,
+    export: Option<String>,
+    source: Option<Source>,
+    kind: Option<String>,
+    /// Relative duration in seconds; converted to an absolute cutoff when read.
+    since: Option<u64>,
+    /// Original `--since` spelling, kept for human-readable reports.
+    since_text: Option<String>,
     path_only: bool,
 }
 
@@ -578,7 +599,16 @@ fn run_stats<W: Write, E: Write>(
         return write_text(stdout, &format!("{}\n", path.display()));
     }
 
-    let outcome = match StatsStore::new(&path).read() {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    let filter = StatsFilter {
+        source: args.source,
+        kind: args.kind.clone(),
+        since: args.since.map(|window| stats::cutoff(now, window)),
+    };
+    let outcome = match StatsStore::new(&path).read_filtered(&filter) {
         Ok(outcome) => outcome,
         Err(error) => {
             let _ = writeln!(stderr, "error: failed to read {}: {error}", path.display());
@@ -586,15 +616,46 @@ fn run_stats<W: Write, E: Write>(
         }
     };
     if args.json {
-        return write_text(stdout, &format!("{}\n", outcome.summary.to_json(&path)));
+        return write_text(
+            stdout,
+            &format!(
+                "{}\n",
+                outcome
+                    .summary
+                    .to_json_filtered(&path, &filter, outcome.filtered)
+            ),
+        );
+    }
+    if args.csv {
+        return write_text(stdout, &csv_text(&outcome.entries));
+    }
+    if let Some(export) = &args.export {
+        return export_csv(export, &outcome.entries, stderr);
     }
 
     let summary = &outcome.summary;
     let mut report = String::new();
     report.push_str("tokpress stats\n");
     report.push_str(&format!("store: {}\n", path.display()));
+    let mut conditions = Vec::new();
+    if let Some(source) = filter.source {
+        conditions.push(format!("source={}", source.as_str()));
+    }
+    if let Some(kind) = &filter.kind {
+        conditions.push(format!("kind={kind}"));
+    }
+    if let Some(window) = &args.since_text {
+        conditions.push(format!("since={window}"));
+    }
+    if !conditions.is_empty() {
+        report.push_str(&format!("filters: {}\n", conditions.join(" ")));
+    }
     if summary.totals.requests == 0 {
-        report.push_str("no requests recorded yet\n");
+        report.push_str(if filter.is_active() {
+            "no matching requests recorded\n"
+        } else {
+            "no requests recorded yet\n"
+        });
     } else {
         report.push_str(&format!(
             "requests: {} (trim {}, proxy {})\n",
@@ -639,10 +700,58 @@ fn run_stats<W: Write, E: Write>(
             }
         }
     }
+    if outcome.filtered > 0 {
+        report.push_str(&format!(
+            "filtered: {} line(s) excluded\n",
+            outcome.filtered
+        ));
+    }
     if summary.skipped > 0 {
         report.push_str(&format!("skipped: {} malformed line(s)\n", summary.skipped));
     }
     write_text(stdout, &report)
+}
+
+fn csv_text(entries: &[StatsEntry]) -> String {
+    let mut text = format!("{}\n", StatsEntry::CSV_HEADER);
+    for entry in entries {
+        text.push_str(&entry.to_csv());
+        text.push('\n');
+    }
+    text
+}
+
+fn export_csv<E: Write>(path: &str, entries: &[StatsEntry], stderr: &mut E) -> i32 {
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).truncate(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = match options.open(path) {
+        Ok(file) => file,
+        Err(error) => {
+            let _ = writeln!(stderr, "error: failed to write {path}: {error}");
+            return 1;
+        }
+    };
+    if writeln!(file, "{}", StatsEntry::CSV_HEADER).is_err() {
+        let _ = writeln!(stderr, "error: failed to write {path}");
+        return 1;
+    }
+    for entry in entries {
+        if writeln!(file, "{}", entry.to_csv()).is_err() {
+            let _ = writeln!(stderr, "error: failed to write {path}");
+            return 1;
+        }
+    }
+    let _ = writeln!(
+        stderr,
+        "tokpress: exported {} entry/entries to {path}",
+        entries.len()
+    );
+    0
 }
 
 fn resolve_trim(args: &TrimArgs, config: &Config, env: &Env) -> TrimSettings {
@@ -831,17 +940,63 @@ fn parse_count(args: &[String]) -> Result<Command, String> {
 }
 
 fn parse_stats(args: &[String]) -> Result<Command, String> {
-    let mut json = false;
-    let mut path_only = false;
-    for arg in args {
-        match arg.as_str() {
+    let mut report = StatsArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
             "-h" | "--help" => return Ok(Command::Help),
-            "--json" => json = true,
-            "--path" => path_only = true,
+            "--json" => report.json = true,
+            "--csv" => report.csv = true,
+            "--path" => report.path_only = true,
+            "--source" => {
+                i += 1;
+                report.source = Some(parse_source(option_value(args, i, "--source")?)?);
+            }
+            "--kind" => {
+                i += 1;
+                report.kind = Some(option_value(args, i, "--kind")?.to_string());
+            }
+            "--since" => {
+                i += 1;
+                let value = option_value(args, i, "--since")?;
+                report.since = Some(stats::parse_duration(value)?);
+                report.since_text = Some(value.to_string());
+            }
+            "--export" => {
+                i += 1;
+                report.export = Some(option_value(args, i, "--export")?.to_string());
+            }
+            _ if arg.starts_with("--source=") => {
+                report.source = Some(parse_source(&arg["--source=".len()..])?);
+            }
+            _ if arg.starts_with("--kind=") => {
+                report.kind = Some(arg["--kind=".len()..].to_string());
+            }
+            _ if arg.starts_with("--since=") => {
+                let value = &arg["--since=".len()..];
+                report.since = Some(stats::parse_duration(value)?);
+                report.since_text = Some(value.to_string());
+            }
+            _ if arg.starts_with("--export=") => {
+                report.export = Some(arg["--export=".len()..].to_string());
+            }
             other => return Err(format!("unknown option `{other}` for stats")),
         }
+        i += 1;
     }
-    Ok(Command::Stats(StatsArgs { json, path_only }))
+    if report.json && report.csv {
+        return Err("--json and --csv cannot be combined for stats".to_string());
+    }
+    if report.export.is_some() && (report.json || report.csv) {
+        return Err("--export cannot be combined with --json or --csv".to_string());
+    }
+    Ok(Command::Stats(report))
+}
+
+fn parse_source(value: &str) -> Result<Source, String> {
+    Source::parse(value)
+        .ok_or_else(|| format!("unknown stats source `{value}` (expected trim or proxy)"))
 }
 
 fn parse_serve(args: &[String]) -> Result<Command, String> {
@@ -1078,6 +1233,9 @@ fn help_text() -> String {
 mod tests {
     use super::*;
     use std::io::Cursor;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT_CSV: AtomicUsize = AtomicUsize::new(0);
 
     fn args(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_string()).collect()
@@ -1355,8 +1513,92 @@ mod tests {
             Ok(Command::Stats(StatsArgs {
                 json: true,
                 path_only: true,
+                ..StatsArgs::default()
             }))
         );
+    }
+
+    #[test]
+    fn parses_stats_filters_and_export_in_both_forms() {
+        let expected = Ok(Command::Stats(StatsArgs {
+            source: Some(Source::Proxy),
+            kind: Some("/v1/messages".to_string()),
+            since: Some(600),
+            since_text: Some("10m".to_string()),
+            export: Some("/tmp/out.csv".to_string()),
+            ..StatsArgs::default()
+        }));
+        assert_eq!(
+            parse(&args(&[
+                "stats",
+                "--source",
+                "proxy",
+                "--kind",
+                "/v1/messages",
+                "--since",
+                "10m",
+                "--export",
+                "/tmp/out.csv",
+            ])),
+            expected
+        );
+        assert_eq!(
+            parse(&args(&[
+                "stats",
+                "--source=proxy",
+                "--kind=/v1/messages",
+                "--since=10m",
+                "--export=/tmp/out.csv",
+            ])),
+            expected
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_and_conflicting_stats_options() {
+        assert!(parse(&args(&["stats", "--source", "other"])).is_err());
+        assert!(parse(&args(&["stats", "--source"])).is_err());
+        assert!(parse(&args(&["stats", "--kind"])).is_err());
+        assert!(parse(&args(&["stats", "--since"])).is_err());
+        assert!(parse(&args(&["stats", "--since", "1x"])).is_err());
+        assert!(parse(&args(&["stats", "--export"])).is_err());
+        assert!(parse(&args(&["stats", "--json", "--csv"])).is_err());
+        assert!(parse(&args(&["stats", "--json", "--export", "/tmp/a"])).is_err());
+        assert!(parse(&args(&["stats", "--csv", "--export", "/tmp/a"])).is_err());
+    }
+
+    #[test]
+    fn csv_text_and_export_are_secret_free() {
+        let dir = std::env::temp_dir().join(format!(
+            "tokpress-cli-csv-unit-{}-{}",
+            std::process::id(),
+            NEXT_CSV.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("out.csv");
+        let text = path.display().to_string();
+        let entry =
+            StatsEntry::new(Source::Proxy, "/v1/messages", 40, 20, 160, 80).with_timestamp(1234);
+
+        let printed = csv_text(std::slice::from_ref(&entry));
+        assert!(printed.starts_with(&format!("{}\n", StatsEntry::CSV_HEADER)));
+        assert!(printed.contains("1234,proxy,/v1/messages,40,20,160,80,0,0,0\n"));
+        assert!(!printed.contains("Authorization"));
+        assert!(!printed.contains("sk-test"));
+
+        let mut stderr = Vec::new();
+        assert_eq!(export_csv(&text, &[entry], &mut stderr), 0);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), printed);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+        }
+        assert!(String::from_utf8_lossy(&stderr).contains("exported 1 entry"));
+
+        let mut failure = Vec::new();
+        assert_eq!(export_csv(&dir.display().to_string(), &[], &mut failure), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
