@@ -18,13 +18,29 @@ const INVALID_JSON: &str = include_str!("fixtures/invalid.json");
 const ANSI_LOG: &str = include_str!("fixtures/ansi_log.txt");
 
 fn run(args: &[&str], input: &[u8]) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_tokpress"))
-        .args(args)
+    run_with(args, input, &[])
+}
+
+fn run_with(args: &[&str], input: &[u8], envs: &[(&str, &str)]) -> Output {
+    let mut all = Vec::new();
+    let has_config = args
+        .iter()
+        .any(|arg| *arg == "--config" || *arg == "--no-config" || arg.starts_with("--config="));
+    if !has_config {
+        all.push("--no-config");
+    }
+    all.extend(args.iter().copied());
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tokpress"));
+    command
+        .args(all)
+        .env("TOKPRESS_RECORD_STATS", "0")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn tokpress");
+        .stderr(Stdio::piped());
+    for (name, value) in envs {
+        command.env(name, value);
+    }
+    let mut child = command.spawn().expect("spawn tokpress");
     {
         let mut stdin = child.stdin.take().expect("piped stdin");
         stdin.write_all(input).expect("write stdin");

@@ -6,15 +6,20 @@
 //! * [`compress`] holds the tool-output compressors (cargo/test logs, diffs,
 //!   JSON, stack traces, generic logs, ANSI noise).
 //! * [`tokens`] holds the documented token estimator.
+//! * [`config`] loads optional TOML defaults (file < env < CLI).
+//! * [`stats`] stores and aggregates cumulative savings for `tokpress stats`.
 //! * [`proxy`] implements the local OpenAI/Anthropic-compatible HTTP proxy.
-//! * [`cli`] implements `tokpress trim`, `tokpress count` and `tokpress serve`.
+//! * [`cli`] implements `tokpress trim`, `tokpress count`, `tokpress serve` and
+//!   `tokpress stats`.
 //!
 //! The remaining proxy layers build on the same compression API. See AGENTS.md
 //! and ROADMAP.md for the design and current state.
 
 pub mod cli;
 pub mod compress;
+pub mod config;
 pub mod proxy;
+pub mod stats;
 pub mod tokens;
 
 /// Crate version string.

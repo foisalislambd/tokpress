@@ -16,6 +16,8 @@ use ureq::http::Method;
 
 use super::body::BodyCompression;
 use super::{anthropic, normalized_upstream, openai, ProxyConfig};
+use crate::stats::StatsEntry;
+use crate::tokens;
 
 /// A bound local proxy. Clone it to run and shut down from different threads.
 #[derive(Clone)]
@@ -176,6 +178,45 @@ fn maybe_compress(
     )
 }
 
+fn measured_entry(
+    config: &ProxyConfig,
+    method: &str,
+    path: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+    compression: Option<&BodyCompression>,
+) -> Option<StatsEntry> {
+    if !config.compress || method != "POST" || !looks_like_json(headers) {
+        return None;
+    }
+    if let Some(compression) = compression {
+        let mut entry = StatsEntry::new(
+            crate::stats::Source::Proxy,
+            path,
+            compression.before_tokens,
+            compression.after_tokens,
+            compression.before_bytes,
+            compression.after_bytes,
+        );
+        entry.tool_outputs = compression.tool_outputs;
+        entry.pruned_results = compression.pruned_results;
+        entry.deduped_reads = compression.deduped_reads;
+        return Some(entry);
+    }
+    // Unchanged JSON requests are still measured so the totals show how many
+    // requests were forwarded without a saving.
+    let text = std::str::from_utf8(body).ok()?;
+    let estimate = tokens::estimate(text);
+    Some(StatsEntry::new(
+        crate::stats::Source::Proxy,
+        path,
+        estimate,
+        estimate,
+        body.len(),
+        body.len(),
+    ))
+}
+
 fn looks_like_json(headers: &[(String, String)]) -> bool {
     match header_value(headers, "content-type") {
         Some(value) => {
@@ -208,6 +249,7 @@ fn forward(
     compression: Option<BodyCompression>,
 ) {
     let target = join_upstream(&config.upstream, url);
+    let stats_entry = measured_entry(config, method, path, headers, &body, compression.as_ref());
     let Ok(parsed_method) = Method::from_bytes(method.as_bytes()) else {
         respond_json(
             request,
@@ -245,6 +287,11 @@ fn forward(
             return;
         }
     };
+
+    if let (Some(store), Some(entry)) = (&config.stats_store, stats_entry) {
+        // Measurement must never break a request.
+        let _ = store.record(&entry);
+    }
 
     let upstream = match agent.run(upstream_request) {
         Ok(response) => response,
