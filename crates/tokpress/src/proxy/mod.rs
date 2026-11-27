@@ -60,11 +60,7 @@ impl Route {
 /// `https://openrouter.ai/api/v1/chat/completions`. Requests without a route
 /// prefix keep using the default `upstream` untouched. The query string is
 /// preserved.
-pub fn resolve_target<'a>(
-    upstream: &'a str,
-    routes: &'a [Route],
-    url: &str,
-) -> (&'a str, String) {
+pub fn resolve_target<'a>(upstream: &'a str, routes: &'a [Route], url: &str) -> (&'a str, String) {
     let split = url.find(['?', '#']).unwrap_or(url.len());
     let (path, query) = url.split_at(split);
     let mut best: Option<(&'a str, &str, String)> = None;
@@ -88,7 +84,7 @@ pub fn resolve_target<'a>(
         };
         let longer = best
             .as_ref()
-            .map_or(true, |(_, _, current)| prefix.len() > current.len());
+            .is_none_or(|(_, _, current)| prefix.len() > current.len());
         if longer {
             best = Some((&route.upstream, &route.name, rest.to_string()));
         }
@@ -264,5 +260,80 @@ mod tests {
         assert!(normalized_upstream("ftp://example.com").is_err());
         assert!(normalized_upstream("https://").is_err());
         assert!(normalized_upstream("").is_err());
+    }
+
+    #[test]
+    fn provider_routes_rewrite_the_prefix_and_keep_the_query() {
+        let routes = default_routes();
+        assert_eq!(
+            resolve_target("https://api.openai.com", &routes, "/v1/chat/completions"),
+            ("https://api.openai.com", "/v1/chat/completions".to_string())
+        );
+        assert_eq!(
+            resolve_target(
+                "https://api.openai.com",
+                &routes,
+                "/openrouter/v1/chat/completions?stream=true"
+            ),
+            (
+                "https://openrouter.ai/api",
+                "/v1/chat/completions?stream=true".to_string()
+            )
+        );
+        assert_eq!(
+            resolve_target("https://api.openai.com", &routes, "/anthropic/v1/messages"),
+            ("https://api.anthropic.com", "/v1/messages".to_string())
+        );
+        assert_eq!(
+            resolve_target("https://api.openai.com", &routes, "/gemini/v1beta/models"),
+            (
+                "https://generativelanguage.googleapis.com",
+                "/v1beta/models".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn route_matching_requires_a_whole_path_prefix() {
+        let routes = vec![
+            Route::new("api", "https://short.example"),
+            Route::new("api-proxy", "https://long.example"),
+        ];
+        assert_eq!(
+            resolve_target("https://default.example", &routes, "/api-proxy/v1/models"),
+            ("https://long.example", "/v1/models".to_string())
+        );
+        assert_eq!(
+            resolve_target("https://default.example", &routes, "/api/v1/models"),
+            ("https://short.example", "/v1/models".to_string())
+        );
+        // A path that merely shares the name prefix is left alone.
+        assert_eq!(
+            resolve_target("https://default.example", &routes, "/apix/v1/models"),
+            ("https://default.example", "/apix/v1/models".to_string())
+        );
+    }
+
+    #[test]
+    fn unsafe_route_names_are_ignored() {
+        let routes = vec![
+            Route::new("", "https://empty.example"),
+            Route::new("bad/name", "https://slash.example"),
+            Route::new(".hidden", "https://dot.example"),
+            Route::new("has space", "https://space.example"),
+        ];
+        for path in [
+            "/v1/models",
+            "//v1/models",
+            "/bad/name/v1/models",
+            "/.hidden/v1/models",
+            "/has space/v1/models",
+        ] {
+            assert_eq!(
+                resolve_target("https://default.example", &routes, path),
+                ("https://default.example", path.to_string()),
+                "{path} should not match an unsafe route name"
+            );
+        }
     }
 }

@@ -12,6 +12,84 @@ Layers:
 3. Cache-friendly ordering (stable prompt prefixes stay byte-identical so provider prompt caching hits).
 4. Measurement (tokens before/after per request, `tokpress stats`).
 
+## Quick start for beginners
+
+```sh
+tokpress setup
+```
+
+That one command is the recommended path:
+
+1. Installs a **per-user background service** that starts the proxy on login: a
+   systemd user unit on Linux, a launchd agent on macOS, or a Startup entry on
+   Windows. It runs `tokpress serve --listen 127.0.0.1:8787`; the foreground
+   `tokpress serve` command keeps working exactly as before.
+2. Writes **base-URL environment variables** into a managed `env.sh` and sources it
+   from your shell profile (`~/.profile`, plus an existing `.bashrc`/`.zshrc`/
+   `.zprofile`). Open a new shell afterwards, or source the file.
+3. Updates the **config files** of opencode, Claude Code, Cline, Continue and Aider.
+   Every file that changes is backed up first, and user settings are merged, never
+   replaced. Invalid JSON/YAML is left untouched with a warning.
+
+It is safe to run twice: existing output is rewritten only when it differs.
+
+| Variable / client | Local base URL |
+| --- | --- |
+| `OPENAI_BASE_URL`, `OPENAI_API_BASE` | `http://127.0.0.1:8787/v1` |
+| `ANTHROPIC_BASE_URL` | `http://127.0.0.1:8787` |
+| `OPENROUTER_BASE_URL`, `OPENROUTER_API_BASE` | `http://127.0.0.1:8787/openrouter/v1` |
+| `GEMINI_BASE_URL`, `GEMINI_API_BASE`, `GOOGLE_GEMINI_BASE_URL` | `http://127.0.0.1:8787/gemini/v1beta/openai` |
+| `GROQ_BASE_URL` | `http://127.0.0.1:8787/groq/v1` |
+| `DEEPSEEK_BASE_URL` | `http://127.0.0.1:8787/deepseek/v1` |
+| `TOGETHER_BASE_URL` | `http://127.0.0.1:8787/together/v1` |
+
+OpenAI-style clients need the `/v1` suffix; Anthropic SDKs use the root because they
+append `/v1/messages` themselves. One listener serves every provider: request paths
+are matched against the built-in route table (`/openai`, `/anthropic`, `/openrouter`,
+`/gemini`, `/groq`, `/deepseek`, `/together`), the matching prefix is removed and the
+rest is forwarded to that provider. Requests without a route prefix use the default
+upstream. Keys and other headers are forwarded untouched and never logged.
+
+Check the installation (binary, service state, listen address, env vars, tool
+configs, and a local `/health` check if the proxy is running):
+
+```sh
+tokpress doctor
+```
+
+The report never contains API keys or tokens. To undo everything:
+
+```sh
+tokpress uninstall          # same as: tokpress setup --undo
+```
+
+Uninstall stops and removes only the service tokpress installed, removes the managed
+env file and profile block, and restores every backed-up tool config byte for byte.
+Other software and your own settings are left alone. A second uninstall reports
+`nothing to remove`.
+
+### Setup methods, easiest first
+
+| # | Method | Command |
+| --- | --- | --- |
+| 1 | One-command setup (recommended) | `tokpress setup` |
+| 2 | Persistent service only | `tokpress install` |
+| 3 | Foreground proxy + manual base URL | `tokpress serve` and set the URL yourself |
+| 4 | Rust crate API (library/SDK) | depend on the `tokpress` crate |
+| 5 | Pipe filter, no proxy | `tokpress trim` |
+
+Session-scoped `tokpress wrap`/`tokpress unwrap` is the next milestone (M7b); until
+then use `tokpress setup` or the foreground `tokpress serve` path.
+
+Useful setup flags: `--listen <addr>` (also `[serve] listen`), `--no-env`,
+`--no-tools`, `--no-start` (write files but do not enable/start the service),
+`--no-commands` (never run `systemctl`/`launchctl`; useful in containers and tests),
+and `--undo`. `TOKPRESS_SETUP_NO_COMMANDS=1` has the same effect as `--no-commands`.
+For test sandboxes the locations can be redirected with `TOKPRESS_CONFIG_DIR`,
+`TOKPRESS_STATE_DIR`, `TOKPRESS_ENV_FILE`, `TOKPRESS_PROFILE`, `TOKPRESS_SYSTEMD_DIR`,
+`TOKPRESS_LAUNCHD_DIR` and `TOKPRESS_STARTUP_DIR`, together with `HOME`,
+`XDG_CONFIG_HOME` and `XDG_STATE_HOME`.
+
 ## CLI (available now)
 
 ```sh
@@ -235,13 +313,16 @@ Environment variables mirror the flags:
 | Pruning | `TOKPRESS_PRUNE`, `TOKPRESS_DEDUP_READS`, `TOKPRESS_KEEP_RECENT`, `TOKPRESS_PRUNE_MIN_BYTES`, `TOKPRESS_DEDUP_MIN_BYTES`, `TOKPRESS_MAX_KEPT_LINES` |
 | Cache | `TOKPRESS_PROTECT_PREFIX_MESSAGES`, `TOKPRESS_RESPECT_CACHE_CONTROL` |
 | Stats | `TOKPRESS_RECORD_STATS`, `TOKPRESS_STATS_PATH`, `TOKPRESS_DATA_DIR` |
+| Setup (test/sandbox) | `TOKPRESS_SETUP_NO_COMMANDS`, `TOKPRESS_CONFIG_DIR`, `TOKPRESS_STATE_DIR`, `TOKPRESS_ENV_FILE`, `TOKPRESS_PROFILE`, `TOKPRESS_SYSTEMD_DIR`, `TOKPRESS_LAUNCHD_DIR`, `TOKPRESS_STARTUP_DIR` |
 
 Boolean environment variables accept `1/0`, `true/false`, `yes/no` and `on/off`.
 
 ## Use with opencode, Cursor and scripts
 
 Start the proxy once, then point clients at it. The proxy forwards each client's own key and
-headers to the upstream; it never stores or logs them.
+headers to the upstream; it never stores or logs them. If you already ran `tokpress setup`, the
+background service and base URLs are configured for you — the manual steps below are the
+foreground method, useful for a first experiment or a machine where you do not want a service.
 
 ```sh
 tokpress serve --upstream https://api.openai.com --record --stats

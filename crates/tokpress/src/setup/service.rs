@@ -16,19 +16,16 @@ pub(crate) struct ServiceStatus {
     pub running: Option<bool>,
 }
 
-pub(crate) fn install(
-    installer: &mut Installer,
-    listen: &str,
-) -> Result<ServiceRecord, String> {
+pub(crate) fn install(installer: &mut Installer, listen: &str) -> Result<ServiceRecord, String> {
     #[cfg(target_os = "linux")]
     {
         let path = installer.paths.unit_dir.join("tokpress.service");
         let content = systemd_unit(&current_exe()?, listen);
         installer.write_file(&path, content.as_bytes())?;
-        return Ok(ServiceRecord {
+        Ok(ServiceRecord {
             kind: "systemd".to_string(),
             path: path.display().to_string(),
-        });
+        })
     }
     #[cfg(target_os = "macos")]
     {
@@ -38,25 +35,23 @@ pub(crate) fn install(
             .join("com.tokpress.proxy.plist");
         let content = launchd_plist(&current_exe()?, listen, &installer.paths.state_dir);
         installer.write_file(&path, content.as_bytes())?;
-        return Ok(ServiceRecord {
+        Ok(ServiceRecord {
             kind: "launchd".to_string(),
             path: path.display().to_string(),
-        });
+        })
     }
     #[cfg(windows)]
     {
-        let dir = installer
-            .paths
-            .startup_dir
-            .clone()
-            .ok_or_else(|| "cannot find the Windows Startup folder (APPDATA is not set)".to_string())?;
+        let dir = installer.paths.startup_dir.clone().ok_or_else(|| {
+            "cannot find the Windows Startup folder (APPDATA is not set)".to_string()
+        })?;
         let path = dir.join("tokpress.cmd");
         let content = windows_startup(&current_exe()?, listen);
         installer.write_file(&path, content.as_bytes())?;
-        return Ok(ServiceRecord {
+        Ok(ServiceRecord {
             kind: "windows-startup".to_string(),
             path: path.display().to_string(),
-        });
+        })
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
@@ -157,10 +152,7 @@ fn query_running() -> Option<bool> {
     }
 }
 
-pub(crate) fn start(
-    service: &ServiceRecord,
-    no_commands: bool,
-) -> Result<Vec<String>, String> {
+pub(crate) fn start(service: &ServiceRecord, no_commands: bool) -> Result<Vec<String>, String> {
     let mut warnings = Vec::new();
     if commands_disabled(no_commands) {
         return Ok(warnings);
@@ -197,10 +189,7 @@ pub(crate) fn start(
     Ok(warnings)
 }
 
-pub(crate) fn stop(
-    service: &ServiceRecord,
-    no_commands: bool,
-) -> Result<Vec<String>, String> {
+pub(crate) fn stop(service: &ServiceRecord, no_commands: bool) -> Result<Vec<String>, String> {
     let mut warnings = Vec::new();
     if commands_disabled(no_commands) {
         return Ok(warnings);
@@ -215,10 +204,7 @@ pub(crate) fn stop(
         }
         "launchd" => {
             let _ = Command::new("launchctl")
-                .args([
-                    "bootout",
-                    &format!("gui/{}/com.tokpress.proxy", uid()),
-                ])
+                .args(["bootout", &format!("gui/{}/com.tokpress.proxy", uid())])
                 .output();
         }
         _ => {}
@@ -331,7 +317,9 @@ mod tests {
     #[test]
     fn systemd_unit_quotes_paths_and_keeps_the_foreground_command() {
         let unit = systemd_unit("/opt/my tools/tokpress", "127.0.0.1:8787");
-        assert!(unit.contains("ExecStart=\"/opt/my tools/tokpress\" serve --listen \"127.0.0.1:8787\""));
+        assert!(
+            unit.contains("ExecStart=\"/opt/my tools/tokpress\" serve --listen \"127.0.0.1:8787\"")
+        );
         assert!(unit.contains("WantedBy=default.target"));
         assert!(unit.contains("Restart=on-failure"));
         assert_eq!(systemd_quote("a%b"), "\"a%%b\"");

@@ -75,10 +75,7 @@ fn configure_cline(installer: &mut Installer, base: &str) -> Result<(), String> 
     let Some(mut root) = read_object(installer, &path, "Cline")? else {
         return Ok(());
     };
-    root.insert(
-        "openAiBaseUrl".to_string(),
-        Value::String(base.to_string()),
-    );
+    root.insert("openAiBaseUrl".to_string(), Value::String(base.to_string()));
     write_json(installer, &path, &root)
 }
 
@@ -93,9 +90,9 @@ fn configure_continue(installer: &mut Installer, base: &str) -> Result<(), Strin
     let Some(models) = models.as_array_mut() else {
         return skip_invalid(installer, "Continue", &path);
     };
-    let entry = models.iter_mut().find(|model| {
-        model.get("title").and_then(Value::as_str) == Some("tokpress")
-    });
+    let entry = models
+        .iter_mut()
+        .find(|model| model.get("title").and_then(Value::as_str) == Some("tokpress"));
     match entry {
         Some(model) => {
             let Some(model) = model.as_object_mut() else {
@@ -123,7 +120,10 @@ fn configure_aider(
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(error) => {
-            installer.warn(format!("could not read Aider config {}: {error}", path.display()));
+            installer.warn(format!(
+                "could not read Aider config {}: {error}",
+                path.display()
+            ));
             return Ok(());
         }
     };
@@ -186,9 +186,9 @@ fn child_object<'a>(
     tool: &str,
 ) -> Result<&'a mut Map<String, Value>, String> {
     let value = root.entry(key.to_string()).or_insert_with(|| json!({}));
-    value.as_object_mut().ok_or_else(|| {
-        format!("{tool} config has a non-object `{key}` value; nothing was changed")
-    })
+    value
+        .as_object_mut()
+        .ok_or_else(|| format!("{tool} config has a non-object `{key}` value; nothing was changed"))
 }
 
 fn skip_invalid(installer: &mut Installer, tool: &str, path: &Path) -> Result<(), String> {
@@ -278,11 +278,7 @@ mod tests {
     fn yaml_merge_appends_missing_key_once() {
         let output = merge_yaml_scalar("model: gpt-4o\n", "anthropic-api-base", "http://x");
         assert!(output.contains("anthropic-api-base: http://x"));
-        assert_eq!(
-            output.matches("anthropic-api-base:").count(),
-            1,
-            "{output}"
-        );
+        assert_eq!(output.matches("anthropic-api-base:").count(), 1, "{output}");
         assert_eq!(
             output,
             merge_yaml_scalar(&output, "anthropic-api-base", "http://x")

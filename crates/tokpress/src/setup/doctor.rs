@@ -59,15 +59,14 @@ pub fn doctor(listen: &str, no_commands: bool) -> Result<String, String> {
         };
         report.push_str(&format!("  {name}: {state}\n"));
     }
-    let profile_state = if paths
-        .profiles
-        .iter()
-        .any(|profile| std::fs::read_to_string(profile).is_ok_and(|text| text.contains(ENV_BEGIN)))
-    {
-        "configured"
-    } else {
-        "not configured"
-    };
+    let profile_state =
+        if paths.profiles.iter().any(|profile| {
+            std::fs::read_to_string(profile).is_ok_and(|text| text.contains(ENV_BEGIN))
+        }) {
+            "configured"
+        } else {
+            "not configured"
+        };
     report.push_str(&format!("shell profile: {profile_state}\n"));
 
     report.push_str("tool configs:\n");
@@ -108,10 +107,12 @@ fn tool_state(path: &Path, base: &str) -> String {
 
 fn health(listen: &str) -> Result<(), String> {
     let address = resolve(listen)?;
-    let mut stream = TcpStream::connect_timeout(&address, Duration::from_millis(600))
-        .map_err(|error| match error.kind() {
-            std::io::ErrorKind::ConnectionRefused => "connection refused".to_string(),
-            _ => "connection failed".to_string(),
+    let mut stream =
+        TcpStream::connect_timeout(&address, Duration::from_millis(600)).map_err(|error| {
+            match error.kind() {
+                std::io::ErrorKind::ConnectionRefused => "connection refused".to_string(),
+                _ => "connection failed".to_string(),
+            }
         })?;
     let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
@@ -165,8 +166,11 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.json");
-        std::fs::write(&path, "{\"apiKey\":\"sk-secret\",\"baseURL\":\"http://127.0.0.1:8787/v1\"}")
-            .unwrap();
+        std::fs::write(
+            &path,
+            "{\"apiKey\":\"sk-secret\",\"baseURL\":\"http://127.0.0.1:8787/v1\"}",
+        )
+        .unwrap();
         let state = tool_state(&path, "http://127.0.0.1:8787");
         assert!(state.starts_with("configured"));
         assert!(!state.contains("sk-secret"));

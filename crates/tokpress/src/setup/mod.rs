@@ -108,8 +108,10 @@ impl SetupPaths {
         let xdg_state =
             env_path("XDG_STATE_HOME").unwrap_or_else(|| home.join(".local").join("state"));
 
-        let config_dir = env_path("TOKPRESS_CONFIG_DIR").unwrap_or_else(|| xdg_config.join("tokpress"));
-        let state_dir = env_path("TOKPRESS_STATE_DIR").unwrap_or_else(|| xdg_state.join("tokpress"));
+        let config_dir =
+            env_path("TOKPRESS_CONFIG_DIR").unwrap_or_else(|| xdg_config.join("tokpress"));
+        let state_dir =
+            env_path("TOKPRESS_STATE_DIR").unwrap_or_else(|| xdg_state.join("tokpress"));
         let env_file = env_path("TOKPRESS_ENV_FILE").unwrap_or_else(|| config_dir.join("env.sh"));
 
         let profile = env_path("TOKPRESS_PROFILE").unwrap_or_else(|| home.join(".profile"));
@@ -215,7 +217,9 @@ impl State {
     fn load(path: &Path) -> Result<Self, String> {
         let text = match fs::read_to_string(path) {
             Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default())
+            }
             Err(error) => {
                 return Err(format!(
                     "cannot read setup state {}: {error}",
@@ -223,8 +227,9 @@ impl State {
                 ))
             }
         };
-        let value: Value = serde_json::from_str(&text)
-            .map_err(|error| format!("setup state {} is not valid JSON: {error}", path.display()))?;
+        let value: Value = serde_json::from_str(&text).map_err(|error| {
+            format!("setup state {} is not valid JSON: {error}", path.display())
+        })?;
         let mut state = Self::default();
         if let Some(service) = value.get("service").and_then(Value::as_object) {
             if let (Some(kind), Some(path)) = (
@@ -373,7 +378,8 @@ impl Installer {
         }
     }
 
-    fn ensure_backup(&mut self, path: &Path, existing: Option<&[u8]>) -> Result<(), String> {        let key = path.display().to_string();
+    fn ensure_backup(&mut self, path: &Path, existing: Option<&[u8]>) -> Result<(), String> {
+        let key = path.display().to_string();
         if self.state.files.iter().any(|file| file.path == key) {
             return Ok(());
         }
@@ -565,7 +571,9 @@ fn missing_dirs(path: &Path) -> Vec<PathBuf> {
     missing
 }
 
-fn create_private_dir(path: &Path) -> Result<(), String> {    fs::create_dir_all(path).map_err(|error| format!("cannot create {}: {error}", path.display()))?;
+fn create_private_dir(path: &Path) -> Result<(), String> {
+    fs::create_dir_all(path)
+        .map_err(|error| format!("cannot create {}: {error}", path.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -649,6 +657,7 @@ mod tests {
                 mode: Some(0o600),
             }],
             env_vars: vec!["OPENAI_BASE_URL".to_string()],
+            dirs: Vec::new(),
         };
         let json = state.to_json();
         let text = serde_json::to_string(&json).unwrap();

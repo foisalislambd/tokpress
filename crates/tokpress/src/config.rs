@@ -260,7 +260,9 @@ fn apply(
             }
             let value = string_value(raw, line)?;
             if value.trim().is_empty() {
-                return Err(format!("line {line}: serve.routes.{name} must not be empty"));
+                return Err(format!(
+                    "line {line}: serve.routes.{name} must not be empty"
+                ));
             }
             let route = Route::new(name, value);
             if let Some(existing) = config

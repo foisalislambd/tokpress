@@ -488,11 +488,7 @@ fn run_setup<W: Write, E: Write>(
     }
 }
 
-fn run_uninstall<W: Write, E: Write>(
-    args: &UninstallArgs,
-    stdout: &mut W,
-    stderr: &mut E,
-) -> i32 {
+fn run_uninstall<W: Write, E: Write>(args: &UninstallArgs, stdout: &mut W, stderr: &mut E) -> i32 {
     let options = UninstallOptions {
         stop_service: args.stop.unwrap_or(true),
         no_commands: args.no_commands,
@@ -542,11 +538,7 @@ fn run_install<W: Write, E: Write>(
         .listen
         .clone()
         .unwrap_or_else(|| config.serve.listen.clone());
-    match setup::install_service(
-        &listen,
-        args.start.unwrap_or(true),
-        args.no_commands,
-    ) {
+    match setup::install_service(&listen, args.start.unwrap_or(true), args.no_commands) {
         Ok(outcome) => {
             report_outcome("install", &outcome, stdout, stderr);
             0
@@ -570,8 +562,13 @@ fn report_outcome<W: Write, E: Write>(
             "tokpress {verb}: already up to date (nothing changed)"
         );
     } else {
+        let action = if verb == "uninstall" {
+            "restored"
+        } else {
+            "wrote"
+        };
         for path in &outcome.changed {
-            let _ = writeln!(stdout, "tokpress {verb}: wrote {path}");
+            let _ = writeln!(stdout, "tokpress {verb}: {action} {path}");
         }
     }
     for warning in &outcome.warnings {
