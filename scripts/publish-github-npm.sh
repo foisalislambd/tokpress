@@ -2,9 +2,9 @@
 # Stage the npm launcher and platform packages for GitHub Packages
 # (npm.pkg.github.com) under the @foisalislambd scope, then publish them.
 #
-# The git copies stay unscoped so they can still be published to the public
-# npm registry when NPM_TOKEN is configured. This script works on a temporary
-# copy: it fills binaries with pack-npm.sh, rewrites package names and
+# The git copies stay unscoped so scripts/publish-npmjs.sh can publish them
+# to the public npmjs registry as-is. This script works on a temporary copy:
+# it fills binaries with pack-npm.sh, rewrites package names and
 # optionalDependencies to the scoped form, and publishes platform packages
 # first, then the launcher.
 #
