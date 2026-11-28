@@ -12,7 +12,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tokpress::proxy::{Proxy, ProxyConfig};
+use tokpress::proxy::{Proxy, ProxyConfig, Route};
 use tokpress::stats::StatsStore;
 
 const CARGO: &str = include_str!("fixtures/cargo_test_output.txt");
@@ -363,9 +363,7 @@ fn start_proxy_full(
     stats_store: Option<StatsStore>,
     chars_per_token: usize,
 ) -> RunningProxy {
-    let logs = Arc::new(Mutex::new(Vec::new()));
-    let sink = logs.clone();
-    let config = ProxyConfig {
+    start_proxy_config(ProxyConfig {
         listen: "127.0.0.1:0".to_string(),
         upstream,
         routes: tokpress::proxy::default_routes(),
@@ -377,10 +375,17 @@ fn start_proxy_full(
         stats,
         stats_store,
         chars_per_token,
-        logger: Some(Arc::new(move |line| {
-            sink.lock().expect("log lock").push(line.to_string());
-        })),
-    };
+        profiles: std::collections::BTreeMap::new(),
+        logger: None,
+    })
+}
+
+fn start_proxy_config(mut config: ProxyConfig) -> RunningProxy {
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let sink = logs.clone();
+    config.logger = Some(Arc::new(move |line| {
+        sink.lock().expect("log lock").push(line.to_string());
+    }));
     let proxy = Proxy::bind(config).expect("bind proxy");
     let address = proxy.local_addr();
     let runner = proxy.clone();
@@ -670,7 +675,7 @@ fn proxy_records_secret_free_stats_to_the_store() {
     let logs = proxy.finish();
     assert!(!logs.join("\n").contains(FAKE_KEY));
 
-    let outcome = StatsStore::new(&path).read().expect("read stats store");
+    let outcome = wait_for_stats(&path, 1);
     let summary = outcome.summary;
     assert_eq!(summary.proxy.requests, 1);
     assert_eq!(summary.trim.requests, 0);
@@ -770,6 +775,126 @@ fn non_streaming_provider_usage_is_recorded_without_changing_the_response() {
         "{logs}"
     );
     assert!(!logs.contains("small tool output"), "{logs}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn proxy_records_provider_model_and_uses_the_matching_profile_divisor() {
+    const RESPONSE: &[u8] = br#"{"id":"chatcmpl-profile","choices":[]}"#;
+    let dir = std::env::temp_dir().join(format!("tokpress-proxy-profile-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create stats dir");
+
+    // 1) A path route names the provider; `openrouter/*` supplies divisor 8.
+    let path = dir.join("openrouter.jsonl");
+    let (mock_address, mock) = spawn_mock(|request, mut stream| {
+        assert_eq!(request.path, "/v1/chat/completions");
+        respond(
+            &mut stream,
+            200,
+            "OK",
+            &[("Content-Type", "application/json")],
+            RESPONSE,
+        );
+    });
+    let mut profiles = std::collections::BTreeMap::new();
+    profiles.insert("openrouter/*".to_string(), 8);
+    let proxy = start_proxy_config(ProxyConfig {
+        listen: "127.0.0.1:0".to_string(),
+        upstream: format!("http://{mock_address}"),
+        routes: vec![Route::new("openrouter", format!("http://{mock_address}"))],
+        host_routes: Vec::new(),
+        compress: true,
+        prune: tokpress::proxy::PruneConfig::default(),
+        cache: tokpress::proxy::CacheConfig::default(),
+        max_body_bytes: 4 * 1024 * 1024,
+        stats: true,
+        stats_store: Some(StatsStore::new(&path)),
+        chars_per_token: 4,
+        profiles,
+        logger: None,
+    });
+    let body = chat_request("small tool output", false);
+    let authorization = format!("Bearer {FAKE_KEY}");
+    let mut client = send_request(
+        proxy.address,
+        "POST",
+        "/openrouter/v1/chat/completions",
+        &[
+            ("Content-Type", "application/json"),
+            ("Authorization", authorization.as_str()),
+        ],
+        body.as_bytes(),
+    );
+    let raw = read_all(&mut client);
+    let (status, _, response_body) = parse_response(&raw);
+    assert_eq!(status, 200);
+    assert_eq!(response_body, RESPONSE);
+    mock.join().expect("mock thread");
+
+    let outcome = wait_for_stats(&path, 1);
+    assert_eq!(outcome.entries[0].provider.as_deref(), Some("openrouter"));
+    assert_eq!(outcome.entries[0].model.as_deref(), Some("gpt-4o-mini"));
+    assert_eq!(outcome.entries[0].divisor, 8);
+    assert_eq!(outcome.summary.by_profile.len(), 1);
+    assert_eq!(
+        outcome.summary.by_profile[0].profile,
+        "openrouter/gpt-4o-mini"
+    );
+    let logs = proxy.finish().join("\n");
+    assert!(!logs.contains(FAKE_KEY), "{logs}");
+    assert!(!logs.contains("small tool output"), "{logs}");
+
+    // 2) With no route prefix the endpoint shape names the provider, and an
+    // exact `openai/model` profile beats the global divisor.
+    let path = dir.join("openai.jsonl");
+    let (mock_address, mock) = spawn_mock(|_request, mut stream| {
+        respond(
+            &mut stream,
+            200,
+            "OK",
+            &[("Content-Type", "application/json")],
+            RESPONSE,
+        );
+    });
+    let mut profiles = std::collections::BTreeMap::new();
+    profiles.insert("openai/gpt-4o-mini".to_string(), 2);
+    let proxy = start_proxy_config(ProxyConfig {
+        listen: "127.0.0.1:0".to_string(),
+        upstream: format!("http://{mock_address}"),
+        routes: tokpress::proxy::default_routes(),
+        host_routes: Vec::new(),
+        compress: true,
+        prune: tokpress::proxy::PruneConfig::default(),
+        cache: tokpress::proxy::CacheConfig::default(),
+        max_body_bytes: 4 * 1024 * 1024,
+        stats: false,
+        stats_store: Some(StatsStore::new(&path)),
+        chars_per_token: 4,
+        profiles,
+        logger: None,
+    });
+    let mut client = send_request(
+        proxy.address,
+        "POST",
+        "/v1/chat/completions",
+        &[("Content-Type", "application/json")],
+        body.as_bytes(),
+    );
+    let _ = read_all(&mut client);
+    mock.join().expect("mock thread");
+
+    let outcome = wait_for_stats(&path, 1);
+    assert_eq!(outcome.entries[0].provider.as_deref(), Some("openai"));
+    assert_eq!(outcome.entries[0].model.as_deref(), Some("gpt-4o-mini"));
+    assert_eq!(outcome.entries[0].divisor, 2);
+    let stored = std::fs::read_to_string(&path).expect("stored stats");
+    assert!(stored.contains("\"provider\":\"openai\""), "{stored}");
+    assert!(stored.contains("\"model\":\"gpt-4o-mini\""), "{stored}");
+    assert!(!stored.contains(FAKE_KEY));
+    assert!(!stored.contains("small tool output"));
+    proxy.finish();
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -922,7 +1047,7 @@ fn cli_serve_records_stats_store_when_asked() {
     assert_eq!(status, 200);
     mock.join().expect("mock thread");
 
-    let outcome = StatsStore::new(&path).read().expect("read CLI stats store");
+    let outcome = wait_for_stats(&path, 1);
     let summary = outcome.summary;
     assert_eq!(summary.proxy.requests, 1);
     assert_eq!(summary.by_kind[0].kind, "/v1/chat/completions");

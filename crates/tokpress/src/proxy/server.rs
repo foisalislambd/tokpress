@@ -6,7 +6,7 @@
 
 use std::io::{self, Read, Write};
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -17,7 +17,8 @@ use ureq::http::Method;
 use super::body::BodyCompression;
 use super::usage::{is_usage_endpoint, ResponseTap};
 use super::{
-    anthropic, normalized_upstream, openai, resolve_host_target, resolve_target, ProxyConfig,
+    anthropic, normalized_upstream, openai, resolve_host_target, resolve_host_target_named,
+    resolve_target, resolve_target_named, ProxyConfig,
 };
 use crate::stats::{StatsEntry, TokenUsage};
 use crate::tokens;
@@ -28,6 +29,41 @@ pub struct Proxy {
     server: Arc<Server>,
     config: ProxyConfig,
     agent: ureq::Agent,
+    /// Number of request handlers still running, used for graceful shutdown.
+    active: Arc<ActiveHandlers>,
+}
+
+/// Tracks in-flight request handlers so `shutdown` can wait for them.
+#[derive(Default)]
+struct ActiveHandlers {
+    count: Mutex<usize>,
+    idle: Condvar,
+}
+
+impl ActiveHandlers {
+    fn enter(self: &Arc<Self>) -> ActiveGuard {
+        *self.count.lock().expect("active handler count") += 1;
+        ActiveGuard(self.clone())
+    }
+
+    fn wait_idle(&self) {
+        let mut count = self.count.lock().expect("active handler count");
+        while *count > 0 {
+            count = self.idle.wait(count).expect("active handler wait");
+        }
+    }
+}
+
+struct ActiveGuard(Arc<ActiveHandlers>);
+
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        let mut count = self.0.count.lock().expect("active handler count");
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+            self.0.idle.notify_all();
+        }
+    }
 }
 
 /// Errors raised while starting the proxy.
@@ -93,6 +129,7 @@ impl Proxy {
             server: Arc::new(server),
             config,
             agent,
+            active: Arc::new(ActiveHandlers::default()),
         })
     }
 
@@ -109,14 +146,26 @@ impl Proxy {
         for request in self.server.incoming_requests() {
             let config = self.config.clone();
             let agent = self.agent.clone();
-            thread::spawn(move || handle(request, &config, &agent));
+            let guard = self.active.enter();
+            thread::spawn(move || {
+                let _guard = guard;
+                handle(request, &config, &agent);
+            });
         }
+        // Also wait here so joining the server thread guarantees that the
+        // final handler's stats line and log output are complete, even if a
+        // handler was spawned concurrently with `shutdown`.
+        self.active.wait_idle();
         Ok(())
     }
 
-    /// Stop accepting new connections. In-flight responses finish normally.
+    /// Stop accepting new connections and wait for in-flight responses.
+    ///
+    /// Handlers record their stats and log line before dropping the guard, so
+    /// a caller that joins the server thread observes complete measurements.
     pub fn shutdown(&self) {
         self.server.unblock();
+        self.active.wait_idle();
     }
 }
 
@@ -166,7 +215,9 @@ fn handle(mut request: Request, config: &ProxyConfig, agent: &ureq::Agent) {
         }
     };
 
-    let compression = maybe_compress(&method, &url, &headers, &body, config);
+    let identity = request_identity(config, &url, &headers, &body);
+    let divisor = config.divisor_for(identity.provider.as_deref(), identity.model.as_deref());
+    let compression = maybe_compress(&method, &url, &headers, &body, divisor, config);
     let body = match &compression {
         Some(compression) => compression.text.clone().into_bytes(),
         None => body,
@@ -182,7 +233,73 @@ fn handle(mut request: Request, config: &ProxyConfig, agent: &ureq::Agent) {
         &headers,
         body,
         compression,
+        identity,
+        divisor,
     );
+}
+
+/// Provider and model labels for one request, used only for grouping and
+/// estimator profiles. They come from the matched route and the request's
+/// `model` field, never from prompts, headers or credentials.
+#[derive(Clone, Debug, Default)]
+struct RequestIdentity {
+    provider: Option<String>,
+    model: Option<String>,
+}
+
+fn request_identity(
+    config: &ProxyConfig,
+    url: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+) -> RequestIdentity {
+    let path_route = resolve_target_named(&config.upstream, &config.routes, url).2;
+    let host_route = header_value(headers, "host").and_then(|host| {
+        resolve_host_target_named(&config.host_routes, host, url).and_then(|(_, _, name)| name)
+    });
+    let provider = path_route
+        .or(host_route)
+        .and_then(provider_label)
+        .or_else(|| endpoint_provider(url));
+    let model = serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("model")
+                .and_then(|model| model.as_str())
+                .map(str::to_string)
+        })
+        .and_then(|model| tokens::sanitize_profile_label(&model));
+    RequestIdentity { provider, model }
+}
+
+/// Map well-known host routes to the short provider names used by path routes.
+fn provider_label(raw: &str) -> Option<String> {
+    let raw = raw.trim().trim_end_matches('.');
+    let mapped = match raw {
+        "api.openai.com" => "openai",
+        "api.anthropic.com" => "anthropic",
+        "openrouter.ai" => "openrouter",
+        "generativelanguage.googleapis.com" => "gemini",
+        "api.groq.com" => "groq",
+        "api.deepseek.com" => "deepseek",
+        "api.together.xyz" => "together",
+        other => other,
+    };
+    tokens::sanitize_profile_label(mapped)
+}
+
+/// Best-effort provider name when no route matched: the endpoint shape tells
+/// us whether this is an OpenAI- or Anthropic-compatible request.
+fn endpoint_provider(url: &str) -> Option<String> {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    if path.ends_with("/v1/messages") {
+        Some("anthropic".to_string())
+    } else if path.ends_with("/v1/chat/completions") || path.ends_with("/v1/responses") {
+        Some("openai".to_string())
+    } else {
+        None
+    }
 }
 
 fn maybe_compress(
@@ -190,6 +307,7 @@ fn maybe_compress(
     url: &str,
     headers: &[(String, String)],
     body: &[u8],
+    divisor: usize,
     config: &ProxyConfig,
 ) -> Option<BodyCompression> {
     if !config.compress || method != "POST" || !looks_like_json(headers) {
@@ -197,11 +315,12 @@ fn maybe_compress(
     }
     let text = std::str::from_utf8(body).ok()?;
     let mut prune = config.prune;
-    prune.chars_per_token = config.chars_per_token;
+    prune.chars_per_token = divisor;
     openai::compress_request_body_with_prune(url, text, &prune, &config.cache)
         .or_else(|| anthropic::compress_request_body_with_prune(url, text, &prune, &config.cache))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn measured_entry(
     config: &ProxyConfig,
     method: &str,
@@ -209,6 +328,8 @@ fn measured_entry(
     headers: &[(String, String)],
     body: &[u8],
     compression: Option<&BodyCompression>,
+    identity: &RequestIdentity,
+    divisor: usize,
 ) -> Option<StatsEntry> {
     if !config.compress || method != "POST" || !looks_like_json(headers) {
         return None;
@@ -225,13 +346,15 @@ fn measured_entry(
         entry.tool_outputs = compression.tool_outputs;
         entry.pruned_results = compression.pruned_results;
         entry.deduped_reads = compression.deduped_reads;
-        entry.divisor = config.chars_per_token;
+        entry.divisor = divisor;
+        entry.provider = identity.provider.clone();
+        entry.model = identity.model.clone();
         return Some(entry);
     }
     // Unchanged JSON requests are still measured so the totals show how many
     // requests were forwarded without a saving.
     let text = std::str::from_utf8(body).ok()?;
-    let estimate = tokens::estimate_with(text, config.chars_per_token);
+    let estimate = tokens::estimate_with(text, divisor);
     let mut entry = StatsEntry::new(
         crate::stats::Source::Proxy,
         path,
@@ -240,7 +363,9 @@ fn measured_entry(
         body.len(),
         body.len(),
     );
-    entry.divisor = config.chars_per_token;
+    entry.divisor = divisor;
+    entry.provider = identity.provider.clone();
+    entry.model = identity.model.clone();
     Some(entry)
 }
 
@@ -274,12 +399,23 @@ fn forward(
     headers: &[(String, String)],
     body: Vec<u8>,
     compression: Option<BodyCompression>,
+    identity: RequestIdentity,
+    divisor: usize,
 ) {
     let (upstream_base, forwarded_url) = header_value(headers, "host")
         .and_then(|host| resolve_host_target(&config.host_routes, host, url))
         .unwrap_or_else(|| resolve_target(&config.upstream, &config.routes, url));
     let target = join_upstream(upstream_base, &forwarded_url);
-    let stats_entry = measured_entry(config, method, path, headers, &body, compression.as_ref());
+    let stats_entry = measured_entry(
+        config,
+        method,
+        path,
+        headers,
+        &body,
+        compression.as_ref(),
+        &identity,
+        divisor,
+    );
     let Ok(parsed_method) = Method::from_bytes(method.as_bytes()) else {
         respond_json(
             request,

@@ -745,6 +745,155 @@ fn trim_records_savings_and_stats_reports_them() {
 }
 
 #[test]
+fn calibrate_by_profile_suggests_and_applies_per_model_divisors() {
+    use tokpress::stats::{Source, StatsEntry, StatsStore, TokenUsage};
+
+    let dir = temp_dir("calibrate-profiles");
+    let store = dir.join("stats.jsonl");
+    let store_text = store.display().to_string();
+    let config = dir.join("config.toml");
+    let config_text = config.display().to_string();
+    fs::write(
+        &config,
+        "# keep me\n[trim]\nkind = \"auto\"\n\n[estimate]\nchars_per_token = 4\n",
+    )
+    .expect("write config");
+
+    let stats_store = StatsStore::new(&store);
+    for _ in 0..2 {
+        stats_store
+            .record(
+                &StatsEntry::new(Source::Proxy, "/v1/chat/completions", 200, 100, 800, 400)
+                    .with_divisor(4)
+                    .with_usage(Some(TokenUsage::new(150, 20, 0)))
+                    .with_profile(Some("OpenAI"), Some("GPT-4o")),
+            )
+            .expect("record openai usage");
+    }
+    stats_store
+        .record(
+            &StatsEntry::new(Source::Proxy, "/v1/messages", 300, 100, 1200, 400)
+                .with_divisor(4)
+                .with_usage(Some(TokenUsage::new(50, 5, 0)))
+                .with_profile(Some("anthropic"), Some("claude-3.5-sonnet")),
+        )
+        .expect("record anthropic usage");
+
+    let report = run_with(
+        &[
+            "calibrate",
+            "--by-profile",
+            "--config",
+            config_text.as_str(),
+        ],
+        b"",
+        &[("TOKPRESS_STATS_PATH", store_text.as_str())],
+    );
+    assert!(report.status.success(), "{}", stderr(&report));
+    let text = stdout(&report);
+    assert!(text.contains("tokpress calibrate (by profile)"), "{text}");
+    assert!(text.contains("profile: openai/gpt-4o"), "{text}");
+    assert!(text.contains("suggested: 3 chars/token"), "{text}");
+    assert!(
+        text.contains("profile: anthropic/claude-3.5-sonnet"),
+        "{text}"
+    );
+    assert!(text.contains("suggested: 8 chars/token"), "{text}");
+    assert!(!text.contains("sk-"), "must stay secret-free: {text}");
+
+    let json = run_with(
+        &["calibrate", "--by-profile", "--json"],
+        b"",
+        &[("TOKPRESS_STATS_PATH", store_text.as_str())],
+    );
+    assert!(json.status.success(), "{}", stderr(&json));
+    let value: serde_json::Value = serde_json::from_slice(&json.stdout).expect("profile JSON");
+    let profiles = value["profiles"].as_array().expect("profiles array");
+    assert_eq!(profiles.len(), 2);
+    let openai = profiles
+        .iter()
+        .find(|item| item["profile"] == "openai/gpt-4o")
+        .expect("openai profile");
+    assert_eq!(openai["suggested_chars_per_token"], 3);
+    assert_eq!(openai["current_chars_per_token"], 4);
+    assert_eq!(openai["requests"], 2);
+    assert_eq!(value["applied"], false);
+
+    let stats = run_with(
+        &["stats"],
+        b"",
+        &[("TOKPRESS_STATS_PATH", store_text.as_str())],
+    );
+    assert!(stats.status.success());
+    assert!(stdout(&stats).contains("by profile:"));
+    assert!(stdout(&stats).contains("openai/gpt-4o"));
+
+    // --apply writes profile entries, preserving the existing file.
+    let applied = run_with(
+        &[
+            "calibrate",
+            "--by-profile",
+            "--apply",
+            "--config",
+            config_text.as_str(),
+        ],
+        b"",
+        &[("TOKPRESS_STATS_PATH", store_text.as_str())],
+    );
+    assert!(applied.status.success(), "{}", stderr(&applied));
+    assert!(stdout(&applied).contains("[estimate.profiles]"));
+    let written = fs::read_to_string(&config).expect("read config");
+    assert!(
+        written
+            .starts_with("# keep me\n[trim]\nkind = \"auto\"\n\n[estimate]\nchars_per_token = 4\n"),
+        "{written}"
+    );
+    assert!(written.contains("[estimate.profiles]"), "{written}");
+    assert!(written.contains("openai/gpt-4o = 3"), "{written}");
+    assert!(
+        written.contains("anthropic/claude-3.5-sonnet = 8"),
+        "{written}"
+    );
+
+    let again = run_with(
+        &[
+            "calibrate",
+            "--by-profile",
+            "--apply",
+            "--config",
+            config_text.as_str(),
+        ],
+        b"",
+        &[("TOKPRESS_STATS_PATH", store_text.as_str())],
+    );
+    assert!(again.status.success(), "{}", stderr(&again));
+    assert!(stdout(&again).contains("config already matches"));
+    assert_eq!(fs::read_to_string(&config).unwrap(), written);
+
+    // With no provider usage the command fails clearly; JSON stays empty.
+    let empty_store = dir.join("empty.jsonl");
+    let empty_text = empty_store.display().to_string();
+    let empty = run_with(
+        &["calibrate", "--by-profile"],
+        b"",
+        &[("TOKPRESS_STATS_PATH", empty_text.as_str())],
+    );
+    assert_eq!(empty.status.code(), Some(1));
+    assert!(stderr(&empty).contains("no provider-reported usage"));
+    let empty_json = run_with(
+        &["calibrate", "--by-profile", "--json"],
+        b"",
+        &[("TOKPRESS_STATS_PATH", empty_text.as_str())],
+    );
+    assert_eq!(empty_json.status.code(), Some(1));
+    let value: serde_json::Value =
+        serde_json::from_slice(&empty_json.stdout).expect("empty profile JSON");
+    assert_eq!(value["profiles"].as_array().unwrap().len(), 0);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn stats_skips_corrupt_lines_and_reports_an_empty_store() {
     let dir = temp_dir("stats-corrupt");
     let store = dir.join("stats.jsonl");
@@ -871,7 +1020,7 @@ fn stats_filters_and_csv_export_use_the_real_binary() {
     assert!(csv.status.success(), "{}", stderr(&csv));
     let rows = stdout(&csv);
     assert!(rows.starts_with(&format!("{}\n", tokpress::stats::StatsEntry::CSV_HEADER)));
-    assert!(rows.contains(",proxy,/v1/chat/completions,200,100,800,400,0,0,0,150,25,40\n"));
+    assert!(rows.contains(",proxy,/v1/chat/completions,200,100,800,400,0,0,0,150,25,40,,\n"));
     assert!(!rows.contains("error[E0425]"));
     assert!(!rows.contains("Authorization"));
     assert!(!rows.contains("sk-test"));

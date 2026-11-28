@@ -399,6 +399,7 @@ fn start_proxy(upstream: String, host_routes: Vec<Route>) -> RunningProxy {
         stats: false,
         stats_store: None,
         chars_per_token: tokpress::tokens::DEFAULT_CHARS_PER_TOKEN,
+        profiles: std::collections::BTreeMap::new(),
         logger: None,
     })
     .expect("bind proxy");

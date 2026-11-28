@@ -43,7 +43,7 @@ USAGE:
   tokpress stats [--json] [--csv] [--export <path>] [--source <trim|proxy>]
                  [--kind <kind>] [--since <duration>] [--path]
                  [--chars-per-token <n>]
-  tokpress calibrate [--json] [--apply] [--since <duration>]
+  tokpress calibrate [--json] [--apply] [--by-profile] [--since <duration>]
                  [--chars-per-token <n>]
   tokpress transparent enable [--host <host>]... [--pin <host>]...
                  [--port <n>] [--proxy <addr>] [--no-commands]
@@ -79,7 +79,8 @@ COMMANDS:
   stats   Show cumulative token/byte savings from the local store.
   calibrate
           Compare tokpress estimates with provider-reported usage and suggest
-          an ASCII chars/token divisor. `--apply` writes it to [estimate].
+          an ASCII chars/token divisor. `--apply` writes it to [estimate];
+          `--by-profile` reports or writes per-provider/model divisors.
   transparent
           Optional transparent mode: redirect only the listed AI API hosts to a
           local TLS listener, so unmodified apps keep their https base URLs.
@@ -211,6 +212,10 @@ CALIBRATE OPTIONS:
   --apply         Write the suggested [estimate] chars_per_token into the
                   config file. The edit preserves comments and other tables and
                   is idempotent; a malformed config is never overwritten.
+  --by-profile    Report one suggestion per provider/model instead of one
+                  global divisor. With --apply, write [estimate.profiles]
+                  entries (`provider/model`, `provider/*`, `*/model`) using the
+                  same byte-preserving, idempotent edit.
   --since <duration>
                   Only use requests recorded in the last duration (same syntax
                   as `stats --since`).
@@ -304,6 +309,7 @@ struct CountArgs {
 struct CalibrateArgs {
     json: bool,
     apply: bool,
+    by_profile: bool,
     since: Option<u64>,
     since_text: Option<String>,
     chars_per_token: Option<usize>,
@@ -492,6 +498,7 @@ struct ServeSettings {
     stats: bool,
     record: bool,
     chars_per_token: usize,
+    profiles: std::collections::BTreeMap<String, usize>,
 }
 
 /// Entry point used by `main`.
@@ -1245,6 +1252,7 @@ fn run_serve<E: Write>(args: &ServeArgs, config: &Config, stderr: &mut E) -> i32
         cache: settings.cache,
         max_body_bytes: settings.max_body_bytes,
         chars_per_token: settings.chars_per_token,
+        profiles: settings.profiles.clone(),
         stats: settings.stats,
         stats_store: store.clone(),
         logger: None,
@@ -1461,6 +1469,25 @@ fn run_stats<W: Write, E: Write>(
                 ));
             }
         }
+        if !summary.by_profile.is_empty() {
+            report.push_str("by profile:\n");
+            for item in &summary.by_profile {
+                report.push_str(&format!(
+                    "  {:<32} {:>5} request(s)  {} -> {} tokens",
+                    item.profile,
+                    item.totals.requests,
+                    item.totals.before_tokens,
+                    item.totals.after_tokens
+                ));
+                if let Some(suggested) = item.totals.suggested_chars_per_token() {
+                    report.push_str(&format!(
+                        "  ({} provider request(s), suggested {suggested} chars/token)",
+                        item.totals.usage_requests
+                    ));
+                }
+                report.push('\n');
+            }
+        }
     }
     if outcome.filtered > 0 {
         report.push_str(&format!(
@@ -1512,6 +1539,19 @@ fn run_calibrate<W: Write, E: Write>(
             return 1;
         }
     };
+    if args.by_profile {
+        return run_calibrate_profiles(
+            args,
+            config,
+            raw_args,
+            &store_path,
+            &outcome,
+            current,
+            stdout,
+            stderr,
+        );
+    }
+
     let totals = &outcome.summary.totals;
     let suggested = totals.suggested_chars_per_token();
 
@@ -1609,6 +1649,156 @@ fn run_calibrate<W: Write, E: Write>(
         }
     } else {
         report.push_str("apply with: tokpress calibrate --apply\n");
+    }
+    if outcome.filtered > 0 {
+        report.push_str(&format!(
+            "filtered: {} line(s) excluded\n",
+            outcome.filtered
+        ));
+    }
+    write_text(stdout, &report)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_calibrate_profiles<W: Write, E: Write>(
+    args: &CalibrateArgs,
+    config: &Config,
+    raw_args: &[String],
+    store_path: &std::path::Path,
+    outcome: &stats::ReadOutcome,
+    global_current: usize,
+    stdout: &mut W,
+    stderr: &mut E,
+) -> i32 {
+    let mut suggestions = std::collections::BTreeMap::new();
+    for item in &outcome.summary.by_profile {
+        if let Some(suggested) = item.totals.suggested_chars_per_token() {
+            suggestions.insert(item.profile.clone(), suggested);
+        }
+    }
+
+    if suggestions.is_empty() {
+        if args.json {
+            let value = serde_json::json!({
+                "path": store_path.display().to_string(),
+                "current_chars_per_token": global_current,
+                "profiles": [],
+                "applied": false,
+                "changed": false,
+                "config_path": serde_json::Value::Null,
+            });
+            let _ = writeln!(stdout, "{value}");
+        } else {
+            let _ = writeln!(
+                stderr,
+                "error: no provider-reported usage recorded per profile; run `tokpress serve --record` and route requests through the proxy first"
+            );
+        }
+        return 1;
+    }
+
+    let current_for = |provider: &str, model: Option<&str>| {
+        args.chars_per_token
+            .unwrap_or_else(|| config.estimate.divisor_for(Some(provider), model))
+    };
+
+    let mut changed = false;
+    let mut config_path = None;
+    if args.apply {
+        let path = match resolve_config_write_path(raw_args) {
+            Ok(path) => path,
+            Err(message) => {
+                let _ = writeln!(stderr, "error: {message}");
+                return 1;
+            }
+        };
+        match config::write_profile_divisors(&path, &suggestions) {
+            Ok(was_changed) => {
+                changed = was_changed;
+                config_path = Some(path);
+            }
+            Err(message) => {
+                let _ = writeln!(stderr, "error: {message}");
+                return 1;
+            }
+        }
+    }
+
+    if args.json {
+        let profiles: Vec<serde_json::Value> = outcome
+            .summary
+            .by_profile
+            .iter()
+            .filter_map(|item| {
+                let suggested = item.totals.suggested_chars_per_token()?;
+                Some(serde_json::json!({
+                    "profile": item.profile,
+                    "provider": item.provider,
+                    "model": item.model,
+                    "requests": item.totals.usage_requests,
+                    "input_tokens": item.totals.usage_input_tokens,
+                    "estimated_input_tokens": item.totals.usage_estimated_tokens,
+                    "actual_to_estimate_ratio": item.totals.actual_to_estimate_ratio(),
+                    "current_chars_per_token": current_for(&item.provider, item.model.as_deref()),
+                    "suggested_chars_per_token": suggested,
+                }))
+            })
+            .collect();
+        let value = serde_json::json!({
+            "path": store_path.display().to_string(),
+            "current_chars_per_token": global_current,
+            "profiles": profiles,
+            "applied": args.apply,
+            "changed": changed,
+            "config_path": config_path.as_ref().map(|path| path.display().to_string()),
+        });
+        return write_text(stdout, &format!("{value}\n"));
+    }
+
+    let mut report = String::new();
+    report.push_str("tokpress calibrate (by profile)\n");
+    report.push_str(&format!("store: {}\n", store_path.display()));
+    if let Some(window) = &args.since_text {
+        report.push_str(&format!("since: {window}\n"));
+    }
+    for item in &outcome.summary.by_profile {
+        let Some(suggested) = item.totals.suggested_chars_per_token() else {
+            continue;
+        };
+        let current = current_for(&item.provider, item.model.as_deref());
+        report.push_str(&format!("profile: {}\n", item.profile));
+        report.push_str(&format!(
+            "  provider usage: {} request(s), input {} tokens, estimate {}\n",
+            item.totals.usage_requests,
+            item.totals.usage_input_tokens,
+            item.totals.usage_estimated_tokens
+        ));
+        report.push_str(&format!(
+            "  ratio: {:.2}x actual/estimate\n",
+            item.totals.actual_to_estimate_ratio()
+        ));
+        report.push_str(&format!("  current: {current} chars/token\n"));
+        report.push_str(&format!("  suggested: {suggested} chars/token\n"));
+    }
+    if args.apply {
+        let path = config_path
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default();
+        if changed {
+            report.push_str(&format!(
+                "wrote {} [estimate.profiles] entr{} to {path}\n",
+                suggestions.len(),
+                if suggestions.len() == 1 { "y" } else { "ies" }
+            ));
+        } else {
+            report.push_str(&format!(
+                "config already matches all {} profile(s) at {path}\n",
+                suggestions.len()
+            ));
+        }
+    } else {
+        report.push_str("apply with: tokpress calibrate --by-profile --apply\n");
     }
     if outcome.filtered > 0 {
         report.push_str(&format!(
@@ -1819,6 +2009,7 @@ fn resolve_serve(args: &ServeArgs, config: &Config, env: &Env) -> ServeSettings 
         stats,
         record,
         chars_per_token,
+        profiles: config.estimate.profiles.clone(),
     }
 }
 
@@ -2009,6 +2200,7 @@ fn parse_calibrate(args: &[String]) -> Result<Command, String> {
             "-h" | "--help" => return Ok(Command::Help),
             "--json" => parsed.json = true,
             "--apply" => parsed.apply = true,
+            "--by-profile" | "--profiles" => parsed.by_profile = true,
             "--since" => {
                 i += 1;
                 let value = option_value(args, i, "--since")?;
@@ -2675,6 +2867,7 @@ mod tests {
         let expected = Ok(Command::Calibrate(CalibrateArgs {
             json: true,
             apply: true,
+            by_profile: false,
             since: Some(3600),
             since_text: Some("1h".to_string()),
             chars_per_token: Some(5),
@@ -2700,6 +2893,21 @@ mod tests {
                 "--chars-per-token=5",
             ])),
             expected
+        );
+        assert_eq!(
+            parse(&args(&["calibrate", "--by-profile", "--apply"])),
+            Ok(Command::Calibrate(CalibrateArgs {
+                apply: true,
+                by_profile: true,
+                ..CalibrateArgs::default()
+            }))
+        );
+        assert_eq!(
+            parse(&args(&["calibrate", "--profiles"])),
+            Ok(Command::Calibrate(CalibrateArgs {
+                by_profile: true,
+                ..CalibrateArgs::default()
+            }))
         );
         assert!(parse(&args(&["calibrate", "--since", "1x"])).is_err());
         assert!(parse(&args(&["calibrate", "--chars-per-token", "99"])).is_err());
@@ -3146,7 +3354,7 @@ mod tests {
 
         let printed = csv_text(std::slice::from_ref(&entry));
         assert!(printed.starts_with(&format!("{}\n", StatsEntry::CSV_HEADER)));
-        assert!(printed.contains("1234,proxy,/v1/messages,40,20,160,80,0,0,0,,,\n"));
+        assert!(printed.contains("1234,proxy,/v1/messages,40,20,160,80,0,0,0,,,,,\n"));
         assert!(!printed.contains("Authorization"));
         assert!(!printed.contains("sk-test"));
 
