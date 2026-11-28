@@ -1,0 +1,12 @@
+Fetching gem metadata from https://rubygems.org/.............
+Resolving dependencies...
+Fetching rake 13.0.6
+Installing rake 13.0.6
+Fetching rspec 3.12.0
+Installing rspec 3.12.0
+Bundler could not find compatible versions for gem "rails":
+  In Gemfile:
+    rails (~> 7.1)
+
+Could not find gem 'rspec (~> 3.99)' in locally installed gems.
+ERROR: Could not find a valid gem 'rspec' (>= 3.99) in any repository

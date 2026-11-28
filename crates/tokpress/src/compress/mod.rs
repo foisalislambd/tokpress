@@ -12,9 +12,10 @@
 //!    logs (Gradle, Maven, sbt), native C/C++ build logs (CMake, Ninja/Meson,
 //!    MSVC), Terraform / OpenTofu init/plan/apply logs, kubectl
 //!    rollout/apply/describe/port-forward logs, JavaScript/TypeScript bundler
-//!    logs (webpack, Vite, Next.js, Rollup, Astro, Nuxt, Parcel), TypeScript /
-//!    ESLint / Ruff / mypy diagnostics and stack traces from Rust, Python, Go,
-//!    the JVM, Node.js and .NET are recognised.
+//!    logs (webpack, Vite, Next.js, Rollup, Astro, Nuxt, Parcel), Ruby toolchain
+//!    logs (Bundler, RSpec, RuboCop, Rake), TypeScript / ESLint / Ruff / mypy
+//!    diagnostics and stack traces from Rust, Python, Go, the JVM, Node.js and
+//!    .NET are recognised.
 //! 3. If the result is not smaller (by both estimated tokens and bytes) than
 //!    the input, the original text is returned unchanged. Compression must
 //!    never grow a request.
@@ -31,6 +32,7 @@ mod json;
 mod kubernetes;
 mod log;
 mod native;
+mod ruby;
 mod search;
 mod stacktrace;
 mod terraform;
@@ -73,6 +75,8 @@ pub enum Kind {
     Kubernetes,
     /// JavaScript/TypeScript bundler logs (webpack, Vite, Next.js, Rollup).
     Frontend,
+    /// Ruby toolchain logs (Bundler, RSpec, RuboCop, Rake).
+    Ruby,
     /// TypeScript, ESLint, Ruff and mypy diagnostics.
     Diagnostics,
     /// Anything else: generic log cleanup.
@@ -97,6 +101,7 @@ impl Kind {
             "terraform" => Some(Self::Terraform),
             "kubernetes" => Some(Self::Kubernetes),
             "frontend" => Some(Self::Frontend),
+            "ruby" => Some(Self::Ruby),
             "diagnostics" => Some(Self::Diagnostics),
             "log" => Some(Self::Log),
             _ => None,
@@ -120,6 +125,7 @@ impl Kind {
             Self::Terraform => "terraform",
             Self::Kubernetes => "kubernetes",
             Self::Frontend => "frontend",
+            Self::Ruby => "ruby",
             Self::Diagnostics => "diagnostics",
             Self::Log => "log",
         }
@@ -152,6 +158,8 @@ pub struct Options {
     pub drop_kubernetes_progress: bool,
     /// Omit transient JavaScript/TypeScript bundler progress (default: `true`).
     pub drop_frontend_progress: bool,
+    /// Omit transient Bundler/RSpec/RuboCop/Rake progress (default: `true`).
+    pub drop_ruby_progress: bool,
     /// Omit source excerpts from compiler/linter diagnostics (default: `true`).
     pub drop_diagnostic_context: bool,
     /// Collapse consecutive repeated lines with a count (default: `true`).
@@ -173,6 +181,7 @@ impl Default for Options {
             drop_terraform_progress: true,
             drop_kubernetes_progress: true,
             drop_frontend_progress: true,
+            drop_ruby_progress: true,
             drop_diagnostic_context: true,
             collapse_repeats: true,
             chars_per_token: tokens::DEFAULT_CHARS_PER_TOKEN,
@@ -218,6 +227,7 @@ pub fn compress(input: &str, options: &Options) -> Outcome {
         Kind::Terraform => terraform::compress_with_options(&prepared, options),
         Kind::Kubernetes => kubernetes::compress_with_options(&prepared, options),
         Kind::Frontend => frontend::compress_with_options(&prepared, options),
+        Kind::Ruby => ruby::compress_with_options(&prepared, options),
         Kind::Diagnostics => diagnostics::compress_with_options(&prepared, options),
         Kind::Log => log::compress_with_options(&prepared, options),
         Kind::Auto => unreachable!("auto detection always resolves to a concrete kind"),
@@ -285,6 +295,11 @@ pub fn detect(input: &str) -> Kind {
         // what should go first, and the frontend compressor keeps every
         // diagnostic and code frame verbatim.
         Kind::Frontend
+    } else if ruby::looks_like(input) {
+        // Ruby tool output can embed a traceback or test-style diagnostics, but
+        // the gem/example/inspection progress around them is what should go
+        // first. The Ruby compressor keeps every failure and file:line intact.
+        Kind::Ruby
     } else if cargo::looks_like(input) {
         Kind::Cargo
     } else if test::looks_like(input) {
@@ -323,6 +338,7 @@ mod tests {
             "terraform",
             "kubernetes",
             "frontend",
+            "ruby",
             "diagnostics",
             "log",
         ] {
@@ -531,6 +547,23 @@ mod tests {
     }
 
     #[test]
+    fn ruby_tool_logs_are_detected_before_generic_logs_and_traces() {
+        for fixture in [
+            include_str!("../../tests/fixtures/bundle_install_output.txt"),
+            include_str!("../../tests/fixtures/bundle_install_failure.txt"),
+            include_str!("../../tests/fixtures/rspec_output.txt"),
+            include_str!("../../tests/fixtures/rubocop_output.txt"),
+            include_str!("../../tests/fixtures/rake_failure.txt"),
+        ] {
+            assert_eq!(detect(fixture), Kind::Ruby);
+        }
+        assert_eq!(
+            detect("INFO building with rspec\nINFO bundle finished\n"),
+            Kind::Log
+        );
+    }
+
+    #[test]
     fn cargo_output_with_an_embedded_diff_stays_cargo() {
         let input = "\
 running 1 test
@@ -604,6 +637,10 @@ diff --git a/results.txt b/results.txt
             (
                 Kind::Frontend,
                 include_str!("../../tests/fixtures/vite_build_failure.txt"),
+            ),
+            (
+                Kind::Ruby,
+                include_str!("../../tests/fixtures/rspec_output.txt"),
             ),
             (
                 Kind::Diagnostics,

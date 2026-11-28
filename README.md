@@ -8,7 +8,7 @@ included). You only change the base URL. It also works as a **CLI filter**
 (`cargo test 2>&1 | tokpress trim`).
 
 Layers:
-1. Tool output trimming (build/test logs, package-manager install logs, container build/pull logs, JVM build-tool logs, native CMake/Ninja/MSVC build logs, frontend bundler build logs (Vite/webpack/Next.js/Rollup/Astro/Nuxt/Parcel), TypeScript/ESLint/Ruff/mypy diagnostics, grep results, git diffs, stack traces, JSON, repeated lines, ANSI noise), keeping errors intact.
+1. Tool output trimming (build/test logs, package-manager install logs, container build/pull logs, JVM build-tool logs, native CMake/Ninja/MSVC build logs, frontend bundler build logs (Vite/webpack/Next.js/Rollup/Astro/Nuxt/Parcel), Ruby toolchain logs (Bundler/RSpec/RuboCop/Rake), TypeScript/ESLint/Ruff/mypy diagnostics, grep results, git diffs, stack traces, JSON, repeated lines, ANSI noise), keeping errors intact.
 2. Conversation pruning (old large tool results become short stubs; repeated file reads are deduplicated).
 3. Cache-friendly ordering (stable prompt prefixes stay byte-identical so provider prompt caching hits).
 4. Measurement (tokens before/after per request, `tokpress stats`).
@@ -344,7 +344,8 @@ steps. See [packaging/README.md](packaging/README.md#release-workflow).
 # Meson / MSVC native build logs, Terraform / OpenTofu init/plan/apply logs,
 # kubectl rollout/apply/describe/port-forward
 # logs, Vite / webpack / Next.js / Rollup / Astro / Nuxt / Parcel build logs,
-# TypeScript / ESLint / Ruff / mypy diagnostics, grep/ripgrep results,
+# Bundler / RSpec / RuboCop / Rake tool output, TypeScript / ESLint / Ruff / mypy
+# diagnostics, grep/ripgrep results,
 # diffs, JSON, Rust/Python/Go/JVM/Node.js/.NET stack traces, and generic logs.
 cargo test 2>&1 | tokpress trim
 pytest 2>&1 | tokpress trim --kind test
@@ -358,6 +359,9 @@ tofu apply 2>&1 | tokpress trim --kind terraform
 kubectl rollout status deployment/web 2>&1 | tokpress trim
 kubectl describe pod web-7d9f8c6b4-x2kqp 2>&1 | tokpress trim --kind kubernetes
 npm run build 2>&1 | tokpress trim --kind frontend
+bundle install 2>&1 | tokpress trim --kind ruby
+bundle exec rspec 2>&1 | tokpress trim --kind ruby
+bundle exec rubocop 2>&1 | tokpress trim --kind ruby
 tsc --noEmit 2>&1 | tokpress trim
 ruff check . 2>&1 | tokpress trim
 npx eslint . 2>&1 | tokpress trim
@@ -382,6 +386,7 @@ tokpress trim --kind native --no-drop-native-progress < build.log
 tokpress trim --kind terraform --no-drop-terraform-progress < plan.txt
 tokpress trim --kind kubernetes --no-drop-kubernetes-progress < describe.txt
 tokpress trim --kind frontend --no-drop-frontend-progress < build.log
+tokpress trim --kind ruby --no-drop-ruby-progress < rspec.log
 tokpress trim --kind log --no-collapse-repeats < repeated.log
 ```
 
@@ -391,8 +396,8 @@ context, drops library stack frames from Rust, Python,
 Go, JVM, Node.js and .NET traces (only when an application frame remains), removes source
 excerpts from TypeScript/ESLint/Ruff/mypy diagnostics, drops Terraform/OpenTofu provider discovery,
 refresh and wait progress, drops kubectl rollout waits, unchanged apply results and normal
-describe/port-forward events, drops frontend bundler banners and phase progress, and collapses
-consecutive repeated lines. Each lossy category has an independent opt-out flag shown
+describe/port-forward events, drops frontend bundler banners and phase progress, drops Bundler gem
+rows, RSpec/RuboCop dot runs and Rake task progress, and collapses consecutive repeated lines. Each lossy category has an independent opt-out flag shown
 above; error and diagnostic retention checks remain active in every configuration. Stack traces
 always keep the panic/exception header, every `Caused by:`/inner-exception message, every
 application frame with its `file:line` location, and a counted marker for removed library frames;
@@ -450,6 +455,14 @@ table and final build summary; only banners, phase lines, module inventories and
 are counted and removed. A Node.js/plugin traceback inside a build follows the stack-frame rules
 above. Detection needs a real bundler marker plus two progress lines, so an application log that
 merely mentions Vite or webpack stays generic.
+Ruby toolchain logs keep Bundler resolution errors and `Bundle complete!`, RSpec's `Failures:` /
+`Failed examples:` blocks with every `Failure/Error:`, failing example, backtrace `file:line` frame
+and `N examples, M failures` summary, RuboCop's `path.rb:line:column: C/W/E: ...` offense headers
+with message, source excerpt, caret and `files inspected` summary, and Rake's `rake aborted!`,
+exception, task frames and `Tasks: TOP =>` summary. Only gem fetch/install/use rows, resolution and
+`Inspecting N files` banners, dot progress runs, RSpec timing and Rake invoke/execute rows are
+counted and removed. Detection needs a real Ruby tool marker plus two progress lines, so an
+application log that merely mentions RSpec or Bundler stays generic.
 TypeScript/ESLint/Ruff/mypy diagnostics keep every header, error/warning message, note, help
 line, `file:line:column` location and summary; only the repeated source excerpt (the numbered
 code line and its caret underline, or Ruff's gutter) is replaced by one counted marker.
@@ -701,7 +714,7 @@ provider-reported usage are not invented; the command reports only what the stor
 
 `stats --source trim|proxy`, `--kind <kind>` and `--since <duration>` filter entries before
 aggregation; a kind is an exact compressor kind (`cargo`, `test`, `search`, `install`, `container`,
-`build`, `native`, `frontend`, `diff`, `json`, `diagnostics`, `stacktrace`, `log`, `auto`) or request route (`/v1/chat/completions`, `/v1/responses`,
+`build`, `native`, `frontend`, `ruby`, `diff`, `json`, `diagnostics`, `stacktrace`, `log`, `auto`) or request route (`/v1/chat/completions`, `/v1/responses`,
 `/v1/messages`). A duration is a
 non-negative number of seconds with an optional `s`/`m`/`h`/`d`/`w` suffix (`90s`, `2h`, `7d`),
 meaning "recorded at or after now minus that window". Filters can be combined, apply to the text,
@@ -757,7 +770,7 @@ Environment variables mirror the flags:
 | Area | Variables |
 | --- | --- |
 | Config | `TOKPRESS_CONFIG` |
-| `trim` | `TOKPRESS_KIND`, `TOKPRESS_STRIP_ANSI`, `TOKPRESS_DROP_PASSING_TESTS`, `TOKPRESS_ELIDE_DIFF_CONTEXT`, `TOKPRESS_DROP_STD_FRAMES`, `TOKPRESS_DROP_NATIVE_PROGRESS`, `TOKPRESS_DROP_TERRAFORM_PROGRESS`, `TOKPRESS_DROP_KUBERNETES_PROGRESS`, `TOKPRESS_DROP_FRONTEND_PROGRESS`, `TOKPRESS_DROP_DIAGNOSTIC_CONTEXT`, `TOKPRESS_COLLAPSE_REPEATS` |
+| `trim` | `TOKPRESS_KIND`, `TOKPRESS_STRIP_ANSI`, `TOKPRESS_DROP_PASSING_TESTS`, `TOKPRESS_ELIDE_DIFF_CONTEXT`, `TOKPRESS_DROP_STD_FRAMES`, `TOKPRESS_DROP_NATIVE_PROGRESS`, `TOKPRESS_DROP_TERRAFORM_PROGRESS`, `TOKPRESS_DROP_KUBERNETES_PROGRESS`, `TOKPRESS_DROP_FRONTEND_PROGRESS`, `TOKPRESS_DROP_RUBY_PROGRESS`, `TOKPRESS_DROP_DIAGNOSTIC_CONTEXT`, `TOKPRESS_COLLAPSE_REPEATS` |
 | Estimate | `TOKPRESS_CHARS_PER_TOKEN` |
 | `serve` | `TOKPRESS_LISTEN`, `TOKPRESS_UPSTREAM`, `TOKPRESS_COMPRESS`, `TOKPRESS_MAX_BODY_BYTES`, `TOKPRESS_STATS` |
 | Pruning | `TOKPRESS_PRUNE`, `TOKPRESS_DEDUP_READS`, `TOKPRESS_KEEP_RECENT`, `TOKPRESS_PRUNE_MIN_BYTES`, `TOKPRESS_DEDUP_MIN_BYTES`, `TOKPRESS_MAX_KEPT_LINES` |
@@ -921,6 +934,11 @@ includes four inputs that layer 1 deliberately cannot shrink, so the total is no
 | `astro_build_failure.txt` | frontend | 139 → 110 | 20.9% | 552 → 435 | 21.2% |
 | `nuxt_build_success.txt` | frontend | 70 → 33 | 52.9% | 271 → 129 | 52.4% |
 | `parcel_build_failure.txt` | frontend | 156 → 136 | 12.8% | 622 → 544 | 12.5% |
+| `bundle_install_output.txt` | ruby | 229 → 45 | 80.3% | 914 → 178 | 80.5% |
+| `bundle_install_failure.txt` | ruby | 102 → 68 | 33.3% | 406 → 270 | 33.5% |
+| `rspec_output.txt` | ruby | 245 → 220 | 10.2% | 978 → 878 | 10.2% |
+| `rubocop_output.txt` | ruby | 97 → 91 | 6.2% | 387 → 362 | 6.5% |
+| `rake_failure.txt` | ruby | 105 → 86 | 18.1% | 420 → 343 | 18.3% |
 | `terraform_init_output.txt` | terraform | 269 → 184 | 31.6% | 1073 → 736 | 31.4% |
 | `terraform_plan_output.txt` | terraform | 287 → 214 | 25.4% | 1146 → 854 | 25.5% |
 | `terraform_plan_failure.txt` | terraform | 222 → 206 | 7.2% | 876 → 814 | 7.1% |
@@ -945,7 +963,7 @@ includes four inputs that layer 1 deliberately cannot shrink, so the total is no
 | `pretty.json` | json | 59 → 44 | 25.4% | 233 → 175 | 24.9% |
 | `invalid.json` | log (unchanged) | 15 → 15 | 0.0% | 60 → 60 | 0.0% |
 | `repeated_file_read.txt` | log (unchanged) | 479 → 479 | 0.0% | 1913 → 1913 | 0.0% |
-| **Total** | | **15008 → 9487** | **36.8%** | **59789 → 37841** | **36.7%** |
+| **Total** | | **15786 → 9997** | **36.7%** | **62894 → 39872** | **36.6%** |
 
 Layer-2 pruning and repeated-read deduplication are measured separately in the M4 notes in
 [ROADMAP.md](ROADMAP.md); layer 3 intentionally claims no token savings, only byte-identical
@@ -1009,8 +1027,8 @@ M10 (optional transparent mode), M11 (deep audit and production readiness), M12
 pruning and read dedup), M20 (TypeScript/ESLint/Ruff/mypy diagnostics), M21
 (Gradle/Maven/sbt build logs), M22 (Terraform/OpenTofu logs), M23 (kubectl
 rollout/apply/describe/port-forward logs), M24 (CMake/Ninja/MSVC native
-build logs) and M25 (Vite/webpack/Next.js/Rollup/Astro/Nuxt/Parcel frontend build
-logs) complete. Layer 1
+build logs), M25 (Vite/webpack/Next.js/Rollup/Astro/Nuxt/Parcel frontend build
+logs) and M26 (Bundler/RSpec/RuboCop/Rake Ruby toolchain logs) complete. Layer 1
 additionally handles pytest, `go test`,
 Jest/Vitest reports (the `test` compressor), grep/ripgrep result lists (the `search`
 compressor), npm/pip/Yarn/pnpm install logs (the `install` compressor),
@@ -1019,7 +1037,8 @@ Gradle/Maven/sbt build logs (the `build` compressor),
 CMake/Ninja/Meson/MSVC native build logs (the `native` compressor),
 Terraform/OpenTofu init/plan/apply logs (the `terraform` compressor),
 kubectl rollout/apply/describe/port-forward logs (the `kubernetes` compressor),
-Vite/webpack/Next.js/Rollup/Astro/Nuxt/Parcel build logs (the `frontend` compressor)
+Vite/webpack/Next.js/Rollup/Astro/Nuxt/Parcel build logs (the `frontend` compressor),
+Bundler/RSpec/RuboCop/Rake tool output (the `ruby` compressor)
 and TypeScript/ESLint/Ruff/mypy diagnostics (the `diagnostics` compressor),
 with the savings measured in the table above.
 

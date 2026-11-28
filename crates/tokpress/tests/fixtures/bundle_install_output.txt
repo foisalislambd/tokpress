@@ -1,0 +1,29 @@
+Fetching gem metadata from https://rubygems.org/.............
+Fetching gem metadata from https://rubygems.org/..
+Resolving dependencies...
+Fetching rake 13.0.6
+Installing rake 13.0.6
+Fetching concurrent-ruby 1.2.2
+Installing concurrent-ruby 1.2.2
+Fetching i18n 1.14.1
+Installing i18n 1.14.1
+Fetching tzinfo 2.0.6
+Installing tzinfo 2.0.6
+Fetching minitest 5.20.0
+Installing minitest 5.20.0
+Fetching activesupport 7.1.3.4
+Installing activesupport 7.1.3.4
+Fetching rspec-core 3.12.2
+Installing rspec-core 3.12.2
+Fetching rspec-expectations 3.12.3
+Installing rspec-expectations 3.12.3
+Fetching rspec-mocks 3.12.6
+Installing rspec-mocks 3.12.6
+Fetching rspec 3.12.0
+Installing rspec 3.12.0
+Fetching rubocop 1.57.2
+Installing rubocop 1.57.2
+Fetching bundler 2.4.22
+Using bundler 2.4.22
+Bundle complete! 18 Gemfile dependencies, 62 gems now installed.
+Use `bundle info [gemname]` to see where a bundled gem is installed.

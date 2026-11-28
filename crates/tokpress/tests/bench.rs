@@ -159,6 +159,33 @@ const CASES: &[Case] = &[
         min_saved_permille: 120,
     },
     Case {
+        name: "bundle_install_output.txt",
+        text: include_str!("fixtures/bundle_install_output.txt"),
+        min_saved_permille: 780,
+    },
+    Case {
+        name: "bundle_install_failure.txt",
+        text: include_str!("fixtures/bundle_install_failure.txt"),
+        min_saved_permille: 310,
+    },
+    Case {
+        name: "rspec_output.txt",
+        text: include_str!("fixtures/rspec_output.txt"),
+        min_saved_permille: 90,
+    },
+    // The two progress lines here are shorter than the counted marker, so the
+    // measured saving is honest but tiny; diagnostics are the point of the case.
+    Case {
+        name: "rubocop_output.txt",
+        text: include_str!("fixtures/rubocop_output.txt"),
+        min_saved_permille: 50,
+    },
+    Case {
+        name: "rake_failure.txt",
+        text: include_str!("fixtures/rake_failure.txt"),
+        min_saved_permille: 160,
+    },
+    Case {
         name: "terraform_init_output.txt",
         text: include_str!("fixtures/terraform_init_output.txt"),
         min_saved_permille: 300,
@@ -605,6 +632,57 @@ fn fixture_corpus_keeps_diagnostics_and_key_data() {
     assert!(parcel
         .text
         .contains("Error: Cannot resolve dependency 'missing-package'"));
+
+    let bundle = compress::compress(include_str!("fixtures/bundle_install_output.txt"), &options);
+    assert_eq!(bundle.kind, compress::Kind::Ruby);
+    assert!(bundle
+        .text
+        .contains("Bundle complete! 18 Gemfile dependencies"));
+    assert!(!bundle.text.contains("Fetching rake 13.0.6"));
+
+    let bundle_failed = compress::compress(
+        include_str!("fixtures/bundle_install_failure.txt"),
+        &options,
+    );
+    assert_eq!(bundle_failed.kind, compress::Kind::Ruby);
+    assert!(bundle_failed
+        .text
+        .contains("Bundler could not find compatible versions for gem \"rails\""));
+    assert!(bundle_failed
+        .text
+        .contains("Could not find gem 'rspec (~> 3.99)' in locally installed gems."));
+
+    let rspec = compress::compress(include_str!("fixtures/rspec_output.txt"), &options);
+    assert_eq!(rspec.kind, compress::Kind::Ruby);
+    assert!(rspec
+        .text
+        .contains("Failure/Error: expect(user).not_to be_valid"));
+    assert!(rspec
+        .text
+        .contains("# ./spec/models/user_spec.rb:42:in `block (3 levels) in <top (required)>'"));
+    assert!(rspec.text.contains("48 examples, 2 failures"));
+    assert!(rspec
+        .text
+        .contains("rspec ./spec/requests/sessions_spec.rb:81"));
+
+    let rubocop = compress::compress(include_str!("fixtures/rubocop_output.txt"), &options);
+    assert_eq!(rubocop.kind, compress::Kind::Ruby);
+    assert!(rubocop
+        .text
+        .contains("app/models/user.rb:12:5: C: [Correctable] Style/RedundantReturn"));
+    assert!(rubocop.text.contains("  ^^^^^^^^^^^"));
+    assert!(rubocop
+        .text
+        .contains("42 files inspected, 2 offenses detected"));
+
+    let rake = compress::compress(include_str!("fixtures/rake_failure.txt"), &options);
+    assert_eq!(rake.kind, compress::Kind::Ruby);
+    assert!(rake.text.contains("rake aborted!"));
+    assert!(rake
+        .text
+        .contains("NameError: undefined local variable or method `database_url'"));
+    assert!(rake.text.contains("/home/dev/app/Rakefile:12:in"));
+    assert!(rake.text.contains("Tasks: TOP => db:migrate"));
 
     let terraform = compress::compress(
         include_str!("fixtures/terraform_plan_failure.txt"),

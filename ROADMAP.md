@@ -34,6 +34,7 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 - [x] M23 Layer 1 extension: kubectl rollout/apply/describe/port-forward logs via `--kind kubernetes` (transient progress removed, warnings/conflicts/diagnostics/summaries preserved)
 - [x] M24 Layer 1 extension: CMake, Ninja/Meson and MSVC native C/C++ build logs via `--kind native` (transient progress removed, compiler/linker diagnostics and summaries preserved)
 - [x] M25 Layer 1 extension: Vite/webpack/Next.js/Rollup/Astro/Nuxt/Parcel frontend build logs via `--kind frontend` (transient progress removed, bundler errors, source locations and summaries preserved)
+- [x] M26 Layer 1 extension: Bundler/RSpec/RuboCop/Rake Ruby toolchain logs via `--kind ruby` (transient progress removed, failures, offenses, backtraces and summaries preserved)
 
 ## Upcoming milestones (M7–M11)
 
@@ -732,6 +733,52 @@ Acceptance (all met):
   corpus measures **15,008 → 9,487 estimated tokens (−36.8%)** and **59,789 → 37,841 bytes
   (−36.7%)**.
 
+### M26 — Layer 1 extension: Ruby toolchain logs
+
+Follow-up to M1's generic log compressor and M12/M20–M25's tool-specific layers. A cold
+`bundle install`, a failing RSpec suite or a RuboCop run is mostly a progress line per gem,
+example or inspected file even when the command failed. This milestone removes only that
+progress and completes Ruby toolchain support with fixtures, benchmarks, docs and measured
+numbers.
+
+Acceptance (all met):
+
+- `tokpress trim` auto-detects Bundler install/resolve logs, RSpec reports, RuboCop reports and
+  Rake/Ruby task output, and `--kind ruby` forces the compressor (also accepted in `[trim] kind`,
+  `TOKPRESS_KIND` and `stats --kind`). Detection needs a real Ruby tool marker plus at least two
+  removable progress lines, so an application log that merely mentions RSpec or Bundler stays
+  generic.
+- Only transient progress is removed: per-gem `Fetching`/`Installing`/`Using` rows, the
+  `Resolving dependencies...` banner, RSpec/RuboCop dot runs and `Finished in ...` timing,
+  `Inspecting N files` and Rake `** Invoke`/`** Execute` rows. Removed lines become one counted
+  `[tokpress: N ruby progress line(s) omitted]` marker at the top.
+- Everything explaining the result survives verbatim: Bundler resolution failures and
+  `Bundle complete!`, RSpec's `Failures:`/`Failure/Error:`/`Failed examples:` blocks with every
+  failing example and `# ./spec/...:line:in` backtrace frame, RuboCop's
+  `path.rb:line:column: C/W/E: ...` headers with message, source excerpt, caret and
+  `files inspected` summary, Rake's `rake aborted!`, exception, `file:line` frames and
+  `Tasks: TOP =>` summary. Ruby backtrace frames are also protected from repeat collapse and
+  layer-2 pruning. A traceback embedded in Ruby tool output goes through the existing
+  stack-frame cleanup.
+- The lossy step is on by default and independently configurable with
+  `--no-drop-ruby-progress`, `TOKPRESS_DROP_RUBY_PROGRESS=false` and
+  `[trim] drop_ruby_progress = false`, with CLI > env > config > default precedence. With the
+  step off, fixtures are passed through byte for byte; the never-grow guard applies in both
+  modes.
+- Unit, CLI, proxy and benchmark tests use project-written fixtures
+  (`bundle_install_output.txt`, `bundle_install_failure.txt`, `rspec_output.txt`,
+  `rubocop_output.txt`, `rake_failure.txt`) and prove errors, failing examples, offenses,
+  `file:line` locations and summaries survive while progress goes. Proxy tests cover an OpenAI
+  tool message (RSpec) and an Anthropic `tool_result` (RuboCop), with fake keys forwarded
+  untouched and absent from logs/store. Measured with the real pipeline: Bundler success
+  **229 → 45 estimated tokens (−80.3%)** and **914 → 178 bytes (−80.5%)**; Bundler failure
+  **102 → 68 (−33.3%)** and **406 → 270 bytes (−33.5%)**; RSpec **245 → 220 (−10.2%)** and
+  **978 → 878 bytes (−10.2%)**; RuboCop **97 → 91 (−6.2%)** and **387 → 362 bytes (−6.5%)**;
+  Rake **105 → 86 (−18.1%)** and **420 → 343 bytes (−18.3%)**. The RuboCop fixture honestly
+  reports a small saving because its two progress lines are shorter than the counted marker.
+  The expanded 57-fixture corpus measures **15,786 → 9,997 estimated tokens (−36.7%)** and
+  **62,894 → 39,872 bytes (−36.6%)**.
+
 ## Owner review follow-ups (requested 2026-11-26, completed 2026-11-27)
 - [x] Auto-detection validates JSON before selecting JSON, keeps cargo/test output with embedded
   snapshot diffs on the cargo compressor, and only auto-selects diff for input that starts as a
@@ -755,6 +802,7 @@ Acceptance (all met):
   Entries retain their recorded Unix timestamp; exports contain only labels, sizes and counts.
 
 ## Log
+- 2026-11-28: **M26 complete — Bundler/RSpec/RuboCop/Rake Ruby toolchain logs via `--kind ruby`.** All numbered milestones were already ticked, so this completes the next coherent layer-1 chunk: Ruby tool output is common in agent tool results and a cold install/test/lint run is mostly a progress line per gem, example or inspected file even when it fails. Added the `ruby` compressor and `--kind ruby` (also `[trim] kind`, `TOKPRESS_KIND` and `stats --kind`). Only per-gem `Fetching`/`Installing`/`Using` rows, the resolution banner, RSpec/RuboCop dot runs and `Finished in ...` timing, `Inspecting N files` and Rake `** Invoke`/`** Execute` rows are removed with one counted marker at the top. Kept verbatim: Bundler resolution errors and `Bundle complete!`, every RSpec `Failures:`/`Failure/Error:`/`Failed examples:` entry with failing examples and `# ./spec/...:line:in` frames, RuboCop `path.rb:L:C: C/W/E` offense headers with message/source/caret and `files inspected` summaries, and Rake `rake aborted!`, exceptions, `file:line` frames and `Tasks: TOP =>` summaries. Added Ruby backtrace protection to `util::is_stack_frame_line` so those frames also survive repeat collapse and layer-2 pruning. Detection needs a real Ruby tool marker plus two progress lines, so an application log that merely mentions RSpec or Bundler is not reclassified. The step is on by default and independently configurable with `--no-drop-ruby-progress`, `TOKPRESS_DROP_RUBY_PROGRESS` and `[trim] drop_ruby_progress = false`; never-grow still applies. Added five project-written fixtures, 9 compressor unit tests, 1 detection/negative test, 1 CLI parse test, 1 config test, 4 CLI integration tests, 2 loopback proxy tests and 5 benchmark cases with survival assertions in both `bench.rs` files. Measured with the real pipeline: Bundler success **229 → 45 estimated tokens (−80.3%)** and **914 → 178 bytes (−80.5%)**; Bundler failure **102 → 68 (−33.3%)** and **406 → 270 bytes (−33.5%)**; RSpec **245 → 220 (−10.2%)** and **978 → 878 bytes (−10.2%)**; RuboCop **97 → 91 (−6.2%)** and **387 → 362 bytes (−6.5%)**; Rake **105 → 86 (−18.1%)** and **420 → 343 bytes (−18.3%)**. The RuboCop fixture honestly reports a small saving because its two progress lines are shorter than the counted marker. The expanded 57-fixture corpus measures **15,786 → 9,997 estimated tokens (−36.7%)** and **62,894 → 39,872 bytes (−36.6%)**. Help, README (layers, examples, defaults, env table, kind list, status, measured table), `config.example.toml` and this ROADMAP are in sync. Suite now has **596 Rust tests** (436 unit, 2 benchmark, 62 CLI, 20 packaging, 39 proxy, 11 release, 8 setup, 1 smoke, 5 transparent, 11 wrap, 1 doctest) plus 16 Python SDK tests. `cargo fmt --all`, `cargo build --workspace`, `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings` and `sh scripts/test-all.sh` are green; tests use project-written fixtures, loopback mocks and fake keys only, and no credential appears in output, logs or the stats store. Next: no numbered milestone remains open; further work needs explicit owner approval.
 - 2026-11-28: **M25 complete — frontend bundler build logs (Vite, webpack, Next.js, Rollup, Astro, Nuxt, Parcel).** All numbered milestones were already ticked, so this completes the next coherent layer-1 chunk: the frontend compressor existed but had no milestone entry, no benchmark cases or measured numbers, no docs, and advertised Astro/Nuxt/Parcel support without fixtures. Added project-written `astro_build_failure.txt`, `nuxt_build_success.txt` and `parcel_build_failure.txt`, plus unit tests for all three (progress gone, failing page/source location/`file:line`/caret/error/summary kept, byte-identical with the step off), CLI coverage for auto-detection and all eight fixtures, `TOKPRESS_KIND=frontend` and `stats --kind frontend`, an Anthropic `tool_result` proxy test for Astro alongside the existing OpenAI/Vite proxy test, and frontend benchmark cases plus survival assertions in both `bench.rs` files. Help, README (layers, examples, defaults, env table, kind list, status), `config.example.toml` and this ROADMAP are in sync. Measured with the real pipeline: webpack **315 → 140 estimated tokens (−55.6%)** and **1,257 → 560 bytes (−55.4%)**; Vite success **99 → 81 (−18.2%)** and **389 → 316 bytes (−18.8%)**; Vite failure **258 → 239 (−7.4%)** and **1,030 → 955 bytes (−7.3%)**; Next.js **179 → 120 (−33.0%)** and **710 → 475 bytes (−33.1%)**; Rollup **129 → 128 (−0.8%)** and **514 → 509 bytes (−1.0%)**; Astro **139 → 110 (−20.9%)** and **552 → 435 bytes (−21.2%)**; Nuxt **70 → 33 (−52.9%)** and **271 → 129 bytes (−52.4%)**; Parcel **156 → 136 (−12.8%)** and **622 → 544 bytes (−12.5%)**. The expanded 52-fixture corpus measures **15,008 → 9,487 estimated tokens (−36.8%)** and **59,789 → 37,841 bytes (−36.7%)**. Suite now has **578 Rust tests** (424 unit, 2 benchmark, 58 CLI, 20 packaging, 37 proxy, 11 release, 8 setup, 1 smoke, 5 transparent, 11 wrap, 1 doctest) plus 16 Python SDK tests. `cargo fmt --all --check`, `cargo build --workspace`, `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings` are green; fixtures, loopback mocks and fake keys only, with no credentials in logs, output or the stats store. Next: no numbered milestone remains open; further work needs explicit owner approval.
 - 2026-11-28: **Verification fix: green fmt/clippy after the frontend extension.** Two
   verification failures were reported and fixed without weakening or deleting any test or
@@ -1571,11 +1619,12 @@ Acceptance (all met):
     `cargo clippy --workspace --all-targets -- -D warnings`.
 
 ## Next
-- All numbered milestones (M0–M20) and the requested layer-1 extensions (test runners, search
+- All numbered milestones (M0–M26) and the requested layer-1 extensions (test runners, search
   results, package installers, container logs, compiler/linter diagnostics, multi-language
-  stack traces) are complete, including M19's opt-in Gemini layer-2 pruning/dedup and M20's
-  diagnostics compressor. Future work should be explicitly requested by the owner; do not
-  start new unnumbered follow-up work on your own.
+  stack traces, JVM/native/frontend builds and Ruby toolchains) are complete, including M19's
+  opt-in Gemini layer-2 pruning/dedup, M20's diagnostics compressor and M26's `ruby` compressor.
+  Future work should be explicitly requested by the owner; do not start new unnumbered
+  follow-up work on your own.
 - The M1 exact-tokenizer candidate landed as M16: `tokpress count` can call a local exact-tokenizer
   command without bundling vocabularies. The optional Python SDK candidate landed as M17:
   `python/` (distribution `tokpress-sdk`) drives the same binary and proxy and is covered by 16
@@ -1587,8 +1636,8 @@ Acceptance (all met):
   push to `main`, and let the workflow build the six targets, tag `vX.Y.Z`, attach
   archives/checksums, and publish npm/crates.io only when the optional tokens exist.
 - Keep `sh scripts/test-all.sh`, the full suite, the measured-savings floors in
-  `tests/bench.rs` (including the container, compiler/linter diagnostics and
-  Go/JVM/Node/.NET stack-trace fixtures), the
+  `tests/bench.rs` (including the container, compiler/linter diagnostics,
+  Go/JVM/Node/.NET stack-trace and Ruby toolchain fixtures), the
   secret-free stats assertions and the release-policy tests green. Re-run
   `cargo run --release --example bench` after any compressor change and update the measured
   numbers in README/ROADMAP with the real output.

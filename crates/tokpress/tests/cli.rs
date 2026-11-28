@@ -47,6 +47,11 @@ const ROLLUP_FAILURE: &str = include_str!("fixtures/rollup_build_failure.txt");
 const ASTRO_FAILURE: &str = include_str!("fixtures/astro_build_failure.txt");
 const NUXT_SUCCESS: &str = include_str!("fixtures/nuxt_build_success.txt");
 const PARCEL_FAILURE: &str = include_str!("fixtures/parcel_build_failure.txt");
+const BUNDLE_SUCCESS: &str = include_str!("fixtures/bundle_install_output.txt");
+const BUNDLE_FAILURE: &str = include_str!("fixtures/bundle_install_failure.txt");
+const RSPEC: &str = include_str!("fixtures/rspec_output.txt");
+const RUBOCOP: &str = include_str!("fixtures/rubocop_output.txt");
+const RAKE_FAILURE: &str = include_str!("fixtures/rake_failure.txt");
 const TERRAFORM_PLAN: &str = include_str!("fixtures/terraform_plan_output.txt");
 const TERRAFORM_FAILURE: &str = include_str!("fixtures/terraform_plan_failure.txt");
 const TERRAFORM_APPLY: &str = include_str!("fixtures/terraform_apply_output.txt");
@@ -1016,6 +1021,183 @@ fn frontend_progress_switch_honours_config_file() {
     );
     assert!(cli_wins.status.success());
     assert!(stdout(&cli_wins).contains("frontend build progress line(s) omitted"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ruby_tool_logs_are_compressed_and_keep_diagnostics_and_summaries() {
+    for (name, fixture) in [
+        ("bundle-success", BUNDLE_SUCCESS),
+        ("bundle-failure", BUNDLE_FAILURE),
+        ("rspec", RSPEC),
+        ("rubocop", RUBOCOP),
+        ("rake", RAKE_FAILURE),
+    ] {
+        let out = run(&["trim", "--stats"], fixture.as_bytes());
+        assert!(out.status.success(), "{name}");
+        let text = stdout(&out);
+        assert!(
+            stderr(&out).contains("kind=ruby"),
+            "{name}: {}",
+            stderr(&out)
+        );
+        assert!(
+            text.contains("ruby progress line(s) omitted"),
+            "{name}: {text}"
+        );
+        assert!(text.len() < fixture.len(), "{name} must be smaller");
+    }
+
+    let bundle = run(&["trim", "--stats"], BUNDLE_SUCCESS.as_bytes());
+    let text = stdout(&bundle);
+    assert!(!text.contains("Fetching gem metadata from"));
+    assert!(!text.contains("Fetching rake 13.0.6"));
+    assert!(!text.contains("Installing rubocop 1.57.2"));
+    assert!(text.contains("Bundle complete! 18 Gemfile dependencies, 62 gems now installed."));
+
+    let bundle_failed = run(&["trim", "--stats"], BUNDLE_FAILURE.as_bytes());
+    let text = stdout(&bundle_failed);
+    assert!(!text.contains("Installing rspec 3.12.0"));
+    assert!(text.contains("Bundler could not find compatible versions for gem \"rails\""));
+    assert!(text.contains("rails (~> 7.1)"));
+    assert!(text.contains("Could not find gem 'rspec (~> 3.99)' in locally installed gems."));
+    assert!(text.contains("ERROR: Could not find a valid gem 'rspec' (>= 3.99) in any repository"));
+
+    let rspec = run(&["trim", "--stats"], RSPEC.as_bytes());
+    let text = stdout(&rspec);
+    assert!(!text.contains("....F"));
+    assert!(!text.contains("Finished in 0.42 seconds"));
+    assert!(text.contains("Failures:"));
+    assert!(text.contains("1) User#validate rejects a blank email"));
+    assert!(text.contains("Failure/Error: expect(user).not_to be_valid"));
+    assert!(
+        text.contains("# ./spec/models/user_spec.rb:42:in `block (3 levels) in <top (required)>'")
+    );
+    assert!(text.contains("# ./app/models/user.rb:18:in `valid?'"));
+    assert!(text.contains("48 examples, 2 failures"));
+    assert!(text.contains("Failed examples:"));
+    assert!(
+        text.contains("rspec ./spec/models/user_spec.rb:38 # User#validate rejects a blank email")
+    );
+    assert!(text.contains("rspec ./spec/requests/sessions_spec.rb:81"));
+
+    let rubocop = run(&["trim", "--stats"], RUBOCOP.as_bytes());
+    let text = stdout(&rubocop);
+    assert!(!text.contains("Inspecting 42 files"));
+    assert!(text.contains("Offenses:"));
+    assert!(text.contains("app/models/user.rb:12:5: C: [Correctable] Style/RedundantReturn"));
+    assert!(text.contains("  return user"));
+    assert!(text.contains("  ^^^^^^^^^^^"));
+    assert!(text.contains("spec/models/user_spec.rb:42:11: W: Lint/UselessAssignment"));
+    assert!(text.contains("42 files inspected, 2 offenses detected, 0 offenses corrected"));
+
+    let rake = run(&["trim", "--stats"], RAKE_FAILURE.as_bytes());
+    let text = stdout(&rake);
+    assert!(!text.contains("** Invoke db:migrate"));
+    assert!(text.contains("rake aborted!"));
+    assert!(text.contains("NameError: undefined local variable or method `database_url'"));
+    assert!(text.contains("/home/dev/app/Rakefile:12:in `block in <top (required)>'"));
+    assert!(text.contains("Tasks: TOP => db:migrate => db:load_config"));
+}
+
+#[test]
+fn ruby_kind_and_stats_kind_are_selectable_from_environment() {
+    let dir = temp_dir("ruby-env-stats");
+    let store = dir.join("stats.jsonl");
+    let store_text = store.display().to_string();
+    let env = [
+        ("TOKPRESS_KIND", "ruby"),
+        ("TOKPRESS_STATS_PATH", store_text.as_str()),
+    ];
+
+    let out = run_with(&["trim", "--stats", "--record"], RSPEC.as_bytes(), &env);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.contains("ruby progress line(s) omitted"));
+    assert!(text.contains("1) User#validate rejects a blank email"));
+    assert!(text.contains("# ./spec/models/user_spec.rb:42:in"));
+    assert!(stderr(&out).contains("kind=ruby"), "{}", stderr(&out));
+
+    let filtered = run_with(
+        &["stats", "--json", "--source", "trim", "--kind", "ruby"],
+        b"",
+        &env,
+    );
+    assert!(filtered.status.success(), "{}", stderr(&filtered));
+    let value: serde_json::Value =
+        serde_json::from_str(stdout(&filtered).trim()).expect("filtered stats JSON");
+    assert_eq!(value["requests"], 1);
+    assert_eq!(value["by_kind"][0]["kind"], "ruby");
+    assert_eq!(value["filters"]["kind"], "ruby");
+    assert!(value["saved_tokens"].as_u64().unwrap() > 0);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ruby_kind_can_be_forced_and_progress_can_be_kept() {
+    let forced = run(&["trim", "--kind", "ruby"], RUBOCOP.as_bytes());
+    assert!(forced.status.success());
+    assert!(stdout(&forced).contains("ruby progress line(s) omitted"));
+    assert!(!stdout(&forced).contains("Inspecting 42 files"));
+
+    let kept = run(
+        &["trim", "--kind", "ruby", "--no-drop-ruby-progress"],
+        RUBOCOP.as_bytes(),
+    );
+    assert!(kept.status.success());
+    assert_eq!(stdout(&kept), RUBOCOP);
+
+    let env_kept = run_with(
+        &["trim", "--kind", "ruby"],
+        RUBOCOP.as_bytes(),
+        &[("TOKPRESS_DROP_RUBY_PROGRESS", "false")],
+    );
+    assert!(env_kept.status.success());
+    assert_eq!(stdout(&env_kept), RUBOCOP);
+
+    // CLI wins over the environment.
+    let cli_wins = run_with(
+        &["trim", "--kind", "ruby", "--drop-ruby-progress"],
+        RUBOCOP.as_bytes(),
+        &[("TOKPRESS_DROP_RUBY_PROGRESS", "false")],
+    );
+    assert!(cli_wins.status.success());
+    assert!(stdout(&cli_wins).contains("ruby progress line(s) omitted"));
+
+    let unknown = run(&["trim", "--kind", "ruby"], b"just a plain line\n");
+    assert!(unknown.status.success());
+    assert_eq!(stdout(&unknown), "just a plain line\n");
+
+    // An application log that merely mentions a Ruby tool stays generic.
+    let app = b"INFO building with rspec\nINFO bundle finished\nINFO server started\n";
+    let log = run(&["trim"], app);
+    assert!(log.status.success());
+    assert_eq!(log.stdout, app);
+}
+
+#[test]
+fn ruby_progress_switch_honours_config_file() {
+    let dir = temp_dir("ruby-config");
+    let config = dir.join("config.toml");
+    fs::write(
+        &config,
+        "[trim]\nkind = \"ruby\"\ndrop_ruby_progress = false\n",
+    )
+    .expect("write config");
+    let path = config.display().to_string();
+
+    let from_config = run(&["trim", "--config", path.as_str()], RUBOCOP.as_bytes());
+    assert!(from_config.status.success());
+    assert_eq!(stdout(&from_config), RUBOCOP);
+
+    let cli_wins = run(
+        &["trim", "--config", path.as_str(), "--drop-ruby-progress"],
+        RUBOCOP.as_bytes(),
+    );
+    assert!(cli_wins.status.success());
+    assert!(stdout(&cli_wins).contains("ruby progress line(s) omitted"));
 
     let _ = fs::remove_dir_all(&dir);
 }

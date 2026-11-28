@@ -134,6 +134,26 @@ const CASES: &[Case] = &[
         text: include_str!("../tests/fixtures/parcel_build_failure.txt"),
     },
     Case {
+        name: "bundle_install_output.txt",
+        text: include_str!("../tests/fixtures/bundle_install_output.txt"),
+    },
+    Case {
+        name: "bundle_install_failure.txt",
+        text: include_str!("../tests/fixtures/bundle_install_failure.txt"),
+    },
+    Case {
+        name: "rspec_output.txt",
+        text: include_str!("../tests/fixtures/rspec_output.txt"),
+    },
+    Case {
+        name: "rubocop_output.txt",
+        text: include_str!("../tests/fixtures/rubocop_output.txt"),
+    },
+    Case {
+        name: "rake_failure.txt",
+        text: include_str!("../tests/fixtures/rake_failure.txt"),
+    },
+    Case {
         name: "terraform_init_output.txt",
         text: include_str!("../tests/fixtures/terraform_init_output.txt"),
     },

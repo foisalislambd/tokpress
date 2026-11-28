@@ -1,0 +1,23 @@
+..................................................F......................F...
+
+Failures:
+
+  1) User#validate rejects a blank email
+     Failure/Error: expect(user).not_to be_valid
+       expected a valid user to be invalid, but the record was saved
+     # ./spec/models/user_spec.rb:42:in `block (3 levels) in <top (required)>'
+     # ./app/models/user.rb:18:in `valid?'
+
+  2) SessionsController#create rejects expired tokens FAILURE
+     Failure/Error: expect(response).to have_http_status(:unauthorized)
+       expected the response to be a 401, but got 200
+     # ./spec/requests/sessions_spec.rb:87:in `block (3 levels) in <top (required)>'
+     # ./app/controllers/sessions_controller.rb:31:in `create'
+
+Finished in 0.42 seconds (files took 1.12 seconds to load)
+48 examples, 2 failures
+
+Failed examples:
+
+rspec ./spec/models/user_spec.rb:38 # User#validate rejects a blank email
+rspec ./spec/requests/sessions_spec.rb:81 # SessionsController#create rejects expired tokens
