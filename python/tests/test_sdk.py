@@ -194,13 +194,20 @@ class SdkTestCase(unittest.TestCase):
         last = []
         while time.monotonic() < deadline:
             if self.stats.exists():
-                last = [
-                    json.loads(line)
-                    for line in self.stats.read_text(encoding="utf-8").splitlines()
-                    if line.strip()
-                ]
-                if len(last) >= count:
-                    return last
+                entries = []
+                complete = True
+                for line in self.stats.read_text(encoding="utf-8").splitlines():
+                    if not line.strip():
+                        continue
+                    try:
+                        entries.append(json.loads(line))
+                    except json.JSONDecodeError:
+                        # The proxy may be mid-append; retry the whole file.
+                        complete = False
+                        break
+                last = entries
+                if complete and len(entries) >= count:
+                    return entries
             time.sleep(0.05)
         self.fail("stats store did not receive {} entries; got {}".format(count, last))
 
@@ -375,6 +382,7 @@ class ProxyTests(SdkTestCase):
                 for needle in DIAGNOSTICS:
                     self.assertIn(needle, content)
                 self.assertNotIn(FAKE_KEY, proxy.logs)
+                self.wait_for_stats(1)
                 self.assertNotIn(FAKE_KEY, self.stats.read_text(encoding="utf-8"))
 
     def test_streaming_sse_is_forwarded_and_usage_is_recorded(self):
