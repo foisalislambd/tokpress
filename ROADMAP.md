@@ -27,6 +27,7 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 - [x] M16 Optional exact token counting via a local tokenizer command (`tokpress count --tokenizer-command`, `[estimate] tokenizer_command`, `TOKPRESS_TOKENIZER_COMMAND`; timeout, output cap, secret-free failures, tests)
 - [x] M17 Optional Python SDK (`python/`, distribution `tokpress-sdk`, dependency-free wrapper around the binary and proxy; `trim`/`count`/`serve`/`attach`/`environment`, loopback integration tests with diagnostics survival)
 - [x] M18 Native Google Gemini API support (`generateContent`/`streamGenerateContent` `functionResponse` compression, Gemini usage accounting, model labels, streaming pass-through)
+- [x] M19 Native Gemini layer-2 pruning and read dedup for `functionResponse` entries (opt-in, diagnostics preserved, unambiguous read paths only)
 
 ## Upcoming milestones (M7–M11)
 
@@ -459,6 +460,35 @@ Acceptance (all met):
   streaming SSE pass-through, `x-goog-api-key` forwarding, provider/model labels,
   usage totals, and secret-free logs and stats.
 
+### M19 — Native Gemini layer-2 pruning and read dedup
+
+Follow-up to M18. M18 compressed Gemini `functionResponse` strings with layer 1 but left layer 2
+OpenAI/Anthropic-only because Gemini function responses carry no tool-call IDs. This milestone adds
+the opt-in layer-2 steps for native Gemini without changing layer 1, streaming or usage accounting.
+
+Acceptance (all met):
+
+- With `--prune` / `TOKPRESS_PRUNE`, old large string values inside
+  `contents[].parts[].functionResponse.response` become short stubs that keep every diagnostic
+  line (errors, panic messages, failing tests, `file:line` locations, stack frames). Object keys,
+  numeric fields such as `exitCode`, array structure, `name` and all non-tool fields stay in place.
+  The most recent `--keep-recent <n>` results are never pruned; results with too many diagnostics
+  are left completely intact.
+- With `--dedup-reads` / `TOKPRESS_DEDUP_READS`, byte-identical repeated read responses become
+  `[tokpress: already read above at message N; identical file content omitted]`. Because Gemini
+  has no call IDs, a response is linked to a file only when its tool name maps to exactly one
+  read path in the conversation; ambiguous names, non-read tools, changed content and explicit
+  `error` / `isError` responses are never deduplicated.
+- Both steps remain off by default, honour the layer-3 Gemini cache boundary (`cache_control`
+  markers in `parts` and `--protect-prefix-messages`), and are rejected unless the complete body
+  is smaller in both estimated tokens and bytes. Invalid JSON, unsupported paths and
+  non-shrinking bodies are still forwarded byte for byte.
+- Proxy integration tests prove the stubs reach a loopback upstream, the response bytes and
+  `x-goog-api-key` header are untouched, stats record `pruned_results` / `deduped_reads`, and no
+  credential, prompt or diagnostic text appears in logs or the store. A CLI `serve` test proves
+  the command-line flags reach the Gemini path. Unit tests cover disabled defaults, error
+  responses, ambiguous paths, cache protection, never-grow and diagnostics survival.
+
 ## Owner review follow-ups (requested 2026-11-26, completed 2026-11-27)
 - [x] Auto-detection validates JSON before selecting JSON, keeps cargo/test output with embedded
   snapshot diffs on the cargo compressor, and only auto-selects diff for input that starts as a
@@ -482,6 +512,34 @@ Acceptance (all met):
   Entries retain their recorded Unix timestamp; exports contain only labels, sizes and counts.
 
 ## Log
+- 2026-11-28: **M19 complete — native Gemini layer-2 pruning and read dedup.** All numbered
+  milestones were already ticked, so this implements the one candidate named in the previous
+  "Next" section: Gemini `functionResponse` entries can now take part in the opt-in layer-2
+  conversation processing. `--prune` replaces old, large response strings with diagnostic-
+  preserving stubs while leaving object keys, `exitCode`-style scalars, array structure, tool
+  `name` and all unrelated request fields intact; the newest results and results with too many
+  diagnostics stay untouched. `--dedup-reads` rewrites byte-identical repeated reads to a
+  "already read above at message N" stub, but only when a read-like tool name maps to exactly one
+  file path in the conversation — Gemini has no tool-call IDs, so ambiguous names, error
+  responses, mutating tools and changed content are never paired. Both steps are off by default,
+  honour the existing Gemini cache boundary (`cache_control` inside `parts` and
+  `--protect-prefix-messages`), run before layer 1, and are accepted only when the whole body
+  shrinks in tokens and bytes. Added 5 unit tests in `prune.rs` and 5 in `gemini.rs`, plus a
+  loopback proxy test and a CLI `serve` test; they prove `error[E0425]`, `test tests::test_div_zero
+  ... FAILED`, `test result: FAILED`, `src/lib.rs:5:9` and the panic message survive, that
+  `exitCode`/`name`/user text stay, that exact response bytes and the fake `x-goog-api-key` are
+  forwarded untouched, and that stats/log/store contain no credentials or diagnostic text.
+  Measured with the real pipeline on a project-written body combining two repeated reads and a
+  stale cargo failure: **1,169 → 794 estimated tokens (−32.1%)** and **4,676 → 3,175 bytes
+  (−32.1%)**, with a test floor guarding the saving. No layer-1 compressor changed, so the
+  published corpus numbers stay **6,944 → 4,546 estimated tokens (−34.5%)** and **27,612 → 18,143
+  bytes (−34.3%)**. README now documents Gemini layer 2 in the proxy and pruning sections and
+  removes the old "not enabled yet" limit. Suite now has **473 Rust tests** (342 unit, 2 benchmark,
+  41 CLI, 20 packaging, 31 proxy, 11 release, 8 setup, 1 smoke, 5 transparent, 11 wrap, 1 doctest)
+  plus 16 Python SDK tests. `cargo fmt --all`, `cargo build --workspace`, `cargo test --workspace`
+  and `cargo clippy --workspace --all-targets -- -D warnings` are green; all network tests use
+  loopback mocks and fake keys only. Next: no numbered milestone remains open; further work needs
+  explicit owner approval.
 - 2026-11-28: **M18 complete — native Google Gemini API support.** The `/gemini` route
   already forwarded native traffic, but only OpenAI/Anthropic request bodies were compressed and
   only those providers reported usage. Native `/v1beta/models/<model>:generateContent` and
@@ -1102,11 +1160,10 @@ Acceptance (all met):
     `cargo clippy --workspace --all-targets -- -D warnings`.
 
 ## Next
-- All numbered milestones (M0–M18) and the requested layer-1 extensions (test runners, search
-  results, package installers, container logs, multi-language stack traces) are complete. Future
-  work should be explicitly requested by the owner; do not start new unnumbered follow-up work
-  on your own. A possible Gemini follow-up is layer-2 pruning/dedup for `functionResponse`
-  entries, but it needs explicit owner approval because it would rewrite conversation history.
+- All numbered milestones (M0–M19) and the requested layer-1 extensions (test runners, search
+  results, package installers, container logs, multi-language stack traces) are complete,
+  including M19's opt-in Gemini layer-2 pruning/dedup. Future work should be explicitly
+  requested by the owner; do not start new unnumbered follow-up work on your own.
 - The M1 exact-tokenizer candidate landed as M16: `tokpress count` can call a local exact-tokenizer
   command without bundling vocabularies. The optional Python SDK candidate landed as M17:
   `python/` (distribution `tokpress-sdk`) drives the same binary and proxy and is covered by 16

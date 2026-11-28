@@ -420,12 +420,11 @@ are compressed. On native Gemini requests, only string values inside a
 field returned by a shell tool). System prompts, ordinary messages, model text, function-call
 arguments, tool definitions, images, documents, `cache_control` markers, and other fields are left
 semantically untouched. Invalid JSON, unsupported request shapes, and requests that would not
-shrink are forwarded byte for byte. Native Gemini layer-2 pruning and repeated-read deduplication
-are not enabled yet because Gemini function responses have no tool-call IDs; layer 1 and the
-layer-3 prefix guard do apply. On a representative Gemini `functionResponse` body carrying the
+shrink are forwarded byte for byte. On a representative Gemini `functionResponse` body carrying the
 cargo failure fixture, the layer-1 rewrite measured **495 → 386 estimated tokens (−22.0%)** and
 **1,978 → 1,542 bytes (−22.0%)** while keeping `error[E0425]`, `test result: FAILED` and
-`src/lib.rs:5:9`. Use `--no-compress` to disable rewriting completely. Request bodies are
+`src/lib.rs:5:9`. The layer-3 prefix guard protects leading Gemini `contents` exactly as it does
+for OpenAI and Anthropic. Use `--no-compress` to disable rewriting completely. Request bodies are
 capped at 16 MiB by default (`--max-body-bytes <n>`); `TOKPRESS_LISTEN`, `TOKPRESS_UPSTREAM`,
 and `TOKPRESS_MAX_BODY_BYTES`
 provide environment-variable defaults. `GET /health` is a local health check and does not contact
@@ -451,11 +450,18 @@ diagnostic lines than that. `--dedup-min-bytes <n>` (default 256) is the minimum
 deduplication. Only explicit file-read tools (arguments with `file_path`/`path`/`filename` and a
 read-like name, never `write`/`edit`/`shell`/search tools) are deduplicated, and only when the
 content is byte-identical. Message roles, tool call IDs, `is_error`, images, documents and
-`cache_control` markers are preserved. Diagnostics are never dropped: a stub keeps every error,
+`cache_control` markers are preserved. Native Gemini `functionResponse.response` string values
+take part too: old large strings are replaced by diagnostic-preserving stubs while keys and
+scalars such as `exitCode` remain, and a repeated read is only linked to a file when its tool name
+maps to one unambiguous read path in the conversation (an ambiguous name is never deduplicated).
+Diagnostics are never dropped: a stub keeps every error,
 warning, panic line, failing-test line, `file:line` location and stack frame it can, and if there
 is too much diagnostic content the result is left untouched. The same environment variables
 (`TOKPRESS_PRUNE`, `TOKPRESS_DEDUP_READS`, `TOKPRESS_KEEP_RECENT`,
 `TOKPRESS_PRUNE_MIN_BYTES`, `TOKPRESS_DEDUP_MIN_BYTES`, `TOKPRESS_MAX_KEPT_LINES`) are supported.
+On a project-written Gemini body combining two repeated reads and one stale cargo failure, layer 2
+measured **1,169 → 794 estimated tokens (−32.1%)** and **4,676 → 3,175 bytes (−32.1%)** while
+keeping `error[E0425]`, `test result: FAILED` and `src/lib.rs:5:9`.
 
 ### Cache-friendly prompt prefixes (layer 3)
 
@@ -885,9 +891,9 @@ Use this list before deploying tokpress or cutting a release:
   `tokpress wrap cursor` for copy-paste settings, Cursor's OpenAI base-URL
   override where available, or a custom OpenAI-compatible endpoint. Transparent
   mode skips pinned hosts and advertises HTTP/1.1 only, so HTTP/2-only clients
-  need `serve`/`wrap` instead. Native Gemini support compresses layer-1 tool
-  output and records usage, but layer-2 pruning/dedup is not enabled for Gemini
-  function responses yet. Token counts use the documented heuristic, not an
+  need `serve`/`wrap` instead. Gemini function responses have no tool-call IDs,
+  so read dedup only applies when a tool name maps to one unambiguous file path.
+  Token counts use the documented heuristic, not an
   exact model tokenizer. `trim` and `count` cap stdin at 16 MiB, and the proxy
   caps request bodies at 16 MiB by default. Conversation pruning and read dedup
   are opt-in because they can reduce a provider prompt-cache hit.
@@ -899,7 +905,8 @@ docs, client usage, measured benchmark), M7 (one-command setup, doctor, uninstal
 M10 (optional transparent mode), M11 (deep audit and production readiness), M12
 (container build/pull/push logs), M13 (provider usage accounting), M14 (configurable divisor and
 `calibrate`), M15 (per-provider/model profiles), M16 (optional exact tokenizer command), M17
-(optional Python SDK) and M18 (native Google Gemini API support) complete. Layer 1
+(optional Python SDK), M18 (native Google Gemini API support) and M19 (Gemini layer-2
+pruning and read dedup) complete. Layer 1
 additionally handles pytest, `go test`,
 Jest/Vitest reports (the `test` compressor), grep/ripgrep result lists (the `search`
 compressor), npm/pip/Yarn/pnpm install logs (the `install` compressor) and

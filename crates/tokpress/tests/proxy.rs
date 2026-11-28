@@ -1252,6 +1252,259 @@ fn gemini_request() -> String {
 }
 
 #[test]
+fn gemini_layer2_prune_and_dedup_reach_the_upstream_without_leaking_secrets() {
+    let dir = std::env::temp_dir().join(format!(
+        "tokpress-proxy-gemini-layer2-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create stats dir");
+    let path = dir.join("stats.jsonl");
+
+    let (mock_address, mock) = spawn_mock(|request, mut stream| {
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.path, "/v1beta/models/gemini-test:generateContent");
+        assert_eq!(request.header("x-goog-api-key"), Some(GEMINI_FAKE_KEY));
+        let body: Value = serde_json::from_slice(&request.body).expect("forwarded JSON");
+
+        // The repeated short read became a reference to the first read.
+        let second_read = body["contents"][4]["parts"][0]["functionResponse"]["response"]
+            .as_str()
+            .expect("dedup stub");
+        assert!(
+            second_read.contains("already read above at message 2"),
+            "{second_read}"
+        );
+        let first_read = body["contents"][1]["parts"][0]["functionResponse"]["response"]
+            .as_str()
+            .expect("first read");
+        assert!(first_read.contains("const DATA"), "{first_read}");
+        assert!(!first_read.contains("already read above"), "{first_read}");
+
+        // The old failing tool output was pruned, but every diagnostic and the
+        // surrounding struct fields survived.
+        let old = body["contents"][5]["parts"][0]["functionResponse"]["response"]["result"]
+            .as_str()
+            .expect("pruned result");
+        assert!(old.contains("output pruned"), "{old}");
+        assert!(old.contains("error[E0425]"), "{old}");
+        assert!(
+            old.contains("test tests::test_div_zero ... FAILED"),
+            "{old}"
+        );
+        assert!(old.contains("test result: FAILED"), "{old}");
+        assert!(old.contains("src/lib.rs:5:9"), "{old}");
+        assert!(old.contains("attempt to divide by zero"), "{old}");
+        assert!(!old.contains("Compiling proc-macro2"));
+        assert_eq!(
+            body["contents"][5]["parts"][0]["functionResponse"]["response"]["exitCode"],
+            101
+        );
+        assert_eq!(
+            body["contents"][5]["parts"][0]["functionResponse"]["name"],
+            "shell"
+        );
+
+        // The newest result is never pruned, only compressed by layer 1.
+        let recent = body["contents"][6]["parts"][0]["functionResponse"]["response"]["result"]
+            .as_str()
+            .expect("recent result");
+        assert!(!recent.contains("output pruned"));
+        assert!(recent.contains("error[E0425]"));
+        assert!(recent.len() < CARGO.len());
+        assert_eq!(body["contents"][2]["parts"][0]["text"], "Read it again.");
+
+        respond(
+            &mut stream,
+            200,
+            "OK",
+            &[("Content-Type", "application/json")],
+            GEMINI_RESPONSE,
+        );
+    });
+
+    let proxy = start_proxy_config(ProxyConfig {
+        listen: "127.0.0.1:0".to_string(),
+        upstream: format!("http://{mock_address}"),
+        routes: vec![Route::new("gemini", format!("http://{mock_address}"))],
+        host_routes: Vec::new(),
+        compress: true,
+        prune: tokpress::proxy::PruneConfig {
+            enabled: true,
+            dedup_reads: true,
+            keep_recent_results: 1,
+            min_prune_bytes: 256,
+            min_dedup_bytes: 64,
+            max_kept_lines: 32,
+            chars_per_token: tokpress::tokens::DEFAULT_CHARS_PER_TOKEN,
+        },
+        cache: tokpress::proxy::CacheConfig::default(),
+        max_body_bytes: 4 * 1024 * 1024,
+        stats: true,
+        stats_store: Some(StatsStore::new(&path)),
+        chars_per_token: tokpress::tokens::DEFAULT_CHARS_PER_TOKEN,
+        profiles: std::collections::BTreeMap::new(),
+        logger: None,
+    });
+    let body = gemini_layer2_request();
+    let mut client = send_request(
+        proxy.address,
+        "POST",
+        "/gemini/v1beta/models/gemini-test:generateContent",
+        &[
+            ("Content-Type", "application/json"),
+            ("x-goog-api-key", GEMINI_FAKE_KEY),
+        ],
+        body.as_bytes(),
+    );
+    let raw = read_all(&mut client);
+    let (status, _, response_body) = parse_response(&raw);
+    assert_eq!(status, 200);
+    assert_eq!(response_body, GEMINI_RESPONSE);
+
+    mock.join().expect("mock thread");
+    let outcome = wait_for_stats(&path, 1);
+    assert_eq!(outcome.summary.totals.pruned_results, 1);
+    assert_eq!(outcome.summary.totals.deduped_reads, 1);
+    assert!(outcome.summary.totals.before_tokens > outcome.summary.totals.after_tokens);
+    assert_eq!(outcome.entries[0].provider.as_deref(), Some("gemini"));
+    assert_eq!(outcome.entries[0].model.as_deref(), Some("gemini-test"));
+
+    let stored = std::fs::read_to_string(&path).expect("stored stats line");
+    assert!(!stored.contains(GEMINI_FAKE_KEY));
+    assert!(!stored.contains("Authorization"));
+    assert!(!stored.contains("error[E0425]"));
+    assert!(!stored.contains("Read it again."));
+
+    let logs = proxy.finish().join("\n");
+    assert!(!logs.contains(GEMINI_FAKE_KEY), "{logs}");
+    assert!(!logs.contains("error[E0425]"), "{logs}");
+    assert!(
+        logs.contains("1 pruned result(s), 1 deduped read(s)"),
+        "{logs}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_serve_applies_gemini_layer2_flags_from_the_command_line() {
+    let (mock_address, mock) = spawn_mock(|request, mut stream| {
+        assert_eq!(request.path, "/v1beta/models/gemini-test:generateContent");
+        assert_eq!(request.header("x-goog-api-key"), Some(GEMINI_FAKE_KEY));
+        let body: Value = serde_json::from_slice(&request.body).expect("forwarded JSON");
+        let old = body["contents"][5]["parts"][0]["functionResponse"]["response"]["result"]
+            .as_str()
+            .expect("pruned result");
+        assert!(old.contains("output pruned"), "{old}");
+        assert!(old.contains("error[E0425]"), "{old}");
+        assert!(old.contains("test result: FAILED"), "{old}");
+        assert!(old.contains("src/lib.rs:5:9"), "{old}");
+        let deduped = body["contents"][4]["parts"][0]["functionResponse"]["response"]
+            .as_str()
+            .expect("dedup stub");
+        assert!(
+            deduped.contains("already read above at message 2"),
+            "{deduped}"
+        );
+        respond(
+            &mut stream,
+            200,
+            "OK",
+            &[("Content-Type", "application/json")],
+            GEMINI_RESPONSE,
+        );
+    });
+
+    let dir =
+        std::env::temp_dir().join(format!("tokpress-cli-gemini-layer2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create config dir");
+    let config = dir.join("config.toml");
+    std::fs::write(
+        &config,
+        format!("[serve.routes]\ngemini = \"http://{mock_address}\"\n"),
+    )
+    .expect("write config");
+    let config_text = config.display().to_string();
+
+    let proxy = CliProxy::start_with(
+        mock_address,
+        &[
+            "--config",
+            &config_text,
+            "--prune",
+            "--dedup-reads",
+            "--keep-recent",
+            "1",
+            "--prune-min-bytes",
+            "256",
+            "--dedup-min-bytes",
+            "64",
+        ],
+        &[],
+    );
+    let mut client = send_request(
+        proxy.address,
+        "POST",
+        "/gemini/v1beta/models/gemini-test:generateContent",
+        &[
+            ("Content-Type", "application/json"),
+            ("x-goog-api-key", GEMINI_FAKE_KEY),
+        ],
+        gemini_layer2_request().as_bytes(),
+    );
+    let raw = read_all(&mut client);
+    let (status, _, _) = parse_response(&raw);
+    assert_eq!(status, 200);
+    mock.join().expect("mock thread");
+
+    let stats = proxy.line();
+    assert!(
+        stats.contains("1 pruned result(s), 1 deduped read(s)"),
+        "{stats}"
+    );
+    assert!(!stats.contains(GEMINI_FAKE_KEY), "{stats}");
+    drop(proxy);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const SHORT_READ: &str = "const DATA: &str = \"alpha\";\n";
+
+fn gemini_layer2_request() -> String {
+    let short_read = SHORT_READ.repeat(6);
+    json!({
+        "contents": [
+            {"role": "model", "parts": [{
+                "functionCall": {"name": "read_file", "args": {"file_path": "src/lib.rs"}}
+            }]},
+            {"role": "user", "parts": [{
+                "functionResponse": {"name": "read_file", "response": short_read}
+            }]},
+            {"role": "model", "parts": [{"text": "Read it again."}]},
+            {"role": "model", "parts": [{
+                "functionCall": {"name": "read_file", "args": {"file_path": "./src/lib.rs"}}
+            }]},
+            {"role": "user", "parts": [{
+                "functionResponse": {"name": "read_file", "response": short_read}
+            }]},
+            {"role": "user", "parts": [{
+                "functionResponse": {
+                    "name": "shell",
+                    "response": {"result": CARGO, "exitCode": 101}
+                }
+            }]},
+            {"role": "user", "parts": [{
+                "functionResponse": {
+                    "name": "shell",
+                    "response": {"result": CARGO, "exitCode": 101}
+                }
+            }]}
+        ]
+    })
+    .to_string()
+}
+
+#[test]
 fn cli_serve_records_stats_store_when_asked() {
     let dir = std::env::temp_dir().join(format!("tokpress-cli-stats-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

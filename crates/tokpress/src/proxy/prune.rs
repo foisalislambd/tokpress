@@ -1,11 +1,17 @@
 //! Design layer 2: conversation pruning and repeated-read deduplication.
 //!
 //! Both steps are deliberately opt-in because they discard conversation
-//! content. They only ever replace a *whole string* tool-result body; message
+//! content. They only ever replace a *whole string* tool-result body (or, for
+//! native Gemini, a string value inside `functionResponse.response`); message
 //! structure (`role`, `tool_call_id`, `tool_use_id`, `is_error`,
 //! `cache_control`, images, documents, ...) is never changed. Results with too
 //! much diagnostic content are left completely intact, and every pruned result
 //! keeps all of its error, panic, failure and `file:line` lines in the stub.
+//!
+//! OpenAI chat/responses and Anthropic messages pair tool results with call
+//! IDs. Native Gemini has no such IDs, so a `functionResponse` is only linked
+//! to a file when its tool name maps to exactly one read path in the whole
+//! conversation; an ambiguous name is never deduplicated.
 //!
 //! Pruning rewrites old messages, which can break a provider prompt cache for
 //! the affected prefix. That is why it is off by default; cache-friendly
@@ -468,6 +474,237 @@ fn anthropic_call_paths(messages: &[Value]) -> HashMap<String, String> {
         }
     }
     paths
+}
+
+// ---------------------------------------------------------------------------
+// Native Gemini
+// ---------------------------------------------------------------------------
+
+/// Deduplicate repeated file reads in native Gemini `contents`.
+///
+/// Gemini `functionResponse` parts have no call ID. A response is therefore
+/// only linked to a file when its tool name maps to exactly one read path in
+/// the conversation; if the same name reads more than one path, that name is
+/// skipped instead of guessing. `protected` is the layer-3 cache boundary.
+pub(crate) fn dedup_gemini(root: &mut Value, config: &PruneConfig, protected: usize) -> usize {
+    if !config.dedup_reads {
+        return 0;
+    }
+    let Some(contents) = root.get_mut("contents").and_then(Value::as_array_mut) else {
+        return 0;
+    };
+    let call_paths = gemini_call_paths(contents);
+    if call_paths.is_empty() {
+        return 0;
+    }
+
+    let mut seen: HashMap<String, Vec<(usize, String)>> = HashMap::new();
+    let mut count = 0;
+    for (content_index, content) in contents.iter_mut().enumerate() {
+        let Some(parts) = content.get_mut("parts").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for part in parts {
+            let Some(function_response) = part.get_mut("functionResponse") else {
+                continue;
+            };
+            if gemini_tool_response_is_error(function_response) {
+                continue;
+            }
+            let Some(name) = function_response
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::to_ascii_lowercase)
+            else {
+                continue;
+            };
+            let Some(path) = call_paths
+                .get(&name)
+                .and_then(|entry| entry.as_deref())
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            let Some(response) = function_response.get_mut("response") else {
+                continue;
+            };
+            count +=
+                dedup_gemini_strings(response, &path, content_index, &mut seen, config, protected);
+        }
+    }
+    count
+}
+
+/// Prune old, large string values in native Gemini `functionResponse.response`.
+///
+/// Only strings are replaced; object keys, numeric flags such as `exitCode`,
+/// array structure, `name` and every other request field stay in place.
+pub(crate) fn prune_gemini(root: &mut Value, config: &PruneConfig, protected: usize) -> usize {
+    if !config.enabled {
+        return 0;
+    }
+    let Some(contents) = root.get_mut("contents").and_then(Value::as_array_mut) else {
+        return 0;
+    };
+    let mut positions = Vec::new();
+    for (content_index, content) in contents.iter().enumerate() {
+        if content_index < protected {
+            continue;
+        }
+        let Some(parts) = content.get("parts").and_then(Value::as_array) else {
+            continue;
+        };
+        for (part_index, part) in parts.iter().enumerate() {
+            if part.get("functionResponse").is_some() {
+                positions.push((content_index, part_index));
+            }
+        }
+    }
+    let eligible = old_result_count(&positions, config);
+    let mut count = 0;
+    for (content_index, part_index) in positions.into_iter().take(eligible) {
+        let Some(function_response) = contents
+            .get_mut(content_index)
+            .and_then(|content| content.get_mut("parts"))
+            .and_then(Value::as_array_mut)
+            .and_then(|parts| parts.get_mut(part_index))
+            .and_then(|part| part.get_mut("functionResponse"))
+        else {
+            continue;
+        };
+        if gemini_tool_response_is_error(function_response) {
+            continue;
+        }
+        let Some(response) = function_response.get_mut("response") else {
+            continue;
+        };
+        count += prune_gemini_strings(response, config);
+    }
+    count
+}
+
+/// Map Gemini read-tool names to the single file path they read.
+///
+/// The value is `None` when a name is used for two different paths, so an
+/// ambiguous name can never produce a false "already read above" stub.
+fn gemini_call_paths(contents: &[Value]) -> HashMap<String, Option<String>> {
+    let mut paths: HashMap<String, Option<String>> = HashMap::new();
+    for content in contents {
+        let Some(parts) = content.get("parts").and_then(Value::as_array) else {
+            continue;
+        };
+        for part in parts {
+            let Some(call) = part.get("functionCall") else {
+                continue;
+            };
+            let Some(name) = call.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            if !looks_like_read_tool(name) {
+                continue;
+            }
+            let Some(path) = call.get("args").and_then(file_path) else {
+                continue;
+            };
+            let name = name.to_ascii_lowercase();
+            match paths.get_mut(&name) {
+                None => {
+                    paths.insert(name, Some(path));
+                }
+                Some(existing) => {
+                    if existing.as_deref() != Some(path.as_str()) {
+                        *existing = None;
+                    }
+                }
+            }
+        }
+    }
+    paths
+}
+
+/// Gemini clients signal a failed function call with an `error` field either
+/// on the response object or inside its `response` struct. Those results are
+/// never deduplicated or pruned: failure info must stay verbatim.
+fn gemini_tool_response_is_error(function_response: &Value) -> bool {
+    const ERROR_KEYS: [&str; 3] = ["error", "isError", "is_error"];
+    if ERROR_KEYS
+        .iter()
+        .any(|key| function_response.get(*key).is_some())
+    {
+        return true;
+    }
+    matches!(
+        function_response.get("response"),
+        Some(Value::Object(object))
+            if object.keys().any(|key| ERROR_KEYS.iter().any(|name| key.eq_ignore_ascii_case(name)))
+    )
+}
+
+fn prune_gemini_strings(value: &mut Value, config: &PruneConfig) -> usize {
+    match value {
+        Value::String(text) => match prune_stub(text, config) {
+            Some(stub) => {
+                *text = stub;
+                1
+            }
+            None => 0,
+        },
+        Value::Array(items) => items
+            .iter_mut()
+            .map(|item| prune_gemini_strings(item, config))
+            .sum(),
+        Value::Object(object) => object
+            .values_mut()
+            .map(|item| prune_gemini_strings(item, config))
+            .sum(),
+        _ => 0,
+    }
+}
+
+fn dedup_gemini_strings(
+    value: &mut Value,
+    path: &str,
+    content_index: usize,
+    seen: &mut HashMap<String, Vec<(usize, String)>>,
+    config: &PruneConfig,
+    protected: usize,
+) -> usize {
+    match value {
+        Value::String(text) => {
+            if !worth_deduplicating(text, config) {
+                return 0;
+            }
+            let previous = seen
+                .get(path)
+                .and_then(|reads| reads.iter().find(|(_, earlier)| earlier == text))
+                .map(|(index, _)| *index);
+            if let Some(previous) = previous {
+                if content_index < protected {
+                    return 0;
+                }
+                let stub = dedup_stub(previous);
+                if smaller_than(&stub, text, config.chars_per_token) {
+                    *text = stub;
+                    return 1;
+                }
+                0
+            } else {
+                seen.entry(path.to_string())
+                    .or_default()
+                    .push((content_index + 1, text.clone()));
+                0
+            }
+        }
+        Value::Array(items) => items
+            .iter_mut()
+            .map(|item| dedup_gemini_strings(item, path, content_index, seen, config, protected))
+            .sum(),
+        Value::Object(object) => object
+            .values_mut()
+            .map(|item| dedup_gemini_strings(item, path, content_index, seen, config, protected))
+            .sum(),
+        _ => 0,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1075,5 +1312,238 @@ mod tests {
         let before = anthropic.clone();
         assert_eq!(prune_anthropic(&mut anthropic, &enabled(), 2), 0);
         assert_eq!(anthropic, before);
+    }
+
+    fn gemini_call(name: &str, path: &str) -> Value {
+        json!({
+            "role": "model",
+            "parts": [{"functionCall": {"name": name, "args": {"file_path": path}}}]
+        })
+    }
+
+    fn gemini_result(name: &str, response: Value) -> Value {
+        json!({
+            "role": "user",
+            "parts": [{"functionResponse": {"name": name, "response": response}}]
+        })
+    }
+
+    #[test]
+    fn prunes_old_gemini_function_responses_and_keeps_diagnostics() {
+        let mut root = json!({
+            "contents": [
+                {"role": "user", "parts": [{"text": "Run the tests."}]},
+                gemini_call("shell", "unused"),
+                gemini_result("shell", json!({"result": CARGO, "exitCode": 101})),
+                gemini_call("shell", "unused"),
+                gemini_result("shell", json!({"result": CARGO, "exitCode": 101}))
+            ]
+        });
+        assert_eq!(prune_gemini(&mut root, &enabled(), 0), 1);
+
+        let old = root["contents"][2]["parts"][0]["functionResponse"]["response"]["result"]
+            .as_str()
+            .expect("pruned result");
+        assert!(old.starts_with("[tokpress:"));
+        assert!(old.contains("output pruned"));
+        assert!(old.contains("diagnostic line(s) kept below"));
+        assert!(old.contains("error[E0425]"));
+        assert!(old.contains("test tests::test_div_zero ... FAILED"));
+        assert!(old.contains("test result: FAILED"));
+        assert!(old.contains("src/lib.rs:5:9"));
+        assert!(old.contains("attempt to divide by zero"));
+        assert!(!old.contains("Compiling proc-macro2"));
+        assert_eq!(
+            root["contents"][2]["parts"][0]["functionResponse"]["name"],
+            "shell"
+        );
+        assert_eq!(
+            root["contents"][2]["parts"][0]["functionResponse"]["response"]["exitCode"],
+            101
+        );
+        // The most recent result and unrelated text stay byte-identical.
+        assert_eq!(
+            root["contents"][4]["parts"][0]["functionResponse"]["response"]["result"],
+            CARGO
+        );
+        assert_eq!(root["contents"][0]["parts"][0]["text"], "Run the tests.");
+    }
+
+    #[test]
+    fn gemini_pruning_is_opt_in_and_never_drops_failure_details() {
+        let mut root = json!({
+            "contents": [
+                gemini_result("shell", json!({"result": CARGO})),
+                gemini_result("shell", json!({"result": "recent"}))
+            ]
+        });
+        let before = root.clone();
+        assert_eq!(prune_gemini(&mut root, &PruneConfig::default(), 0), 0);
+        assert_eq!(root, before);
+
+        // An explicit error response stays completely verbatim.
+        let mut failed = json!({
+            "contents": [
+                gemini_result("shell", json!({"error": "boom", "result": CARGO})),
+                gemini_result("shell", json!({"result": "recent"}))
+            ]
+        });
+        assert_eq!(prune_gemini(&mut failed, &enabled(), 0), 0);
+        assert_eq!(
+            failed["contents"][0]["parts"][0]["functionResponse"]["response"]["result"],
+            CARGO
+        );
+
+        // Too many diagnostics: keeping everything is safer than a stub.
+        let many_errors = (0..40)
+            .map(|index| format!("error: failure number {index}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut noisy = json!({
+            "contents": [
+                gemini_result("shell", json!({"result": many_errors})),
+                gemini_result("shell", json!({"result": "recent"}))
+            ]
+        });
+        assert_eq!(prune_gemini(&mut noisy, &enabled(), 0), 0);
+        assert!(
+            noisy["contents"][0]["parts"][0]["functionResponse"]["response"]["result"]
+                .as_str()
+                .unwrap()
+                .contains("failure number 39")
+        );
+    }
+
+    #[test]
+    fn dedups_identical_gemini_reads_and_points_at_the_first_content() {
+        let mut root = json!({
+            "contents": [
+                gemini_call("read_file", "./src/lib.rs"),
+                gemini_result("read_file", json!(READ)),
+                {"role": "model", "parts": [{"text": "Read it again."}]},
+                gemini_call("READ_FILE", "src/lib.rs"),
+                gemini_result("read_file", json!(READ))
+            ]
+        });
+        assert_eq!(dedup_gemini(&mut root, &enabled(), 0), 1);
+        assert_eq!(
+            root["contents"][1]["parts"][0]["functionResponse"]["response"],
+            READ
+        );
+        let second = root["contents"][4]["parts"][0]["functionResponse"]["response"]
+            .as_str()
+            .expect("dedup stub");
+        assert!(second.contains("already read above at message 2"));
+        assert!(second.contains("identical file content omitted"));
+        assert_eq!(
+            root["contents"][4]["parts"][0]["functionResponse"]["name"],
+            "read_file"
+        );
+    }
+
+    #[test]
+    fn gemini_dedup_skips_ambiguous_paths_errors_and_changed_content() {
+        let mut ambiguous = json!({
+            "contents": [
+                gemini_call("read_file", "src/lib.rs"),
+                gemini_result("read_file", json!(READ)),
+                gemini_call("read_file", "src/main.rs"),
+                gemini_result("read_file", json!(READ))
+            ]
+        });
+        let before = ambiguous.clone();
+        assert_eq!(dedup_gemini(&mut ambiguous, &enabled(), 0), 0);
+        assert_eq!(ambiguous, before);
+
+        let mut errors = json!({
+            "contents": [
+                gemini_call("read_file", "src/lib.rs"),
+                gemini_result("read_file", json!({"error": "not found", "result": READ})),
+                gemini_call("read_file", "src/lib.rs"),
+                gemini_result("read_file", json!({"error": "not found", "result": READ}))
+            ]
+        });
+        let before = errors.clone();
+        assert_eq!(dedup_gemini(&mut errors, &enabled(), 0), 0);
+        assert_eq!(errors, before);
+
+        let mut changed = json!({
+            "contents": [
+                gemini_call("read_file", "src/lib.rs"),
+                gemini_result("read_file", json!(READ)),
+                gemini_call("read_file", "src/lib.rs"),
+                gemini_result("read_file", json!("different content\n"))
+            ]
+        });
+        assert_eq!(dedup_gemini(&mut changed, &enabled(), 0), 0);
+        assert_eq!(
+            changed["contents"][3]["parts"][0]["functionResponse"]["response"],
+            "different content\n"
+        );
+
+        let mut disabled = json!({
+            "contents": [
+                gemini_call("read_file", "src/lib.rs"),
+                gemini_result("read_file", json!(READ)),
+                gemini_call("read_file", "src/lib.rs"),
+                gemini_result("read_file", json!(READ))
+            ]
+        });
+        let before = disabled.clone();
+        assert_eq!(dedup_gemini(&mut disabled, &PruneConfig::default(), 0), 0);
+        assert_eq!(disabled, before);
+    }
+
+    #[test]
+    fn cache_boundary_protects_gemini_contents_from_prune_but_not_later_dedup() {
+        let mut root = json!({
+            "contents": [
+                gemini_result("shell", json!({"result": CARGO})),
+                gemini_result("shell", json!({"result": CARGO})),
+                gemini_result("shell", json!({"result": CARGO})),
+                gemini_result("shell", json!({"result": CARGO}))
+            ]
+        });
+        // The first two contents are inside the cached prefix and stay intact.
+        assert_eq!(prune_gemini(&mut root, &enabled(), 2), 1);
+        assert_eq!(
+            root["contents"][0]["parts"][0]["functionResponse"]["response"]["result"],
+            CARGO
+        );
+        assert_eq!(
+            root["contents"][1]["parts"][0]["functionResponse"]["response"]["result"],
+            CARGO
+        );
+        assert!(
+            root["contents"][2]["parts"][0]["functionResponse"]["response"]["result"]
+                .as_str()
+                .unwrap()
+                .starts_with("[tokpress:")
+        );
+        assert_eq!(
+            root["contents"][3]["parts"][0]["functionResponse"]["response"]["result"],
+            CARGO
+        );
+
+        let mut reads = json!({
+            "contents": [
+                gemini_call("read_file", "src/lib.rs"),
+                gemini_result("read_file", json!(READ)),
+                {"role": "model", "parts": [{"text": "again"}]},
+                gemini_call("read_file", "src/lib.rs"),
+                gemini_result("read_file", json!(READ))
+            ]
+        });
+        assert_eq!(dedup_gemini(&mut reads, &enabled(), 2), 1);
+        assert_eq!(
+            reads["contents"][1]["parts"][0]["functionResponse"]["response"],
+            READ
+        );
+        assert!(
+            reads["contents"][4]["parts"][0]["functionResponse"]["response"]
+                .as_str()
+                .unwrap()
+                .contains("already read above at message 2")
+        );
     }
 }
