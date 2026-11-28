@@ -35,6 +35,7 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 - [x] M24 Layer 1 extension: CMake, Ninja/Meson and MSVC native C/C++ build logs via `--kind native` (transient progress removed, compiler/linker diagnostics and summaries preserved)
 - [x] M25 Layer 1 extension: Vite/webpack/Next.js/Rollup/Astro/Nuxt/Parcel frontend build logs via `--kind frontend` (transient progress removed, bundler errors, source locations and summaries preserved)
 - [x] M26 Layer 1 extension: Bundler/RSpec/RuboCop/Rake Ruby toolchain logs via `--kind ruby` (transient progress removed, failures, offenses, backtraces and summaries preserved)
+- [x] M27 Layer 1 extension: SwiftPM / Xcode build and test logs via `--kind swift` (compile-step, package-fetch, xcodebuild step and XCTest progress removed; compiler errors, failing cases, file:line locations and summaries preserved)
 
 ## Upcoming milestones (M7–M11)
 
@@ -779,6 +780,54 @@ Acceptance (all met):
   The expanded 57-fixture corpus measures **15,786 → 9,997 estimated tokens (−36.7%)** and
   **62,894 → 39,872 bytes (−36.6%)**.
 
+
+### M27 — Layer 1 extension: SwiftPM and Xcode build/test logs
+
+Follow-up to M1's generic log compressor and M12/M20–M26's tool-specific layers. A
+cold `swift build` or `xcodebuild` is mostly a compile-step row per source, a
+resolution row per package and a `started`/`passed` row per XCTest case even when
+the build or test run fails. This milestone removes only that progress.
+
+Acceptance (all met):
+
+- `tokpress trim` auto-detects SwiftPM (`swift build`, `swift test`) and Xcode
+  (`xcodebuild`) output and `--kind swift` forces the compressor (also accepted in
+  `[trim] kind`, `TOKPRESS_KIND` and `stats --kind`). Detection needs a real
+  Swift/Xcode marker plus at least two removable progress lines, so an application
+  log that merely mentions Swift stays generic.
+- Only transient progress is removed: `[n/m] Compiling/Emitting/Linking/...`
+  counters, package fetch/clone/version-resolution chatter, `Building for ...`,
+  xcodebuild step banners (`Check dependencies`, `CreateBuildDirectory`,
+  `CompileSwiftSources`, `CompileAssetCatalog`, `ProcessInfoPlistFile`, ...), and
+  XCTest `started`/`passed` and Swift Testing green-check rows. Removed lines
+  become one counted `[tokpress: N swift progress line(s) omitted]` marker at the
+  top. The `The following build commands failed:` block is kept verbatim.
+- Every diagnostic and result survives verbatim: Swift compiler errors, warnings
+  and notes with `file.swift:line:column` locations and source/caret excerpts,
+  `=== BUILD TARGET ... ===`, `** BUILD FAILED **` / `** BUILD SUCCEEDED **`,
+  failing XCTest cases with their assertion and `file:line`, `Executed N tests,
+  with M failures ...` summaries, `Build complete!` and the package-resolution
+  result. A traceback embedded in a build step gets the existing stack-frame
+  cleanup.
+- The lossy step is on by default and independently configurable with
+  `--no-drop-swift-progress`, `TOKPRESS_DROP_SWIFT_PROGRESS=false` and
+  `[trim] drop_swift_progress = false`, with CLI > env > config > default
+  precedence. With the step off, fixtures are passed through byte for byte; the
+  never-grow guard applies in both modes.
+- Unit, CLI, proxy and benchmark tests use project-written fixtures
+  (`swift_build_success.txt`, `swift_build_failure.txt`, `xcodebuild_failure.txt`,
+  `swift_test_failure.txt`) and prove errors, warnings, failing cases, messages,
+  `file:line` locations, carets, failed-command lists and summaries survive while
+  progress goes. Proxy tests cover an OpenAI tool message (Swift compiler failure)
+  and an Anthropic `tool_result` (xcodebuild failure), with fake keys forwarded
+  untouched and absent from logs/store. Measured with the real pipeline: SwiftPM
+  success **326 → 67 estimated tokens (−79.4%)** and **1,303 → 268 bytes (−79.4%)**;
+  SwiftPM failure **159 → 92 (−42.1%)** and **634 → 368 bytes (−42.0%)**;
+  xcodebuild failure **298 → 194 (−34.9%)** and **1,189 → 773 bytes (−35.0%)**;
+  XCTest failure **232 → 116 (−50.0%)** and **928 → 462 bytes (−50.2%)**. The
+  expanded 61-fixture corpus measures **16,801 → 10,466 estimated tokens (−37.7%)**
+  and **66,948 → 41,743 bytes (−37.6%)**.
+
 ## Owner review follow-ups (requested 2026-11-26, completed 2026-11-27)
 - [x] Auto-detection validates JSON before selecting JSON, keeps cargo/test output with embedded
   snapshot diffs on the cargo compressor, and only auto-selects diff for input that starts as a
@@ -802,6 +851,7 @@ Acceptance (all met):
   Entries retain their recorded Unix timestamp; exports contain only labels, sizes and counts.
 
 ## Log
+- 2026-11-28: **M27 complete — SwiftPM / Xcode build and test logs via `--kind swift`.** All numbered milestones through M26 were already ticked, so this completes the next coherent layer-1 chunk: Swift/iOS tool output is common in agent tool results and a cold `swift build` or `xcodebuild` is mostly compile-step, package-resolution and XCTest progress even when it fails. Added the `swift` compressor and `--kind swift` (also `[trim] kind`, `TOKPRESS_KIND` and `stats --kind`). Only `[n/m]` compile counters, package fetch/version chatter, `Building for ...`, xcodebuild step banners and XCTest started/passed rows are counted and removed with one marker at the top; the `The following build commands failed:` block is always kept. Kept verbatim: Swift compiler errors/warnings/notes with `file.swift:line:column` locations and caret excerpts, `=== BUILD TARGET ... ===`, `** BUILD FAILED **`, failing XCTest cases with assertions and `file:line`, `Executed N tests, with M failures` summaries and `Build complete!`. Detection needs a real Swift/Xcode marker plus two progress lines, so an application log that merely mentions Swift is not reclassified. The step is on by default and independently configurable with `--no-drop-swift-progress`, `TOKPRESS_DROP_SWIFT_PROGRESS` and `[trim] drop_swift_progress = false`; never-grow still applies. Added four project-written fixtures, 8 compressor unit tests, 1 detection/negative test, 1 CLI parse test, 1 config test, 4 CLI integration tests, 2 loopback proxy tests and 4 benchmark cases with survival assertions in both `bench.rs` files. Measured with the real pipeline: SwiftPM success **326 → 67 estimated tokens (−79.4%)** and **1,303 → 268 bytes (−79.4%)**; SwiftPM failure **159 → 92 (−42.1%)** and **634 → 368 bytes (−42.0%)**; xcodebuild failure **298 → 194 (−34.9%)** and **1,189 → 773 bytes (−35.0%)**; XCTest failure **232 → 116 (−50.0%)** and **928 → 462 bytes (−50.2%)**. The expanded 61-fixture corpus measures **16,801 → 10,466 estimated tokens (−37.7%)** and **66,948 → 41,743 bytes (−37.6%)**. README, `config.example.toml`, help and env docs are in sync. Suite now has **613 Rust tests** (447 unit, 2 benchmark, 66 CLI, 20 packaging, 41 proxy, 11 release, 8 setup, 1 smoke, 5 transparent, 11 wrap, 1 doctest) plus 16 Python SDK tests. `cargo fmt --all`, `cargo build --workspace`, `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings` are green; tests use project-written fixtures, loopback mocks and fake keys only, and no secrets appear in output, logs or the stats store. Next: no numbered milestone remains open; further work needs explicit owner approval.
 - 2026-11-28: **M26 complete — Bundler/RSpec/RuboCop/Rake Ruby toolchain logs via `--kind ruby`.** All numbered milestones were already ticked, so this completes the next coherent layer-1 chunk: Ruby tool output is common in agent tool results and a cold install/test/lint run is mostly a progress line per gem, example or inspected file even when it fails. Added the `ruby` compressor and `--kind ruby` (also `[trim] kind`, `TOKPRESS_KIND` and `stats --kind`). Only per-gem `Fetching`/`Installing`/`Using` rows, the resolution banner, RSpec/RuboCop dot runs and `Finished in ...` timing, `Inspecting N files` and Rake `** Invoke`/`** Execute` rows are removed with one counted marker at the top. Kept verbatim: Bundler resolution errors and `Bundle complete!`, every RSpec `Failures:`/`Failure/Error:`/`Failed examples:` entry with failing examples and `# ./spec/...:line:in` frames, RuboCop `path.rb:L:C: C/W/E` offense headers with message/source/caret and `files inspected` summaries, and Rake `rake aborted!`, exceptions, `file:line` frames and `Tasks: TOP =>` summaries. Added Ruby backtrace protection to `util::is_stack_frame_line` so those frames also survive repeat collapse and layer-2 pruning. Detection needs a real Ruby tool marker plus two progress lines, so an application log that merely mentions RSpec or Bundler is not reclassified. The step is on by default and independently configurable with `--no-drop-ruby-progress`, `TOKPRESS_DROP_RUBY_PROGRESS` and `[trim] drop_ruby_progress = false`; never-grow still applies. Added five project-written fixtures, 9 compressor unit tests, 1 detection/negative test, 1 CLI parse test, 1 config test, 4 CLI integration tests, 2 loopback proxy tests and 5 benchmark cases with survival assertions in both `bench.rs` files. Measured with the real pipeline: Bundler success **229 → 45 estimated tokens (−80.3%)** and **914 → 178 bytes (−80.5%)**; Bundler failure **102 → 68 (−33.3%)** and **406 → 270 bytes (−33.5%)**; RSpec **245 → 220 (−10.2%)** and **978 → 878 bytes (−10.2%)**; RuboCop **97 → 91 (−6.2%)** and **387 → 362 bytes (−6.5%)**; Rake **105 → 86 (−18.1%)** and **420 → 343 bytes (−18.3%)**. The RuboCop fixture honestly reports a small saving because its two progress lines are shorter than the counted marker. The expanded 57-fixture corpus measures **15,786 → 9,997 estimated tokens (−36.7%)** and **62,894 → 39,872 bytes (−36.6%)**. Help, README (layers, examples, defaults, env table, kind list, status, measured table), `config.example.toml` and this ROADMAP are in sync. Suite now has **596 Rust tests** (436 unit, 2 benchmark, 62 CLI, 20 packaging, 39 proxy, 11 release, 8 setup, 1 smoke, 5 transparent, 11 wrap, 1 doctest) plus 16 Python SDK tests. `cargo fmt --all`, `cargo build --workspace`, `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings` and `sh scripts/test-all.sh` are green; tests use project-written fixtures, loopback mocks and fake keys only, and no credential appears in output, logs or the stats store. Next: no numbered milestone remains open; further work needs explicit owner approval.
 - 2026-11-28: **M25 complete — frontend bundler build logs (Vite, webpack, Next.js, Rollup, Astro, Nuxt, Parcel).** All numbered milestones were already ticked, so this completes the next coherent layer-1 chunk: the frontend compressor existed but had no milestone entry, no benchmark cases or measured numbers, no docs, and advertised Astro/Nuxt/Parcel support without fixtures. Added project-written `astro_build_failure.txt`, `nuxt_build_success.txt` and `parcel_build_failure.txt`, plus unit tests for all three (progress gone, failing page/source location/`file:line`/caret/error/summary kept, byte-identical with the step off), CLI coverage for auto-detection and all eight fixtures, `TOKPRESS_KIND=frontend` and `stats --kind frontend`, an Anthropic `tool_result` proxy test for Astro alongside the existing OpenAI/Vite proxy test, and frontend benchmark cases plus survival assertions in both `bench.rs` files. Help, README (layers, examples, defaults, env table, kind list, status), `config.example.toml` and this ROADMAP are in sync. Measured with the real pipeline: webpack **315 → 140 estimated tokens (−55.6%)** and **1,257 → 560 bytes (−55.4%)**; Vite success **99 → 81 (−18.2%)** and **389 → 316 bytes (−18.8%)**; Vite failure **258 → 239 (−7.4%)** and **1,030 → 955 bytes (−7.3%)**; Next.js **179 → 120 (−33.0%)** and **710 → 475 bytes (−33.1%)**; Rollup **129 → 128 (−0.8%)** and **514 → 509 bytes (−1.0%)**; Astro **139 → 110 (−20.9%)** and **552 → 435 bytes (−21.2%)**; Nuxt **70 → 33 (−52.9%)** and **271 → 129 bytes (−52.4%)**; Parcel **156 → 136 (−12.8%)** and **622 → 544 bytes (−12.5%)**. The expanded 52-fixture corpus measures **15,008 → 9,487 estimated tokens (−36.8%)** and **59,789 → 37,841 bytes (−36.7%)**. Suite now has **578 Rust tests** (424 unit, 2 benchmark, 58 CLI, 20 packaging, 37 proxy, 11 release, 8 setup, 1 smoke, 5 transparent, 11 wrap, 1 doctest) plus 16 Python SDK tests. `cargo fmt --all --check`, `cargo build --workspace`, `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings` are green; fixtures, loopback mocks and fake keys only, with no credentials in logs, output or the stats store. Next: no numbered milestone remains open; further work needs explicit owner approval.
 - 2026-11-28: **Verification fix: green fmt/clippy after the frontend extension.** Two
@@ -1619,10 +1669,11 @@ Acceptance (all met):
     `cargo clippy --workspace --all-targets -- -D warnings`.
 
 ## Next
-- All numbered milestones (M0–M26) and the requested layer-1 extensions (test runners, search
+- All numbered milestones (M0–M27) and the requested layer-1 extensions (test runners, search
   results, package installers, container logs, compiler/linter diagnostics, multi-language
-  stack traces, JVM/native/frontend builds and Ruby toolchains) are complete, including M19's
-  opt-in Gemini layer-2 pruning/dedup, M20's diagnostics compressor and M26's `ruby` compressor.
+  stack traces, JVM/native/frontend builds, Ruby toolchains and SwiftPM/Xcode builds) are
+  complete, including M19's opt-in Gemini layer-2 pruning/dedup, M20's diagnostics compressor,
+  M26's `ruby` compressor and M27's `swift` compressor.
   Future work should be explicitly requested by the owner; do not start new unnumbered
   follow-up work on your own.
 - The M1 exact-tokenizer candidate landed as M16: `tokpress count` can call a local exact-tokenizer
@@ -1637,7 +1688,7 @@ Acceptance (all met):
   archives/checksums, and publish npm/crates.io only when the optional tokens exist.
 - Keep `sh scripts/test-all.sh`, the full suite, the measured-savings floors in
   `tests/bench.rs` (including the container, compiler/linter diagnostics,
-  Go/JVM/Node/.NET stack-trace and Ruby toolchain fixtures), the
+  Go/JVM/Node/.NET stack-trace, Ruby toolchain and Swift/Xcode fixtures), the
   secret-free stats assertions and the release-policy tests green. Re-run
   `cargo run --release --example bench` after any compressor change and update the measured
   numbers in README/ROADMAP with the real output.

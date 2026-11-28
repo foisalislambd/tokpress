@@ -52,6 +52,10 @@ const BUNDLE_FAILURE: &str = include_str!("fixtures/bundle_install_failure.txt")
 const RSPEC: &str = include_str!("fixtures/rspec_output.txt");
 const RUBOCOP: &str = include_str!("fixtures/rubocop_output.txt");
 const RAKE_FAILURE: &str = include_str!("fixtures/rake_failure.txt");
+const SWIFT_SUCCESS: &str = include_str!("fixtures/swift_build_success.txt");
+const SWIFT_FAILURE: &str = include_str!("fixtures/swift_build_failure.txt");
+const XCODE_FAILURE: &str = include_str!("fixtures/xcodebuild_failure.txt");
+const SWIFT_TEST: &str = include_str!("fixtures/swift_test_failure.txt");
 const TERRAFORM_PLAN: &str = include_str!("fixtures/terraform_plan_output.txt");
 const TERRAFORM_FAILURE: &str = include_str!("fixtures/terraform_plan_failure.txt");
 const TERRAFORM_APPLY: &str = include_str!("fixtures/terraform_apply_output.txt");
@@ -1198,6 +1202,176 @@ fn ruby_progress_switch_honours_config_file() {
     );
     assert!(cli_wins.status.success());
     assert!(stdout(&cli_wins).contains("ruby progress line(s) omitted"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn swift_and_xcode_logs_are_compressed_and_keep_diagnostics_and_summaries() {
+    for (name, fixture) in [
+        ("swift-success", SWIFT_SUCCESS),
+        ("swift-failure", SWIFT_FAILURE),
+        ("xcode-failure", XCODE_FAILURE),
+        ("swift-test", SWIFT_TEST),
+    ] {
+        let out = run(&["trim", "--stats"], fixture.as_bytes());
+        assert!(out.status.success(), "{name}");
+        let text = stdout(&out);
+        assert!(
+            stderr(&out).contains("kind=swift"),
+            "{name}: {}",
+            stderr(&out)
+        );
+        assert!(
+            text.contains("swift progress line(s) omitted"),
+            "{name}: {text}"
+        );
+        assert!(text.len() < fixture.len(), "{name} must be smaller");
+    }
+
+    let success = stdout(&run(&["trim", "--stats"], SWIFT_SUCCESS.as_bytes()));
+    assert!(!success.contains("Fetching https://github.com/apple/swift-log.git"));
+    assert!(!success.contains("[1/24] Compiling App Models.swift"));
+    assert!(!success.contains("[24/24] Linking App"));
+    assert!(success.contains("Resolved 12 packages in 2.31s"));
+    assert!(success.contains(
+        "Sources/App/API.swift:9:19: warning: variable 'unused' was written to, but never read"
+    ));
+    assert!(success.contains("Build complete! (8.42s)"));
+
+    let failure = stdout(&run(&["trim", "--stats"], SWIFT_FAILURE.as_bytes()));
+    assert!(!failure.contains("[2/9] Compiling App API.swift"));
+    assert!(failure.contains("Sources/App/API.swift:14:9: error: cannot find 'client' in scope"));
+    assert!(failure.contains("    |         ^~~~~~ cannot find 'client' in scope"));
+    assert!(failure.contains("Sources/App/API.swift:14:21: note: did you mean 'self.client'?"));
+    assert!(failure.contains("error: swift build failed"));
+
+    let xcode = stdout(&run(&["trim", "--stats"], XCODE_FAILURE.as_bytes()));
+    assert!(!xcode.contains("Check dependencies"));
+    assert!(!xcode.contains("CreateBuildDirectory "));
+    assert!(xcode.contains("=== BUILD TARGET App OF PROJECT App WITH CONFIGURATION Debug ==="));
+    assert!(xcode.contains("Sources/App/API.swift:14:9: error: cannot find 'client' in scope"));
+    assert!(xcode.contains("** BUILD FAILED **"));
+    assert!(xcode.contains("The following build commands failed:"));
+    assert!(xcode.contains("CompileSwift normal arm64 (in target 'App' from project 'App')"));
+    assert!(xcode.contains("(1 failure)"));
+
+    let tests = stdout(&run(&["trim", "--stats"], SWIFT_TEST.as_bytes()));
+    assert!(!tests.contains("testAcceptsValidEmail]' passed (0.002 seconds)."));
+    assert!(tests.contains(
+        "Test Case '-[AppTests.UserTests testRejectsBlankEmail]' failed (0.011 seconds)."
+    ));
+    assert!(tests.contains("Tests/AppTests/UserTests.swift:42: error:"));
+    assert!(tests.contains("XCTAssertEqual failed"));
+    assert!(tests.contains("Executed 3 tests, with 1 failure (1 unexpected)"));
+}
+
+#[test]
+fn swift_kind_and_stats_kind_are_selectable_from_environment() {
+    let dir = temp_dir("swift-env-stats");
+    let store = dir.join("stats.jsonl");
+    let store_text = store.display().to_string();
+    let env = [
+        ("TOKPRESS_KIND", "swift"),
+        ("TOKPRESS_STATS_PATH", store_text.as_str()),
+    ];
+
+    let out = run_with(
+        &["trim", "--stats", "--record"],
+        SWIFT_TEST.as_bytes(),
+        &env,
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.contains("swift progress line(s) omitted"));
+    assert!(text.contains(
+        "Test Case '-[AppTests.UserTests testRejectsBlankEmail]' failed (0.011 seconds)."
+    ));
+    assert!(text.contains("UserTests.swift:42: error:"));
+    assert!(stderr(&out).contains("kind=swift"), "{}", stderr(&out));
+
+    let filtered = run_with(
+        &["stats", "--json", "--source", "trim", "--kind", "swift"],
+        b"",
+        &env,
+    );
+    assert!(filtered.status.success(), "{}", stderr(&filtered));
+    let value: serde_json::Value =
+        serde_json::from_str(stdout(&filtered).trim()).expect("filtered stats JSON");
+    assert_eq!(value["requests"], 1);
+    assert_eq!(value["by_kind"][0]["kind"], "swift");
+    assert_eq!(value["filters"]["kind"], "swift");
+    assert!(value["saved_tokens"].as_u64().unwrap() > 0);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn swift_kind_can_be_forced_and_progress_can_be_kept() {
+    let forced = run(&["trim", "--kind", "swift"], SWIFT_FAILURE.as_bytes());
+    assert!(forced.status.success());
+    assert!(stdout(&forced).contains("swift progress line(s) omitted"));
+    assert!(!stdout(&forced).contains("[2/9] Compiling App API.swift"));
+
+    let kept = run(
+        &["trim", "--kind", "swift", "--no-drop-swift-progress"],
+        SWIFT_FAILURE.as_bytes(),
+    );
+    assert!(kept.status.success());
+    assert_eq!(stdout(&kept), SWIFT_FAILURE);
+
+    let env_kept = run_with(
+        &["trim", "--kind", "swift"],
+        SWIFT_FAILURE.as_bytes(),
+        &[("TOKPRESS_DROP_SWIFT_PROGRESS", "false")],
+    );
+    assert!(env_kept.status.success());
+    assert_eq!(stdout(&env_kept), SWIFT_FAILURE);
+
+    // CLI wins over the environment.
+    let cli_wins = run_with(
+        &["trim", "--kind", "swift", "--drop-swift-progress"],
+        SWIFT_FAILURE.as_bytes(),
+        &[("TOKPRESS_DROP_SWIFT_PROGRESS", "false")],
+    );
+    assert!(cli_wins.status.success());
+    assert!(stdout(&cli_wins).contains("swift progress line(s) omitted"));
+
+    let unknown = run(&["trim", "--kind", "swift"], b"just a plain line\n");
+    assert!(unknown.status.success());
+    assert_eq!(stdout(&unknown), "just a plain line\n");
+
+    // An application log that merely mentions Swift stays generic.
+    let app = b"INFO building with swift\nINFO swift build finished\nINFO server started\n";
+    let log = run(&["trim"], app);
+    assert!(log.status.success());
+    assert_eq!(log.stdout, app);
+}
+
+#[test]
+fn swift_progress_switch_honours_config_file() {
+    let dir = temp_dir("swift-config");
+    let config = dir.join("config.toml");
+    fs::write(
+        &config,
+        "[trim]\nkind = \"swift\"\ndrop_swift_progress = false\n",
+    )
+    .expect("write config");
+    let path = config.display().to_string();
+
+    let from_config = run(
+        &["trim", "--config", path.as_str()],
+        SWIFT_FAILURE.as_bytes(),
+    );
+    assert!(from_config.status.success());
+    assert_eq!(stdout(&from_config), SWIFT_FAILURE);
+
+    let cli_wins = run(
+        &["trim", "--config", path.as_str(), "--drop-swift-progress"],
+        SWIFT_FAILURE.as_bytes(),
+    );
+    assert!(cli_wins.status.success());
+    assert!(stdout(&cli_wins).contains("swift progress line(s) omitted"));
 
     let _ = fs::remove_dir_all(&dir);
 }

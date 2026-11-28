@@ -1,0 +1,18 @@
+Command line invocation:
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -project App.xcodeproj -scheme App -configuration Debug build
+Build settings from command line:
+    SDKROOT = iphoneos17.2
+=== BUILD TARGET App OF PROJECT App WITH CONFIGURATION Debug ===
+Check dependencies
+CreateBuildDirectory /Users/dev/Library/Developer/Xcode/DerivedData/App-abc/Build/Products/Debug-iphoneos
+CompileSwiftSources normal arm64 com.apple.xcode.tools.swift.compiler
+    cd /Users/dev/Projects/App
+    /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc -target arm64-apple-ios17.2 Sources/App/API.swift
+CompileAssetCatalog /Users/dev/Library/Developer/Xcode/DerivedData/App-abc/Build/Products/Debug-iphoneos App/Assets.xcassets
+ProcessInfoPlistFile /Users/dev/Library/Developer/Xcode/DerivedData/App-abc/Build/Products/Debug-iphoneos/App.app/Info.plist App/Info.plist
+Sources/App/API.swift:14:9: error: cannot find 'client' in scope
+** BUILD FAILED **
+The following build commands failed:
+    CompileSwiftSources normal arm64 com.apple.xcode.tools.swift.compiler
+	CompileSwift normal arm64 (in target 'App' from project 'App')
+(1 failure)

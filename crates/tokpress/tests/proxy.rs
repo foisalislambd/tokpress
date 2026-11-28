@@ -22,6 +22,8 @@ const VITE_FAILURE: &str = include_str!("fixtures/vite_build_failure.txt");
 const ASTRO_FAILURE: &str = include_str!("fixtures/astro_build_failure.txt");
 const RSPEC_FAILURE: &str = include_str!("fixtures/rspec_output.txt");
 const RUBOCOP_OFFENSES: &str = include_str!("fixtures/rubocop_output.txt");
+const SWIFT_FAILURE: &str = include_str!("fixtures/swift_build_failure.txt");
+const XCODE_FAILURE: &str = include_str!("fixtures/xcodebuild_failure.txt");
 const TERRAFORM_FAILURE: &str = include_str!("fixtures/terraform_plan_failure.txt");
 const KUBECTL_DESCRIBE: &str = include_str!("fixtures/kubectl_describe_failure.txt");
 const READ: &str = include_str!("fixtures/repeated_file_read.txt");
@@ -1099,6 +1101,160 @@ fn anthropic_ruby_tool_result_is_compressed_and_keeps_offenses_secret_free() {
     let stored = std::fs::read_to_string(&path).expect("stored stats line");
     assert!(!stored.contains(ANTHROPIC_FAKE_KEY));
     assert!(!stored.contains("user_spec.rb"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn swift_tool_output_is_compressed_and_keeps_errors_secret_free() {
+    let dir = std::env::temp_dir().join(format!("tokpress-proxy-swift-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create stats dir");
+    let path = dir.join("stats.jsonl");
+
+    let (mock_address, mock) = spawn_mock(|request, mut stream| {
+        let body: Value = serde_json::from_slice(&request.body).expect("forwarded JSON");
+        let content = body["messages"][2]["content"]
+            .as_str()
+            .expect("tool content is a string");
+        assert!(
+            content.len() < SWIFT_FAILURE.len(),
+            "Swift build must shrink"
+        );
+        assert!(!content.contains("[2/9] Compiling App API.swift"));
+        assert!(!content.contains("Fetching https://github.com/apple/swift-log.git"));
+        assert!(
+            content.contains("Sources/App/API.swift:14:9: error: cannot find 'client' in scope")
+        );
+        assert!(content.contains(" 12 |     let id = request.id"));
+        assert!(content.contains("    |         ^~~~~~ cannot find 'client' in scope"));
+        assert!(content.contains("Sources/App/API.swift:14:21: note: did you mean 'self.client'?"));
+        assert!(content.contains("error: swift build failed"));
+        respond(
+            &mut stream,
+            200,
+            "OK",
+            &[("Content-Type", "application/json")],
+            br#"{"id":"chatcmpl-swift","choices":[]}"#,
+        );
+    });
+
+    let proxy = start_proxy_with_store(
+        format!("http://{mock_address}"),
+        true,
+        true,
+        StatsStore::new(&path),
+    );
+    let body = chat_request(SWIFT_FAILURE, false);
+    let mut client = send_request(
+        proxy.address,
+        "POST",
+        "/v1/chat/completions",
+        &[
+            ("Authorization", "Bearer sk-test-tokpress-not-real"),
+            ("Content-Type", "application/json"),
+        ],
+        body.as_bytes(),
+    );
+    let raw = read_all(&mut client);
+    let (status, _, _) = parse_response(&raw);
+    assert_eq!(status, 200);
+
+    mock.join().expect("mock thread");
+    let logs = proxy.finish().join("\n");
+    assert!(logs.contains("tool output"), "{logs}");
+    assert!(!logs.contains(FAKE_KEY), "{logs}");
+    assert!(!logs.contains("cannot find 'client'"), "{logs}");
+
+    let outcome = wait_for_stats(&path, 1);
+    assert_eq!(outcome.summary.totals.requests, 1);
+    assert_eq!(outcome.summary.totals.tool_outputs, 1);
+    assert!(outcome.summary.totals.before_tokens > outcome.summary.totals.after_tokens);
+    assert!(outcome.summary.totals.saved_bytes() > 0);
+
+    let stored = std::fs::read_to_string(&path).expect("stored stats line");
+    assert!(!stored.contains(FAKE_KEY));
+    assert!(!stored.contains("API.swift"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn anthropic_swift_tool_result_is_compressed_and_keeps_failures_secret_free() {
+    let dir = std::env::temp_dir().join(format!(
+        "tokpress-proxy-swift-anthropic-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create stats dir");
+    let path = dir.join("stats.jsonl");
+
+    let (mock_address, mock) = spawn_mock(|request, mut stream| {
+        assert_eq!(request.path, "/v1/messages");
+        assert_eq!(request.header("x-api-key"), Some(ANTHROPIC_FAKE_KEY));
+        let body: Value = serde_json::from_slice(&request.body).expect("forwarded JSON");
+        let content = body["messages"][2]["content"][0]["content"]
+            .as_str()
+            .expect("tool result content is a string");
+        assert!(
+            content.len() < XCODE_FAILURE.len(),
+            "xcodebuild must shrink"
+        );
+        assert!(!content.contains("Check dependencies"));
+        assert!(!content.contains("CompileAssetCatalog "));
+        assert!(
+            content.contains("=== BUILD TARGET App OF PROJECT App WITH CONFIGURATION Debug ===")
+        );
+        assert!(
+            content.contains("Sources/App/API.swift:14:9: error: cannot find 'client' in scope")
+        );
+        assert!(content.contains("** BUILD FAILED **"));
+        assert!(content.contains("The following build commands failed:"));
+        assert!(content.contains("CompileSwift normal arm64 (in target 'App' from project 'App')"));
+        assert!(content.contains("(1 failure)"));
+        assert_eq!(body["messages"][2]["content"][0]["type"], "tool_result");
+        respond(
+            &mut stream,
+            200,
+            "OK",
+            &[("Content-Type", "application/json")],
+            br#"{"id":"msg_swift","type":"message","role":"assistant","content":[]}"#,
+        );
+    });
+
+    let proxy = start_proxy_with_store(
+        format!("http://{mock_address}"),
+        true,
+        true,
+        StatsStore::new(&path),
+    );
+    let body = anthropic_request(XCODE_FAILURE, false);
+    let mut client = send_request(
+        proxy.address,
+        "POST",
+        "/v1/messages",
+        &[
+            ("Content-Type", "application/json"),
+            ("X-Api-Key", ANTHROPIC_FAKE_KEY),
+            ("Anthropic-Version", "2023-06-01"),
+        ],
+        body.as_bytes(),
+    );
+    let raw = read_all(&mut client);
+    let (status, _, _) = parse_response(&raw);
+    assert_eq!(status, 200);
+
+    mock.join().expect("mock thread");
+    let logs = proxy.finish().join("\n");
+    assert!(logs.contains("tool output"), "{logs}");
+    assert!(!logs.contains(ANTHROPIC_FAKE_KEY), "{logs}");
+    assert!(!logs.contains("BUILD FAILED"), "{logs}");
+
+    let outcome = wait_for_stats(&path, 1);
+    assert_eq!(outcome.summary.totals.tool_outputs, 1);
+    assert!(outcome.summary.totals.before_tokens > outcome.summary.totals.after_tokens);
+    assert!(outcome.summary.totals.saved_bytes() > 0);
+    let stored = std::fs::read_to_string(&path).expect("stored stats line");
+    assert!(!stored.contains(ANTHROPIC_FAKE_KEY));
+    assert!(!stored.contains("API.swift"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

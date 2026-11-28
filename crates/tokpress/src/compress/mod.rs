@@ -13,9 +13,9 @@
 //!    MSVC), Terraform / OpenTofu init/plan/apply logs, kubectl
 //!    rollout/apply/describe/port-forward logs, JavaScript/TypeScript bundler
 //!    logs (webpack, Vite, Next.js, Rollup, Astro, Nuxt, Parcel), Ruby toolchain
-//!    logs (Bundler, RSpec, RuboCop, Rake), TypeScript / ESLint / Ruff / mypy
-//!    diagnostics and stack traces from Rust, Python, Go, the JVM, Node.js and
-//!    .NET are recognised.
+//!    logs (Bundler, RSpec, RuboCop, Rake), SwiftPM / Xcode build and test logs,
+//!    TypeScript / ESLint / Ruff / mypy diagnostics and stack traces from Rust,
+//!    Python, Go, the JVM, Node.js and .NET are recognised.
 //! 3. If the result is not smaller (by both estimated tokens and bytes) than
 //!    the input, the original text is returned unchanged. Compression must
 //!    never grow a request.
@@ -35,6 +35,7 @@ mod native;
 mod ruby;
 mod search;
 mod stacktrace;
+mod swift;
 mod terraform;
 mod test;
 mod util;
@@ -77,6 +78,8 @@ pub enum Kind {
     Frontend,
     /// Ruby toolchain logs (Bundler, RSpec, RuboCop, Rake).
     Ruby,
+    /// SwiftPM, xcodebuild and XCTest build/test logs.
+    Swift,
     /// TypeScript, ESLint, Ruff and mypy diagnostics.
     Diagnostics,
     /// Anything else: generic log cleanup.
@@ -102,6 +105,7 @@ impl Kind {
             "kubernetes" => Some(Self::Kubernetes),
             "frontend" => Some(Self::Frontend),
             "ruby" => Some(Self::Ruby),
+            "swift" => Some(Self::Swift),
             "diagnostics" => Some(Self::Diagnostics),
             "log" => Some(Self::Log),
             _ => None,
@@ -126,6 +130,7 @@ impl Kind {
             Self::Kubernetes => "kubernetes",
             Self::Frontend => "frontend",
             Self::Ruby => "ruby",
+            Self::Swift => "swift",
             Self::Diagnostics => "diagnostics",
             Self::Log => "log",
         }
@@ -160,6 +165,8 @@ pub struct Options {
     pub drop_frontend_progress: bool,
     /// Omit transient Bundler/RSpec/RuboCop/Rake progress (default: `true`).
     pub drop_ruby_progress: bool,
+    /// Omit transient SwiftPM/xcodebuild/XCTest progress (default: `true`).
+    pub drop_swift_progress: bool,
     /// Omit source excerpts from compiler/linter diagnostics (default: `true`).
     pub drop_diagnostic_context: bool,
     /// Collapse consecutive repeated lines with a count (default: `true`).
@@ -182,6 +189,7 @@ impl Default for Options {
             drop_kubernetes_progress: true,
             drop_frontend_progress: true,
             drop_ruby_progress: true,
+            drop_swift_progress: true,
             drop_diagnostic_context: true,
             collapse_repeats: true,
             chars_per_token: tokens::DEFAULT_CHARS_PER_TOKEN,
@@ -228,6 +236,7 @@ pub fn compress(input: &str, options: &Options) -> Outcome {
         Kind::Kubernetes => kubernetes::compress_with_options(&prepared, options),
         Kind::Frontend => frontend::compress_with_options(&prepared, options),
         Kind::Ruby => ruby::compress_with_options(&prepared, options),
+        Kind::Swift => swift::compress_with_options(&prepared, options),
         Kind::Diagnostics => diagnostics::compress_with_options(&prepared, options),
         Kind::Log => log::compress_with_options(&prepared, options),
         Kind::Auto => unreachable!("auto detection always resolves to a concrete kind"),
@@ -300,6 +309,12 @@ pub fn detect(input: &str) -> Kind {
         // the gem/example/inspection progress around them is what should go
         // first. The Ruby compressor keeps every failure and file:line intact.
         Kind::Ruby
+    } else if swift::looks_like(input) {
+        // SwiftPM/xcodebuild output can embed compiler diagnostics, test rows
+        // and a traceback, but the compile-step and XCTest progress around them
+        // is what should go first. The Swift compressor keeps every error,
+        // failing case, `file:line` location and build summary verbatim.
+        Kind::Swift
     } else if cargo::looks_like(input) {
         Kind::Cargo
     } else if test::looks_like(input) {
@@ -339,6 +354,7 @@ mod tests {
             "kubernetes",
             "frontend",
             "ruby",
+            "swift",
             "diagnostics",
             "log",
         ] {
@@ -564,6 +580,22 @@ mod tests {
     }
 
     #[test]
+    fn swift_and_xcode_logs_are_detected_before_generic_logs_and_traces() {
+        for fixture in [
+            include_str!("../../tests/fixtures/swift_build_success.txt"),
+            include_str!("../../tests/fixtures/swift_build_failure.txt"),
+            include_str!("../../tests/fixtures/xcodebuild_failure.txt"),
+            include_str!("../../tests/fixtures/swift_test_failure.txt"),
+        ] {
+            assert_eq!(detect(fixture), Kind::Swift);
+        }
+        assert_eq!(
+            detect("INFO building with swift\nINFO swift build finished\nINFO server started\n"),
+            Kind::Log
+        );
+    }
+
+    #[test]
     fn cargo_output_with_an_embedded_diff_stays_cargo() {
         let input = "\
 running 1 test
@@ -641,6 +673,10 @@ diff --git a/results.txt b/results.txt
             (
                 Kind::Ruby,
                 include_str!("../../tests/fixtures/rspec_output.txt"),
+            ),
+            (
+                Kind::Swift,
+                include_str!("../../tests/fixtures/swift_build_failure.txt"),
             ),
             (
                 Kind::Diagnostics,

@@ -154,6 +154,22 @@ const CASES: &[Case] = &[
         text: include_str!("../tests/fixtures/rake_failure.txt"),
     },
     Case {
+        name: "swift_build_success.txt",
+        text: include_str!("../tests/fixtures/swift_build_success.txt"),
+    },
+    Case {
+        name: "swift_build_failure.txt",
+        text: include_str!("../tests/fixtures/swift_build_failure.txt"),
+    },
+    Case {
+        name: "xcodebuild_failure.txt",
+        text: include_str!("../tests/fixtures/xcodebuild_failure.txt"),
+    },
+    Case {
+        name: "swift_test_failure.txt",
+        text: include_str!("../tests/fixtures/swift_test_failure.txt"),
+    },
+    Case {
         name: "terraform_init_output.txt",
         text: include_str!("../tests/fixtures/terraform_init_output.txt"),
     },

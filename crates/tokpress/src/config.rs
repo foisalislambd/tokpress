@@ -76,6 +76,7 @@ pub struct TrimConfig {
     pub drop_kubernetes_progress: bool,
     pub drop_frontend_progress: bool,
     pub drop_ruby_progress: bool,
+    pub drop_swift_progress: bool,
     pub drop_diagnostic_context: bool,
     pub collapse_repeats: bool,
 }
@@ -94,6 +95,7 @@ impl TrimConfig {
             drop_kubernetes_progress: self.drop_kubernetes_progress,
             drop_frontend_progress: self.drop_frontend_progress,
             drop_ruby_progress: self.drop_ruby_progress,
+            drop_swift_progress: self.drop_swift_progress,
             drop_diagnostic_context: self.drop_diagnostic_context,
             collapse_repeats: self.collapse_repeats,
             chars_per_token: tokens::DEFAULT_CHARS_PER_TOKEN,
@@ -115,6 +117,7 @@ impl Default for TrimConfig {
             drop_kubernetes_progress: options.drop_kubernetes_progress,
             drop_frontend_progress: options.drop_frontend_progress,
             drop_ruby_progress: options.drop_ruby_progress,
+            drop_swift_progress: options.drop_swift_progress,
             drop_diagnostic_context: options.drop_diagnostic_context,
             collapse_repeats: options.collapse_repeats,
         }
@@ -276,7 +279,7 @@ fn apply(
             let value = string_value(raw, line)?;
             config.trim.kind = Kind::parse(&value).ok_or_else(|| {
                 format!(
-                    "line {line}: invalid trim.kind `{value}` (expected auto, cargo, test, search, install, container, build, native, terraform, kubernetes, frontend, ruby, diagnostics, diff, json, stacktrace or log)"
+                    "line {line}: invalid trim.kind `{value}` (expected auto, cargo, test, search, install, container, build, native, terraform, kubernetes, frontend, ruby, swift, diagnostics, diff, json, stacktrace or log)"
                 )
             })?;
         }
@@ -297,6 +300,7 @@ fn apply(
             config.trim.drop_frontend_progress = bool_value(raw, line)?
         }
         ("trim", "drop_ruby_progress") => config.trim.drop_ruby_progress = bool_value(raw, line)?,
+        ("trim", "drop_swift_progress") => config.trim.drop_swift_progress = bool_value(raw, line)?,
         ("trim", "drop_diagnostic_context") => {
             config.trim.drop_diagnostic_context = bool_value(raw, line)?
         }
@@ -879,6 +883,7 @@ drop_terraform_progress = false
 drop_kubernetes_progress = false
 drop_frontend_progress = false
 drop_ruby_progress = false
+drop_swift_progress = false
 drop_diagnostic_context = false
 collapse_repeats = false
 
@@ -922,6 +927,7 @@ path = "~/tokpress-stats.jsonl"
         assert!(!config.trim.drop_kubernetes_progress);
         assert!(!config.trim.drop_frontend_progress);
         assert!(!config.trim.drop_ruby_progress);
+        assert!(!config.trim.drop_swift_progress);
         assert!(!config.trim.drop_diagnostic_context);
         assert!(!config.trim.collapse_repeats);
 
@@ -1087,6 +1093,14 @@ path = "~/tokpress-stats.jsonl"
         assert_eq!(config.trim.kind, Kind::Ruby);
         assert_eq!(config.trim.options().kind, Kind::Ruby);
         assert!(!config.trim.options().drop_ruby_progress);
+    }
+
+    #[test]
+    fn accepts_the_swift_kind_and_progress_switch() {
+        let config = parse("[trim]\nkind = \"swift\"\ndrop_swift_progress = false\n").unwrap();
+        assert_eq!(config.trim.kind, Kind::Swift);
+        assert_eq!(config.trim.options().kind, Kind::Swift);
+        assert!(!config.trim.options().drop_swift_progress);
     }
 
     #[test]

@@ -1,0 +1,14 @@
+Building for debugging...
+[1/14] Compiling App Models.swift
+[2/14] Compiling AppTests UserTests.swift
+Build complete! (2.61s)
+Test Suite 'All tests' started at 2026-11-28 10:12:33.123.
+Test Case '-[AppTests.UserTests testAcceptsValidEmail]' started.
+Test Case '-[AppTests.UserTests testAcceptsValidEmail]' passed (0.002 seconds).
+Test Case '-[AppTests.UserTests testRejectsBlankEmail]' started.
+Test Case '-[AppTests.UserTests testRejectsBlankEmail]' failed (0.011 seconds).
+/Users/dev/Projects/App/Tests/AppTests/UserTests.swift:42: error: AppTests.UserTests.testRejectsBlankEmail : XCTAssertEqual failed: ("valid@example.com") is not equal to ("") -
+Test Case '-[AppTests.UserTests testHandlesTimeout]' started.
+Test Case '-[AppTests.UserTests testHandlesTimeout]' passed (0.003 seconds).
+Test Suite 'AppTests.xctest' failed at 2026-11-28 10:12:33.456.
+Executed 3 tests, with 1 failure (1 unexpected) in 0.016 (0.045) seconds
