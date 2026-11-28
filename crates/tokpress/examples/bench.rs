@@ -102,6 +102,38 @@ const CASES: &[Case] = &[
         text: include_str!("../tests/fixtures/msvc_build_failure.txt"),
     },
     Case {
+        name: "webpack_build_success.txt",
+        text: include_str!("../tests/fixtures/webpack_build_success.txt"),
+    },
+    Case {
+        name: "vite_build_success.txt",
+        text: include_str!("../tests/fixtures/vite_build_success.txt"),
+    },
+    Case {
+        name: "vite_build_failure.txt",
+        text: include_str!("../tests/fixtures/vite_build_failure.txt"),
+    },
+    Case {
+        name: "nextjs_build_failure.txt",
+        text: include_str!("../tests/fixtures/nextjs_build_failure.txt"),
+    },
+    Case {
+        name: "rollup_build_failure.txt",
+        text: include_str!("../tests/fixtures/rollup_build_failure.txt"),
+    },
+    Case {
+        name: "astro_build_failure.txt",
+        text: include_str!("../tests/fixtures/astro_build_failure.txt"),
+    },
+    Case {
+        name: "nuxt_build_success.txt",
+        text: include_str!("../tests/fixtures/nuxt_build_success.txt"),
+    },
+    Case {
+        name: "parcel_build_failure.txt",
+        text: include_str!("../tests/fixtures/parcel_build_failure.txt"),
+    },
+    Case {
         name: "terraform_init_output.txt",
         text: include_str!("../tests/fixtures/terraform_init_output.txt"),
     },

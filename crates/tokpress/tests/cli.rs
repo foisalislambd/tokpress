@@ -44,6 +44,9 @@ const VITE_SUCCESS: &str = include_str!("fixtures/vite_build_success.txt");
 const VITE_FAILURE: &str = include_str!("fixtures/vite_build_failure.txt");
 const NEXTJS_FAILURE: &str = include_str!("fixtures/nextjs_build_failure.txt");
 const ROLLUP_FAILURE: &str = include_str!("fixtures/rollup_build_failure.txt");
+const ASTRO_FAILURE: &str = include_str!("fixtures/astro_build_failure.txt");
+const NUXT_SUCCESS: &str = include_str!("fixtures/nuxt_build_success.txt");
+const PARCEL_FAILURE: &str = include_str!("fixtures/parcel_build_failure.txt");
 const TERRAFORM_PLAN: &str = include_str!("fixtures/terraform_plan_output.txt");
 const TERRAFORM_FAILURE: &str = include_str!("fixtures/terraform_plan_failure.txt");
 const TERRAFORM_APPLY: &str = include_str!("fixtures/terraform_apply_output.txt");
@@ -815,6 +818,9 @@ fn frontend_build_logs_are_compressed_and_keep_diagnostics_and_summaries() {
         ("vite-failure", VITE_FAILURE),
         ("nextjs-failure", NEXTJS_FAILURE),
         ("rollup-failure", ROLLUP_FAILURE),
+        ("astro-failure", ASTRO_FAILURE),
+        ("nuxt-success", NUXT_SUCCESS),
+        ("parcel-failure", PARCEL_FAILURE),
     ] {
         let out = run(&["trim", "--stats"], fixture.as_bytes());
         assert!(out.status.success(), "{name}");
@@ -881,6 +887,62 @@ fn frontend_build_logs_are_compressed_and_keep_diagnostics_and_summaries() {
     assert!(text.contains("(!) Circular dependency"));
     assert!(text.contains("src/store/user.js -> src/store/index.js -> src/store/user.js"));
     assert!(text.contains("[!] Error: Could not resolve './missing' from src/main.js"));
+
+    let astro = run(&["trim", "--stats"], ASTRO_FAILURE.as_bytes());
+    let text = stdout(&astro);
+    assert!(text.contains("✘ Failed to generate page /blog/hello"));
+    assert!(text.contains("file: /home/dev/app/src/pages/blog/[slug].astro:8:12"));
+    assert!(text.contains("Error: Cannot read properties of undefined"));
+
+    let nuxt = run(&["trim", "--stats"], NUXT_SUCCESS.as_bytes());
+    let text = stdout(&nuxt);
+    assert!(!text.contains("ℹ Building client"));
+    assert!(text.contains("✔ Client built in 3214 ms"));
+    assert!(text.contains("✨ Build complete!"));
+
+    let parcel = run(&["trim", "--stats"], PARCEL_FAILURE.as_bytes());
+    let text = stdout(&parcel);
+    assert!(text.contains("@parcel/core: Failed to resolve 'missing-package'"));
+    assert!(text.contains("/home/dev/app/src/index.tsx:12:18"));
+    assert!(text.contains("Error: Cannot resolve dependency 'missing-package'"));
+}
+
+#[test]
+fn frontend_kind_and_stats_kind_are_selectable_from_environment() {
+    let dir = temp_dir("frontend-env-stats");
+    let store = dir.join("stats.jsonl");
+    let store_text = store.display().to_string();
+    let env = [
+        ("TOKPRESS_KIND", "frontend"),
+        ("TOKPRESS_STATS_PATH", store_text.as_str()),
+    ];
+
+    let out = run_with(
+        &["trim", "--stats", "--record"],
+        VITE_FAILURE.as_bytes(),
+        &env,
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.contains("frontend build progress line(s) omitted"));
+    assert!(text.contains("[vite:build-import-analysis] Failed to parse source"));
+    assert!(text.contains("file: /home/dev/app/src/components/Chart.tsx:12:9"));
+    assert!(stderr(&out).contains("kind=frontend"), "{}", stderr(&out));
+
+    let filtered = run_with(
+        &["stats", "--json", "--source", "trim", "--kind", "frontend"],
+        b"",
+        &env,
+    );
+    assert!(filtered.status.success(), "{}", stderr(&filtered));
+    let value: serde_json::Value =
+        serde_json::from_str(stdout(&filtered).trim()).expect("filtered stats JSON");
+    assert_eq!(value["requests"], 1);
+    assert_eq!(value["by_kind"][0]["kind"], "frontend");
+    assert_eq!(value["filters"]["kind"], "frontend");
+    assert!(value["saved_tokens"].as_u64().unwrap() > 0);
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

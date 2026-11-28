@@ -19,6 +19,7 @@ const CARGO: &str = include_str!("fixtures/cargo_test_output.txt");
 const GRADLE_FAILURE: &str = include_str!("fixtures/gradle_build_failure.txt");
 const CMAKE_FAILURE: &str = include_str!("fixtures/cmake_build_failure.txt");
 const VITE_FAILURE: &str = include_str!("fixtures/vite_build_failure.txt");
+const ASTRO_FAILURE: &str = include_str!("fixtures/astro_build_failure.txt");
 const TERRAFORM_FAILURE: &str = include_str!("fixtures/terraform_plan_failure.txt");
 const KUBECTL_DESCRIBE: &str = include_str!("fixtures/kubectl_describe_failure.txt");
 const READ: &str = include_str!("fixtures/repeated_file_read.txt");
@@ -877,6 +878,79 @@ fn frontend_tool_output_is_compressed_and_keeps_errors_secret_free() {
     assert!(!stored.contains(FAKE_KEY));
     assert!(!stored.contains("Failed to parse source"));
     assert!(!stored.contains("Chart.tsx"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn anthropic_frontend_tool_result_is_compressed_and_keeps_the_failing_page() {
+    let dir = std::env::temp_dir().join(format!(
+        "tokpress-proxy-frontend-anthropic-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create stats dir");
+    let path = dir.join("stats.jsonl");
+
+    let (mock_address, mock) = spawn_mock(|request, mut stream| {
+        assert_eq!(request.path, "/v1/messages");
+        assert_eq!(request.header("x-api-key"), Some(ANTHROPIC_FAKE_KEY));
+        let body: Value = serde_json::from_slice(&request.body).expect("forwarded JSON");
+        let content = body["messages"][2]["content"][0]["content"]
+            .as_str()
+            .expect("tool result content is a string");
+        assert!(
+            content.len() < ASTRO_FAILURE.len(),
+            "Astro output must shrink"
+        );
+        assert!(!content.contains("generating static routes"));
+        assert!(content.contains("✘ Failed to generate page /blog/hello"));
+        assert!(content.contains("file: /home/dev/app/src/pages/blog/[slug].astro:8:12"));
+        assert!(content.contains("Error: Cannot read properties of undefined (reading 'data')"));
+        assert_eq!(body["messages"][2]["content"][0]["type"], "tool_result");
+        respond(
+            &mut stream,
+            200,
+            "OK",
+            &[("Content-Type", "application/json")],
+            br#"{"id":"msg_frontend","type":"message","role":"assistant","content":[]}"#,
+        );
+    });
+
+    let proxy = start_proxy_with_store(
+        format!("http://{mock_address}"),
+        true,
+        true,
+        StatsStore::new(&path),
+    );
+    let body = anthropic_request(ASTRO_FAILURE, false);
+    let mut client = send_request(
+        proxy.address,
+        "POST",
+        "/v1/messages",
+        &[
+            ("Content-Type", "application/json"),
+            ("X-Api-Key", ANTHROPIC_FAKE_KEY),
+            ("Anthropic-Version", "2023-06-01"),
+        ],
+        body.as_bytes(),
+    );
+    let raw = read_all(&mut client);
+    let (status, _, _) = parse_response(&raw);
+    assert_eq!(status, 200);
+
+    mock.join().expect("mock thread");
+    let logs = proxy.finish().join("\n");
+    assert!(logs.contains("tool output"), "{logs}");
+    assert!(!logs.contains(ANTHROPIC_FAKE_KEY), "{logs}");
+    assert!(!logs.contains("Failed to generate page"), "{logs}");
+
+    let outcome = wait_for_stats(&path, 1);
+    assert_eq!(outcome.summary.totals.tool_outputs, 1);
+    assert!(outcome.summary.totals.before_tokens > outcome.summary.totals.after_tokens);
+    assert!(outcome.summary.totals.saved_bytes() > 0);
+    let stored = std::fs::read_to_string(&path).expect("stored stats line");
+    assert!(!stored.contains(ANTHROPIC_FAKE_KEY));
+    assert!(!stored.contains("getEntry"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

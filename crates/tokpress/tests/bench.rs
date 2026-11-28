@@ -117,6 +117,48 @@ const CASES: &[Case] = &[
         min_saved_permille: 200,
     },
     Case {
+        name: "webpack_build_success.txt",
+        text: include_str!("fixtures/webpack_build_success.txt"),
+        min_saved_permille: 550,
+    },
+    Case {
+        name: "vite_build_success.txt",
+        text: include_str!("fixtures/vite_build_success.txt"),
+        min_saved_permille: 180,
+    },
+    Case {
+        name: "vite_build_failure.txt",
+        text: include_str!("fixtures/vite_build_failure.txt"),
+        min_saved_permille: 70,
+    },
+    Case {
+        name: "nextjs_build_failure.txt",
+        text: include_str!("fixtures/nextjs_build_failure.txt"),
+        min_saved_permille: 320,
+    },
+    // rollup's two progress lines are shorter than the counted marker, so the
+    // saving is honest but tiny; the diagnostics are the point of this fixture.
+    Case {
+        name: "rollup_build_failure.txt",
+        text: include_str!("fixtures/rollup_build_failure.txt"),
+        min_saved_permille: 0,
+    },
+    Case {
+        name: "astro_build_failure.txt",
+        text: include_str!("fixtures/astro_build_failure.txt"),
+        min_saved_permille: 200,
+    },
+    Case {
+        name: "nuxt_build_success.txt",
+        text: include_str!("fixtures/nuxt_build_success.txt"),
+        min_saved_permille: 520,
+    },
+    Case {
+        name: "parcel_build_failure.txt",
+        text: include_str!("fixtures/parcel_build_failure.txt"),
+        min_saved_permille: 120,
+    },
+    Case {
         name: "terraform_init_output.txt",
         text: include_str!("fixtures/terraform_init_output.txt"),
         min_saved_permille: 300,
@@ -502,6 +544,67 @@ fn fixture_corpus_keeps_diagnostics_and_key_data() {
         .text
         .contains("========== Build: 0 succeeded, 1 failed"));
     assert!(msvc.text.contains("Time Elapsed 00:00:02.52"));
+
+    let webpack = compress::compress(include_str!("fixtures/webpack_build_success.txt"), &options);
+    assert_eq!(webpack.kind, compress::Kind::Frontend);
+    assert!(webpack
+        .text
+        .contains("WARNING in ./src/legacy/format.ts 14:9-36"));
+    assert!(webpack
+        .text
+        .contains("webpack 5.91.0 compiled with 1 warning in 4210 ms"));
+    assert!(!webpack.text.contains("modules by path ./node_modules/"));
+
+    let vite = compress::compress(include_str!("fixtures/vite_build_failure.txt"), &options);
+    assert_eq!(vite.kind, compress::Kind::Frontend);
+    assert!(vite
+        .text
+        .contains("[vite:build-import-analysis] Failed to parse source"));
+    assert!(vite
+        .text
+        .contains("file: /home/dev/app/src/components/Chart.tsx:12:9"));
+    assert!(vite.text.contains("   |          ^"));
+    assert!(!vite.text.contains("38 modules transformed"));
+
+    let next = compress::compress(include_str!("fixtures/nextjs_build_failure.txt"), &options);
+    assert_eq!(next.kind, compress::Kind::Frontend);
+    assert!(next.text.contains("Failed to compile."));
+    assert!(next.text.contains("./app/dashboard/page.tsx:12:18"));
+    assert!(next
+        .text
+        .contains("Next.js build worker exited with code: 1 and signal: null"));
+
+    let rollup = compress::compress(include_str!("fixtures/rollup_build_failure.txt"), &options);
+    assert_eq!(rollup.kind, compress::Kind::Frontend);
+    assert!(rollup
+        .text
+        .contains("[!] Error: Could not resolve './missing' from src/main.js"));
+    assert!(rollup.text.contains("(!) Circular dependency"));
+
+    let astro = compress::compress(include_str!("fixtures/astro_build_failure.txt"), &options);
+    assert_eq!(astro.kind, compress::Kind::Frontend);
+    assert!(astro.text.contains("✘ Failed to generate page /blog/hello"));
+    assert!(astro
+        .text
+        .contains("file: /home/dev/app/src/pages/blog/[slug].astro:8:12"));
+    assert!(astro
+        .text
+        .contains("Error: Cannot read properties of undefined (reading 'data')"));
+
+    let nuxt = compress::compress(include_str!("fixtures/nuxt_build_success.txt"), &options);
+    assert_eq!(nuxt.kind, compress::Kind::Frontend);
+    assert!(nuxt.text.contains("✔ Client built in 3214 ms"));
+    assert!(nuxt.text.contains("✨ Build complete!"));
+
+    let parcel = compress::compress(include_str!("fixtures/parcel_build_failure.txt"), &options);
+    assert_eq!(parcel.kind, compress::Kind::Frontend);
+    assert!(parcel
+        .text
+        .contains("@parcel/core: Failed to resolve 'missing-package'"));
+    assert!(parcel.text.contains("/home/dev/app/src/index.tsx:12:18"));
+    assert!(parcel
+        .text
+        .contains("Error: Cannot resolve dependency 'missing-package'"));
 
     let terraform = compress::compress(
         include_str!("fixtures/terraform_plan_failure.txt"),

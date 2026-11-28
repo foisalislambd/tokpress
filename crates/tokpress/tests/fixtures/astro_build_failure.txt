@@ -1,0 +1,17 @@
+astro v4.10.4 building for production...
+▶ src/pages/index.astro
+▶ src/pages/blog/[slug].astro
+generating static routes
+building client (vite)
+✓ Completed in 2.31s
+building server (vite)
+✘ Failed to generate page /blog/hello
+file: /home/dev/app/src/pages/blog/[slug].astro:8:12
+ 6 | ---
+ 7 | const { slug } = Astro.params;
+ 8 | const post = await getEntry('blog', slug).data;
+   |            ^
+ 9 | ---
+error during build:
+Error: Cannot read properties of undefined (reading 'data')
+    at getBlogEntry (/home/dev/app/src/lib/content.ts:21:11)

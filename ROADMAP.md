@@ -33,6 +33,7 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 - [x] M22 Layer 1 extension: Terraform/OpenTofu init, plan and apply logs via `--kind terraform` (transient progress removed, plan/errors/summaries preserved)
 - [x] M23 Layer 1 extension: kubectl rollout/apply/describe/port-forward logs via `--kind kubernetes` (transient progress removed, warnings/conflicts/diagnostics/summaries preserved)
 - [x] M24 Layer 1 extension: CMake, Ninja/Meson and MSVC native C/C++ build logs via `--kind native` (transient progress removed, compiler/linker diagnostics and summaries preserved)
+- [x] M25 Layer 1 extension: Vite/webpack/Next.js/Rollup/Astro/Nuxt/Parcel frontend build logs via `--kind frontend` (transient progress removed, bundler errors, source locations and summaries preserved)
 
 ## Upcoming milestones (M7–M11)
 
@@ -685,6 +686,52 @@ Acceptance (all met):
   and **1,398 → 1,045 bytes (−25.3%)**. The expanded 44-fixture corpus measures
   **13,663 → 8,500 estimated tokens (−37.8%)** and **54,444 → 33,918 bytes (−37.7%)**.
 
+### M25 — Layer 1 extension: frontend bundler build logs
+
+Follow-up to M1's generic log compressor and M12/M20–M24's tool-specific layers. A
+cold `vite build`, `webpack` or `next build` is mostly banners, phase lines and per-module
+inventories even when it fails. This milestone removes only that progress and completes the
+bundler support that had been added without a milestone entry, tests for every advertised tool,
+benchmark cases, measured numbers and documentation.
+
+Acceptance (all met):
+
+- `tokpress trim` auto-detects Vite, webpack, Next.js, Rollup, Astro, Nuxt and Parcel output, and
+  `--kind frontend` forces the compressor (also accepted in `[trim] kind`, `TOKPRESS_KIND` and
+  `stats --kind`). Detection requires a real bundler marker plus at least two removable progress
+  lines, so an application log that merely mentions Vite or webpack stays generic.
+- Only transient progress is removed: tool banners, phase lines (`transforming...`,
+  `rendering chunks...`, `Collecting page data`, `ℹ Building client`, `▶ page`, parcel phase
+  banners and progress bars), module inventories and timing/probe rows. Removed lines become one
+  counted `[tokpress: N frontend build progress line(s) omitted]` marker at the top.
+- Everything explaining the result survives verbatim: `ERROR in ...`, `[vite:...]`,
+  `[!]`/`(!)`, `@parcel/...`, `Failed to compile.`, `Type error:`, `Module not found:`,
+  webpack warnings and `asset` rows, emitted `dist/` sizes, Next.js `✓` phase results and route
+  tables, Astro's failing page, Nuxt/Parcel build summaries, every `file:line:column` location and
+  code-frame caret, and final build summaries (`webpack ... compiled ...`, `✓ built in ...`,
+  `created ... in ...`, `✨ Build complete`, `✔ Client/Server built in ...`). An embedded Node.js
+  plugin traceback gets the existing stack-frame cleanup.
+- The lossy step is on by default and independently configurable with
+  `--no-drop-frontend-progress`, `TOKPRESS_DROP_FRONTEND_PROGRESS=false` and
+  `[trim] drop_frontend_progress = false`, with CLI > env > config > default precedence. With the
+  step off, a fixture is passed through byte for byte; the never-grow guard applies in both modes.
+- Unit, CLI, proxy and benchmark tests use project-written fixtures (`webpack_build_success.txt`,
+  `vite_build_success.txt`, `vite_build_failure.txt`, `nextjs_build_failure.txt`,
+  `rollup_build_failure.txt`, `astro_build_failure.txt`, `nuxt_build_success.txt`,
+  `parcel_build_failure.txt`) and prove errors, failing pages, messages, locations and summaries
+  survive while progress goes. The proxy tests cover an OpenAI tool message (Vite) and an
+  Anthropic `tool_result` (Astro), with fake keys forwarded untouched and absent from logs/store.
+  Measured with the real pipeline: webpack **315 → 140 estimated tokens (−55.6%)** and
+  **1,257 → 560 bytes (−55.4%)**; Vite success **99 → 81 (−18.2%)** and **389 → 316 bytes
+  (−18.8%)**; Vite failure **258 → 239 (−7.4%)** and **1,030 → 955 bytes (−7.3%)**; Next.js
+  **179 → 120 (−33.0%)** and **710 → 475 bytes (−33.1%)**; Rollup **129 → 128 (−0.8%)** and
+  **514 → 509 bytes (−1.0%)**; Astro **139 → 110 (−20.9%)** and **552 → 435 bytes (−21.2%)**;
+  Nuxt **70 → 33 (−52.9%)** and **271 → 129 bytes (−52.4%)**; Parcel **156 → 136 (−12.8%)**
+  and **622 → 544 bytes (−12.5%)**. The rollup fixture honestly reports a near-zero saving
+  because its two progress lines are shorter than the counted marker. The expanded 52-fixture
+  corpus measures **15,008 → 9,487 estimated tokens (−36.8%)** and **59,789 → 37,841 bytes
+  (−36.7%)**.
+
 ## Owner review follow-ups (requested 2026-11-26, completed 2026-11-27)
 - [x] Auto-detection validates JSON before selecting JSON, keeps cargo/test output with embedded
   snapshot diffs on the cargo compressor, and only auto-selects diff for input that starts as a
@@ -708,6 +755,7 @@ Acceptance (all met):
   Entries retain their recorded Unix timestamp; exports contain only labels, sizes and counts.
 
 ## Log
+- 2026-11-28: **M25 complete — frontend bundler build logs (Vite, webpack, Next.js, Rollup, Astro, Nuxt, Parcel).** All numbered milestones were already ticked, so this completes the next coherent layer-1 chunk: the frontend compressor existed but had no milestone entry, no benchmark cases or measured numbers, no docs, and advertised Astro/Nuxt/Parcel support without fixtures. Added project-written `astro_build_failure.txt`, `nuxt_build_success.txt` and `parcel_build_failure.txt`, plus unit tests for all three (progress gone, failing page/source location/`file:line`/caret/error/summary kept, byte-identical with the step off), CLI coverage for auto-detection and all eight fixtures, `TOKPRESS_KIND=frontend` and `stats --kind frontend`, an Anthropic `tool_result` proxy test for Astro alongside the existing OpenAI/Vite proxy test, and frontend benchmark cases plus survival assertions in both `bench.rs` files. Help, README (layers, examples, defaults, env table, kind list, status), `config.example.toml` and this ROADMAP are in sync. Measured with the real pipeline: webpack **315 → 140 estimated tokens (−55.6%)** and **1,257 → 560 bytes (−55.4%)**; Vite success **99 → 81 (−18.2%)** and **389 → 316 bytes (−18.8%)**; Vite failure **258 → 239 (−7.4%)** and **1,030 → 955 bytes (−7.3%)**; Next.js **179 → 120 (−33.0%)** and **710 → 475 bytes (−33.1%)**; Rollup **129 → 128 (−0.8%)** and **514 → 509 bytes (−1.0%)**; Astro **139 → 110 (−20.9%)** and **552 → 435 bytes (−21.2%)**; Nuxt **70 → 33 (−52.9%)** and **271 → 129 bytes (−52.4%)**; Parcel **156 → 136 (−12.8%)** and **622 → 544 bytes (−12.5%)**. The expanded 52-fixture corpus measures **15,008 → 9,487 estimated tokens (−36.8%)** and **59,789 → 37,841 bytes (−36.7%)**. Suite now has **578 Rust tests** (424 unit, 2 benchmark, 58 CLI, 20 packaging, 37 proxy, 11 release, 8 setup, 1 smoke, 5 transparent, 11 wrap, 1 doctest) plus 16 Python SDK tests. `cargo fmt --all --check`, `cargo build --workspace`, `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings` are green; fixtures, loopback mocks and fake keys only, with no credentials in logs, output or the stats store. Next: no numbered milestone remains open; further work needs explicit owner approval.
 - 2026-11-28: **Verification fix: green fmt/clippy after the frontend extension.** Two
   verification failures were reported and fixed without weakening or deleting any test or
   touching AGENTS.md/LICENSE/NOTICE. (1) `cargo fmt --all --check` flagged the long
