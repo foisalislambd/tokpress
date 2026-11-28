@@ -1,0 +1,24 @@
+Hash: 4f2a1c9b3d7e5a6f8c0d
+Version: webpack 5.91.0
+Time: 4210 ms
+Built at: 11/28/2026 10:24:07 AM
+asset static/js/main.4f2a1c.js 1.23 MiB [emitted] [immutable] [minimized] (name: main)
+asset static/css/main.9b3d7e.css 42.1 KiB [emitted] [immutable] [minimized] (name: main)
+asset index.html 1.42 KiB [emitted]
+asset favicon.ico 3.76 KiB [emitted]
+orphan modules 12.4 KiB [orphan] 7 modules
+runtime modules 3.21 KiB 9 modules
+cacheable modules 2.34 MiB
+  modules by path ./node_modules/ 1.92 MiB 318 modules
+    ./node_modules/react/index.js 190 bytes [built] [code generated]
+    ./node_modules/react-dom/client.js 621 bytes [built] [code generated]
+    ./node_modules/lodash-es/lodash.js 1.02 MiB [built] [code generated]
+  modules by path ./src/ 421 KiB 64 modules
+    ./src/index.tsx 1.21 KiB [built] [code generated]
+    ./src/App.tsx 4.32 KiB [built] [code generated]
+    ./src/api/client.ts 2.18 KiB [built] [code generated]
+    ./src/components/Dashboard.tsx 12.4 KiB [built] [code generated]
+WARNING in ./src/legacy/format.ts 14:9-36
+export 'formatDate' (imported as 'formatDate') was not found in './date' (possible exports: formatDateISO, parseDate)
+ @ ./src/components/Report.tsx 8:0-52 42:18-30
+webpack 5.91.0 compiled with 1 warning in 4210 ms

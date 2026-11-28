@@ -1,0 +1,10 @@
+rollup v4.18.0
+bundles src/main.js → dist/bundle.js...
+
+(!) Circular dependency
+src/store/user.js -> src/store/index.js -> src/store/user.js
+[!] Error: Could not resolve './missing' from src/main.js
+Error: Could not resolve './missing' from src/main.js
+    at error (/home/dev/app/node_modules/rollup/dist/shared/rollup.js:198:30)
+    at ModuleLoader.handleInvalidResolvedId (/home/dev/app/node_modules/rollup/dist/shared/rollup.js:2462:24)
+    at /home/dev/app/node_modules/rollup/dist/shared/rollup.js:2519:34
