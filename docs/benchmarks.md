@@ -6,7 +6,7 @@ one token per non-ASCII code point) unless stated otherwise; see
 [Proxy and token estimates](proxy.md#cache-friendly-prompt-prefixes-layer-3).
 Back to the [README](../README.md).
 
-Measured on 2026-11-28 with tokpress 0.0.1 (release build of `main` at PR #41).
+Measured on 2026-11-28 with a pre-1.0.0 release build (`main` at PR #41; the compressors are unchanged in 1.0.0).
 
 ## 1. Real logs through `tokpress trim`
 

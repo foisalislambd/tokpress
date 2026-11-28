@@ -10,8 +10,8 @@ class Tokpress < Formula
   desc "Token-compression proxy and CLI for OpenAI- and Anthropic-compatible APIs"
   homepage "https://github.com/foisalislambd/tokpress"
   url "https://github.com/foisalislambd/tokpress.git",
-      tag: "v0.0.1"
-  version "0.0.1"
+      tag: "v1.0.0"
+  version "1.0.0"
   license "Apache-2.0"
   head "https://github.com/foisalislambd/tokpress.git", branch: "main"
 

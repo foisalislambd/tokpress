@@ -898,7 +898,7 @@ fn package_release_builds_archive_and_checksum() {
             "--out",
             out.to_str().expect("output path"),
             "--version",
-            "0.0.1",
+            "1.0.0",
         ])
         .output()
         .expect("run package-release.sh");
@@ -1006,7 +1006,7 @@ fn pack_npm_stages_binaries_from_release_archives() {
             "--npm-dir",
             npm_dir.to_str().expect("npm dir"),
             "--version",
-            "0.0.1",
+            "1.0.0",
         ])
         .output()
         .expect("run pack-npm.sh");
@@ -1039,7 +1039,7 @@ fn pack_npm_stages_binaries_from_release_archives() {
     let original = fs::read_to_string(&broken_package).expect("platform package");
     fs::write(
         &broken_package,
-        original.replace("\"version\": \"0.0.1\"", "\"version\": \"9.9.9\""),
+        original.replace("\"version\": \"1.0.0\"", "\"version\": \"9.9.9\""),
     )
     .expect("break version");
     let output = Command::new("sh")
@@ -1071,8 +1071,8 @@ fn homebrew_formula_is_pinned_and_builds_the_crate() {
         "class Tokpress < Formula",
         "desc ",
         "homepage \"https://github.com/foisalislambd/tokpress\"",
-        "tag: \"v0.0.1\"",
-        "version \"0.0.1\"",
+        "tag: \"v1.0.0\"",
+        "version \"1.0.0\"",
         "license \"Apache-2.0\"",
         "depends_on \"rust\" => :build",
         "std_cargo_args(path: \"crates/tokpress\")",

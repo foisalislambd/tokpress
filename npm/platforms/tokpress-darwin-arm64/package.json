@@ -1,6 +1,6 @@
 {
   "name": "tokpress-darwin-arm64",
-  "version": "0.0.1",
+  "version": "1.0.0",
   "description": "Prebuilt tokpress binary for darwin arm64 (installed via the tokpress package)",
   "license": "Apache-2.0",
   "repository": {
