@@ -20,6 +20,7 @@ mod cache;
 mod openai;
 mod prune;
 mod server;
+mod usage;
 
 pub use cache::CacheConfig;
 pub use prune::PruneConfig;

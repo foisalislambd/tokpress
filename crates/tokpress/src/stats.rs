@@ -49,6 +49,44 @@ impl Source {
     }
 }
 
+/// Token usage reported by the upstream provider for one request.
+///
+/// These are the provider's own counts, not tokpress estimates. They are only
+/// present for proxy responses that actually carried a usage object (or, for
+/// streaming, usage events). A provider may omit fields it does not support,
+/// so each missing field is stored as zero.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TokenUsage {
+    /// Provider-reported input/prompt tokens.
+    pub input_tokens: usize,
+    /// Provider-reported output/completion tokens.
+    pub output_tokens: usize,
+    /// Provider-reported input tokens served from its prompt cache.
+    pub cached_input_tokens: usize,
+}
+
+impl TokenUsage {
+    /// Build a usage record.
+    pub fn new(input_tokens: usize, output_tokens: usize, cached_input_tokens: usize) -> Self {
+        Self {
+            input_tokens,
+            output_tokens,
+            cached_input_tokens,
+        }
+    }
+
+    /// Merge a later usage event into this one. Providers report cumulative
+    /// counts, so the largest value seen wins; this also tolerates streamed
+    /// events that only carry a subset of fields.
+    pub fn merge(self, later: Self) -> Self {
+        Self {
+            input_tokens: self.input_tokens.max(later.input_tokens),
+            output_tokens: self.output_tokens.max(later.output_tokens),
+            cached_input_tokens: self.cached_input_tokens.max(later.cached_input_tokens),
+        }
+    }
+}
+
 /// One measured request or filter run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatsEntry {
@@ -64,6 +102,8 @@ pub struct StatsEntry {
     pub tool_outputs: usize,
     pub pruned_results: usize,
     pub deduped_reads: usize,
+    /// Provider-reported usage, when the response exposed it.
+    pub usage: Option<TokenUsage>,
 }
 
 impl StatsEntry {
@@ -87,6 +127,7 @@ impl StatsEntry {
             tool_outputs: 0,
             pruned_results: 0,
             deduped_reads: 0,
+            usage: None,
         }
     }
 
@@ -96,8 +137,14 @@ impl StatsEntry {
         self
     }
 
+    /// Attach provider-reported usage (proxy responses only).
+    pub fn with_usage(mut self, usage: Option<TokenUsage>) -> Self {
+        self.usage = usage;
+        self
+    }
+
     fn to_json(&self) -> String {
-        json!({
+        let mut value = json!({
             "v": STORE_VERSION,
             "ts": self.ts,
             "source": self.source.as_str(),
@@ -109,15 +156,32 @@ impl StatsEntry {
             "tool_outputs": self.tool_outputs,
             "pruned_results": self.pruned_results,
             "deduped_reads": self.deduped_reads,
-        })
-        .to_string()
+        });
+        if let Some(usage) = self.usage {
+            value["usage"] = json!({
+                "input_tokens": usage.input_tokens,
+                "output_tokens": usage.output_tokens,
+                "cached_input_tokens": usage.cached_input_tokens,
+            });
+        }
+        value.to_string()
     }
 
     /// Stable CSV header for exports. Contains only sizes, labels and counts.
-    pub const CSV_HEADER: &'static str = "timestamp,source,kind,before_tokens,after_tokens,before_bytes,after_bytes,tool_outputs,pruned_results,deduped_reads";
+    /// The three trailing usage columns are empty for entries whose provider
+    /// did not report usage.
+    pub const CSV_HEADER: &'static str = "timestamp,source,kind,before_tokens,after_tokens,before_bytes,after_bytes,tool_outputs,pruned_results,deduped_reads,usage_input_tokens,usage_output_tokens,usage_cached_input_tokens";
 
     /// One CSV row for this entry.
     pub fn to_csv(&self) -> String {
+        let (input, output, cached) = match self.usage {
+            Some(usage) => (
+                usage.input_tokens.to_string(),
+                usage.output_tokens.to_string(),
+                usage.cached_input_tokens.to_string(),
+            ),
+            None => (String::new(), String::new(), String::new()),
+        };
         [
             self.ts.to_string(),
             self.source.as_str().to_string(),
@@ -129,6 +193,9 @@ impl StatsEntry {
             self.tool_outputs.to_string(),
             self.pruned_results.to_string(),
             self.deduped_reads.to_string(),
+            input,
+            output,
+            cached,
         ]
         .join(",")
     }
@@ -287,6 +354,14 @@ pub struct Totals {
     pub tool_outputs: usize,
     pub pruned_results: usize,
     pub deduped_reads: usize,
+    /// Requests whose response carried provider-reported usage.
+    pub usage_requests: usize,
+    pub usage_input_tokens: usize,
+    pub usage_output_tokens: usize,
+    pub usage_cached_input_tokens: usize,
+    /// Sum of the tokpress estimate for those same requests, used to check
+    /// how close the heuristic is to the provider's own input count.
+    pub usage_estimated_tokens: usize,
 }
 
 impl Totals {
@@ -298,6 +373,18 @@ impl Totals {
         self.before_bytes.saturating_sub(self.after_bytes)
     }
 
+    /// Provider input tokens divided by the tokpress estimate, rounded to two
+    /// decimals. Zero when no comparable request has been recorded.
+    pub fn actual_to_estimate_ratio(&self) -> f64 {
+        if self.usage_estimated_tokens == 0 || self.usage_input_tokens == 0 {
+            0.0
+        } else {
+            ((self.usage_input_tokens as f64) * 100.0 / (self.usage_estimated_tokens as f64))
+                .round()
+                / 100.0
+        }
+    }
+
     fn add(&mut self, entry: &StatsEntry) {
         self.requests += 1;
         self.before_tokens = self.before_tokens.saturating_add(entry.before_tokens);
@@ -307,6 +394,17 @@ impl Totals {
         self.tool_outputs = self.tool_outputs.saturating_add(entry.tool_outputs);
         self.pruned_results = self.pruned_results.saturating_add(entry.pruned_results);
         self.deduped_reads = self.deduped_reads.saturating_add(entry.deduped_reads);
+        if let Some(usage) = entry.usage {
+            self.usage_requests += 1;
+            self.usage_input_tokens = self.usage_input_tokens.saturating_add(usage.input_tokens);
+            self.usage_output_tokens = self.usage_output_tokens.saturating_add(usage.output_tokens);
+            self.usage_cached_input_tokens = self
+                .usage_cached_input_tokens
+                .saturating_add(usage.cached_input_tokens);
+            self.usage_estimated_tokens = self
+                .usage_estimated_tokens
+                .saturating_add(entry.after_tokens);
+        }
     }
 }
 
@@ -392,6 +490,7 @@ impl Summary {
             "tool_outputs": self.totals.tool_outputs,
             "pruned_results": self.totals.pruned_results,
             "deduped_reads": self.totals.deduped_reads,
+            "usage": usage_json(&self.totals),
             "trim": trim,
             "proxy": proxy,
             "by_kind": kinds,
@@ -421,6 +520,19 @@ fn totals_json(totals: &Totals) -> Value {
         "tool_outputs": totals.tool_outputs,
         "pruned_results": totals.pruned_results,
         "deduped_reads": totals.deduped_reads,
+        "usage": usage_json(totals),
+    })
+}
+
+/// Provider usage and estimator-calibration fields for one totals group.
+fn usage_json(totals: &Totals) -> Value {
+    json!({
+        "requests": totals.usage_requests,
+        "input_tokens": totals.usage_input_tokens,
+        "output_tokens": totals.usage_output_tokens,
+        "cached_input_tokens": totals.usage_cached_input_tokens,
+        "estimated_input_tokens": totals.usage_estimated_tokens,
+        "actual_to_estimate_ratio": totals.actual_to_estimate_ratio(),
     })
 }
 
@@ -450,7 +562,23 @@ fn parse_entry(value: &Value) -> Option<StatsEntry> {
         tool_outputs: number(value, "tool_outputs").unwrap_or(0),
         pruned_results: number(value, "pruned_results").unwrap_or(0),
         deduped_reads: number(value, "deduped_reads").unwrap_or(0),
+        usage: parse_usage(value.get("usage")),
     })
+}
+
+fn parse_usage(value: Option<&Value>) -> Option<TokenUsage> {
+    let value = value?;
+    let input = number(value, "input_tokens");
+    let output = number(value, "output_tokens");
+    let cached = number(value, "cached_input_tokens");
+    if input.is_none() && output.is_none() && cached.is_none() {
+        return None;
+    }
+    Some(TokenUsage::new(
+        input.unwrap_or(0),
+        output.unwrap_or(0),
+        cached.unwrap_or(0),
+    ))
 }
 
 fn number(value: &Value, key: &str) -> Option<usize> {
@@ -582,6 +710,73 @@ mod tests {
         assert_eq!(summary.by_kind[1].kind, "cargo");
         assert_eq!(summary.skipped, 0);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn provider_usage_round_trips_and_aggregates() {
+        let dir = temp_dir();
+        let store = StatsStore::new(dir.join("stats.jsonl"));
+        let usage = TokenUsage::new(120, 30, 64);
+        store
+            .record(&entry(Source::Proxy, "/v1/chat/completions", 200, 100).with_usage(Some(usage)))
+            .unwrap();
+        store
+            .record(
+                &entry(Source::Proxy, "/v1/chat/completions", 80, 40)
+                    .with_usage(Some(TokenUsage::new(50, 10, 0))),
+            )
+            .unwrap();
+        store
+            .record(&entry(Source::Proxy, "/v1/chat/completions", 10, 10))
+            .unwrap();
+
+        let outcome = store.read().unwrap();
+        let summary = outcome.summary;
+        assert_eq!(summary.totals.requests, 3);
+        assert_eq!(summary.totals.usage_requests, 2);
+        assert_eq!(summary.totals.usage_input_tokens, 170);
+        assert_eq!(summary.totals.usage_output_tokens, 40);
+        assert_eq!(summary.totals.usage_cached_input_tokens, 64);
+        assert_eq!(summary.totals.usage_estimated_tokens, 140);
+        assert_eq!(summary.totals.actual_to_estimate_ratio(), 1.21);
+
+        let value: Value =
+            serde_json::from_str(&summary.to_json(Path::new("/tmp/stats.jsonl"))).unwrap();
+        assert_eq!(value["usage"]["requests"], 2);
+        assert_eq!(value["usage"]["input_tokens"], 170);
+        assert_eq!(value["usage"]["estimated_input_tokens"], 140);
+        assert_eq!(value["usage"]["actual_to_estimate_ratio"], 1.21);
+        assert_eq!(value["proxy"]["usage"]["output_tokens"], 40);
+
+        let mut with_usage =
+            entry(Source::Proxy, "/v1/messages", 10, 5).with_usage(Some(TokenUsage::new(9, 4, 3)));
+        with_usage.ts = 77;
+        assert!(with_usage.to_csv().ends_with("10,5,40,20,0,0,0,9,4,3"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn entries_without_usage_still_parse_and_are_not_counted() {
+        let dir = temp_dir();
+        let path = dir.join("stats.jsonl");
+        // A line written before usage accounting existed must remain readable.
+        fs::write(
+            &path,
+            "{\"v\":1,\"ts\":5,\"source\":\"proxy\",\"kind\":\"/v1/messages\",\
+             \"before_tokens\":20,\"after_tokens\":10,\"before_bytes\":80,\
+             \"after_bytes\":40,\"tool_outputs\":0,\"pruned_results\":0,\
+             \"deduped_reads\":0}\n",
+        )
+        .unwrap();
+        let outcome = StatsStore::new(&path).read().unwrap();
+        assert_eq!(outcome.summary.totals.requests, 1);
+        assert_eq!(outcome.summary.totals.usage_requests, 0);
+        assert_eq!(outcome.summary.totals.usage_input_tokens, 0);
+        assert_eq!(outcome.summary.totals.actual_to_estimate_ratio(), 0.0);
+        assert_eq!(outcome.entries[0].usage, None);
+        assert_eq!(outcome.summary.skipped, 0);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -771,10 +966,10 @@ mod tests {
         let row = entry.to_csv();
         assert_eq!(
             row,
-            "0,proxy,\"/v1/messages, \"\"batch\"\"\",100,40,400,160,2,0,0"
+            "0,proxy,\"/v1/messages, \"\"batch\"\"\",100,40,400,160,2,0,0,,,"
         );
         assert!(row.starts_with("0,proxy,"));
-        assert_eq!(StatsEntry::CSV_HEADER.matches(',').count(), 9);
+        assert_eq!(StatsEntry::CSV_HEADER.matches(',').count(), 12);
         assert!(!row.contains("Authorization"));
         assert!(!row.contains("error[E0425]"));
     }

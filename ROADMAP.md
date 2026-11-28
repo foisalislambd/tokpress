@@ -21,6 +21,7 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 - [x] M9 Root `VERSION.md` + GitHub Actions release workflow (tag `vX.Y.Z` and a GitHub release only when the version increases and fmt/clippy/test/build all pass; skip npm/crates.io publish gracefully when a token is absent)
 - [x] M10 Optional transparent mode (local CA + DNS/hosts redirect for apps that ignore env vars; opt-in, per-host, skip pinned apps, secure CA key, clean rollback)
 - [x] M11 Deep audit and production readiness: fix any design/security/reliability issue, e2e test script, CI, README "Quick start for beginners" documenting every setup method with the easiest first, production-readiness checklist
+- [x] M13 Provider-reported usage accounting and estimator calibration for `stats` (OpenAI chat/Responses, Anthropic messages, streaming usage events; responses forwarded byte-identically)
 
 ## Upcoming milestones (M7–M11)
 
@@ -262,6 +263,37 @@ Acceptance (all met):
 - Unit, CLI and benchmark tests use project-written fixtures
   (`go_panic_output.txt`, `java_exception.txt`, `nodejs_stacktrace.txt`, `dotnet_exception.txt`).
 
+### M13 — Provider-reported usage accounting and estimator calibration
+
+Follow-up to M6's local estimator: let `stats` compare tokpress's documented heuristic with the
+provider's own counts, without changing proxy behaviour.
+
+Acceptance (all met):
+
+- The proxy passively reads usage from generation responses and records it after the response,
+  never before: OpenAI chat completions (`usage.prompt_tokens`, `usage.completion_tokens`,
+  `usage.prompt_tokens_details.cached_tokens`), OpenAI Responses (`usage.input_tokens`,
+  `usage.output_tokens`, `usage.input_tokens_details.cached_tokens`, including the
+  `response.completed` streaming event) and Anthropic Messages (`usage` / `message.usage` with
+  `input_tokens`, `output_tokens`, `cache_read_input_tokens`, including `message_start` and
+  `message_delta`).
+- Response bytes are forwarded verbatim and SSE chunks are flushed as they arrive; inspection is a
+  read-only tap with bounded memory (4 MiB non-streaming JSON, 512 KiB per SSE line). Oversized or
+  malformed bodies simply record no usage. Requests without a response or without usage still
+  record the normal measurement.
+- `StatsEntry` carries optional usage. The JSONL schema stays version 1: entries written before
+  M13 remain readable and count as zero usage. Stored usage is a tiny numeric object; no response
+  text, headers, prompts or credentials are written.
+- `Totals`, text/JSON reports and CSV expose usage totals plus estimator calibration:
+  `usage.requests`, `input_tokens`, `output_tokens`, `cached_input_tokens`,
+  `estimated_input_tokens` and `actual_to_estimate_ratio` (provider input ÷ tokpress estimate,
+  two decimals). The text report prints a `provider usage:` line and, when comparable, a
+  `calibration:` line. CSV gains three trailing usage columns, empty when no provider usage was
+  reported.
+- Tests cover non-streaming and streaming OpenAI/Anthropic usage, chunk-split SSE events,
+  usage-less responses, malformed/oversized bodies, old JSONL lines, CSV/JSON/CLI output, and
+  prove response bytes and the fake credentials never change or leak.
+
 ## Owner review follow-ups (requested 2026-11-26, completed 2026-11-27)
 - [x] Auto-detection validates JSON before selecting JSON, keeps cargo/test output with embedded
   snapshot diffs on the cargo compressor, and only auto-selects diff for input that starts as a
@@ -285,6 +317,26 @@ Acceptance (all met):
   Entries retain their recorded Unix timestamp; exports contain only labels, sizes and counts.
 
 ## Log
+- 2026-11-28: **M13 provider-reported usage accounting and estimator calibration.** `stats` can now
+  show the provider's real token counts next to tokpress's own estimate. The proxy taps response
+  bodies read-only: non-streaming JSON is buffered up to 4 MiB and parsed after forwarding, while
+  SSE is scanned line by line (512 KiB cap) as chunks arrive, merging `message_start`/
+  `message_delta` and `response.completed`/final-usage events. Supported shapes are OpenAI chat
+  completions, OpenAI Responses and Anthropic Messages, including cached-input fields. The tap
+  runs only for generation endpoints when `--stats` or `--record` is active, is fed before each
+  write so a client disconnect still counts usage already received, and records once after the
+  response (an upstream failure records the normal entry with no usage). Bytes, status and headers
+  are untouched and SSE is still flushed per read. `StatsEntry` gained optional `usage`; the JSONL
+  store stays schema version 1, so pre-M13 lines read as zero usage. `Totals`, text/JSON reports
+  and CSV expose `requests`, `input_tokens`, `output_tokens`, `cached_input_tokens`,
+  `estimated_input_tokens` and `actual_to_estimate_ratio`; text prints `provider usage:` and a
+  `calibration:` line (e.g. estimate 100 vs actual input 150 tokens, 1.50x). CSV appends
+  `usage_input_tokens,usage_output_tokens,usage_cached_input_tokens`, empty when absent. Tests add
+  11 unit tests for parsing/tap limits and 2 stats round-trip/legacy tests, plus 3 loopback proxy
+  integration tests proving OpenAI non-streaming, OpenAI streaming and Anthropic streaming usage is
+  recorded while response bytes stay identical and fake credentials never appear in the store or
+  logs. Suite: 411 tests. `cargo fmt --all`, `cargo build --workspace`, `cargo test --workspace`
+  and `cargo clippy --workspace --all-targets -- -D warnings` are green.
 - 2026-11-28: **Layer 1 stack-trace extension — Go, JVM, Node.js and .NET.** The existing
   `stacktrace` compressor (and `--kind stacktrace`) now recognises four more trace layouts in
   addition to Rust and Python. Detection is conservative and requires both a header and a real
@@ -761,13 +813,13 @@ Acceptance (all met):
     `cargo clippy --workspace --all-targets -- -D warnings`.
 
 ## Next
-- All numbered milestones (M0–M12) and the requested layer-1 extensions (test runners, search
+- All numbered milestones (M0–M13) and the requested layer-1 extensions (test runners, search
   results, package installers, container logs, multi-language stack traces) are complete. Future
   work should be explicitly requested by the owner; do not start new unnumbered follow-up work
   on your own.
 - Candidates if the owner asks for more (in rough order of value): exact tokenizer support behind
-  the existing estimator, provider-reported usage accounting/calibration for `stats`, and an
-  optional Python SDK built on the HTTP API. None is started.
+  the existing estimator, calibrating the estimator's divisor from the recorded
+  `actual_to_estimate_ratio`, and an optional Python SDK built on the HTTP API. None is started.
 - For a release, bump `VERSION.md`, the workspace crate version, the npm packages and
   `Formula/tokpress.rb` together, push to `main`, and let the workflow build the six targets,
   tag `vX.Y.Z`, attach archives/checksums, and publish npm/crates.io only when the optional

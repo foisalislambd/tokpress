@@ -696,6 +696,184 @@ fn proxy_records_secret_free_stats_to_the_store() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+fn wait_for_stats(path: &std::path::Path, requests: usize) -> tokpress::stats::ReadOutcome {
+    for _ in 0..200 {
+        let outcome = StatsStore::new(path).read().expect("read stats store");
+        if outcome.summary.totals.requests >= requests {
+            return outcome;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    panic!("stats store did not receive {requests} request(s)");
+}
+
+#[test]
+fn non_streaming_provider_usage_is_recorded_without_changing_the_response() {
+    const RESPONSE: &[u8] = br#"{"id":"chatcmpl-usage","choices":[],"usage":{"prompt_tokens":123,"completion_tokens":45,"total_tokens":168,"prompt_tokens_details":{"cached_tokens":100}}}"#;
+    let dir = std::env::temp_dir().join(format!("tokpress-proxy-usage-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create stats dir");
+    let path = dir.join("stats.jsonl");
+
+    let (mock_address, mock) = spawn_mock(|_request, mut stream| {
+        respond(
+            &mut stream,
+            200,
+            "OK",
+            &[("Content-Type", "application/json")],
+            RESPONSE,
+        );
+    });
+    let proxy = start_proxy_with_store(
+        format!("http://{mock_address}"),
+        true,
+        true,
+        StatsStore::new(&path),
+    );
+    let body = chat_request("small tool output", false);
+    let mut client = send_request(
+        proxy.address,
+        "POST",
+        "/v1/chat/completions",
+        &[("Content-Type", "application/json")],
+        body.as_bytes(),
+    );
+    let raw = read_all(&mut client);
+    let (status, _, response_body) = parse_response(&raw);
+    assert_eq!(status, 200);
+    assert_eq!(
+        response_body, RESPONSE,
+        "usage inspection must not rewrite the response"
+    );
+    mock.join().expect("mock thread");
+
+    let outcome = wait_for_stats(&path, 1);
+    assert_eq!(outcome.summary.totals.usage_requests, 1);
+    assert_eq!(outcome.summary.totals.usage_input_tokens, 123);
+    assert_eq!(outcome.summary.totals.usage_output_tokens, 45);
+    assert_eq!(outcome.summary.totals.usage_cached_input_tokens, 100);
+    assert_eq!(
+        outcome.entries[0].usage,
+        Some(tokpress::stats::TokenUsage::new(123, 45, 100))
+    );
+    let stored = std::fs::read_to_string(&path).expect("stored stats line");
+    assert!(stored.contains("\"usage\""));
+    assert!(stored.contains("\"input_tokens\":123"));
+    assert!(!stored.contains("small tool output"));
+    let logs = proxy.finish().join("\n");
+    assert!(
+        logs.contains("provider usage input 123 output 45 cached 100"),
+        "{logs}"
+    );
+    assert!(!logs.contains("small tool output"), "{logs}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn anthropic_stream_usage_is_summed_without_rewriting_events() {
+    let dir = std::env::temp_dir().join(format!("tokpress-proxy-usage-sse-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create stats dir");
+    let path = dir.join("stats.jsonl");
+
+    let (mock_address, mock) = spawn_mock(|_request, mut stream| {
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+        )
+        .expect("write SSE headers");
+        write_chunk(&mut stream, ANTHROPIC_FIRST_EVENT);
+        write_chunk(&mut stream, ANTHROPIC_REMAINING_EVENTS);
+        stream.write_all(b"0\r\n\r\n").expect("finish chunked body");
+        stream.flush().expect("flush SSE");
+    });
+    let proxy = start_proxy_with_store(
+        format!("http://{mock_address}"),
+        true,
+        false,
+        StatsStore::new(&path),
+    );
+    let body = anthropic_request(CARGO, true);
+    let mut client = send_request(
+        proxy.address,
+        "POST",
+        "/v1/messages",
+        &[("Content-Type", "application/json")],
+        body.as_bytes(),
+    );
+    let raw = read_all(&mut client);
+    let (status, _, response_body) = parse_response(&raw);
+    assert_eq!(status, 200);
+    let expected = [ANTHROPIC_FIRST_EVENT, ANTHROPIC_REMAINING_EVENTS].concat();
+    assert_eq!(response_body, expected, "SSE events pass through verbatim");
+    mock.join().expect("mock thread");
+
+    let outcome = wait_for_stats(&path, 1);
+    assert_eq!(outcome.summary.totals.usage_requests, 1);
+    assert_eq!(outcome.summary.totals.usage_input_tokens, 10);
+    // message_start reports 1 output token, message_delta the final 2.
+    assert_eq!(outcome.summary.totals.usage_output_tokens, 2);
+    assert_eq!(outcome.summary.totals.usage_cached_input_tokens, 0);
+    proxy.finish();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn openai_stream_final_usage_chunk_is_recorded() {
+    let dir = std::env::temp_dir().join(format!(
+        "tokpress-proxy-usage-openai-sse-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create stats dir");
+    let path = dir.join("stats.jsonl");
+    let first = b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n".to_vec();
+    let usage =
+        b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":77,\"completion_tokens\":8}}\n\n";
+    let done = b"data: [DONE]\n\n";
+
+    let first_for_mock = first.clone();
+    let (mock_address, mock) = spawn_mock(move |_request, mut stream| {
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+        )
+        .expect("write SSE headers");
+        write_chunk(&mut stream, &first_for_mock);
+        write_chunk(&mut stream, usage);
+        write_chunk(&mut stream, done);
+        stream.write_all(b"0\r\n\r\n").expect("finish chunked body");
+        stream.flush().expect("flush SSE");
+    });
+    let proxy = start_proxy_with_store(
+        format!("http://{mock_address}"),
+        true,
+        false,
+        StatsStore::new(&path),
+    );
+    let body = chat_request("small tool output", true);
+    let mut client = send_request(
+        proxy.address,
+        "POST",
+        "/v1/chat/completions",
+        &[("Content-Type", "application/json")],
+        body.as_bytes(),
+    );
+    let raw = read_all(&mut client);
+    let (status, _, response_body) = parse_response(&raw);
+    assert_eq!(status, 200);
+    let expected = [first, usage.to_vec(), done.to_vec()].concat();
+    assert_eq!(response_body, expected, "SSE bytes pass through verbatim");
+    mock.join().expect("mock thread");
+
+    let outcome = wait_for_stats(&path, 1);
+    assert_eq!(outcome.summary.totals.usage_requests, 1);
+    assert_eq!(outcome.summary.totals.usage_input_tokens, 77);
+    assert_eq!(outcome.summary.totals.usage_output_tokens, 8);
+    proxy.finish();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn cli_serve_records_stats_store_when_asked() {
     let dir = std::env::temp_dir().join(format!("tokpress-cli-stats-{}", std::process::id()));
