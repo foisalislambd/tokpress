@@ -42,10 +42,11 @@
 //! * [`cli`] implements the full `tokpress` command-line interface.
 //!
 //! The binary is installed with `cargo install tokpress`, `npm install -g
-//! tokpress`, Homebrew, or the release install scripts. See the
-//! [README](https://github.com/foisalislambd/tokpress#readme) for every method,
-//! configuration and the measured savings. See AGENTS.md and ROADMAP.md for the
-//! design and current state.
+//! tokpress`, Homebrew, or the release install scripts. A dependency-free
+//! Python SDK that drives the same binary and proxy lives under `python/`.
+//! See the [README](https://github.com/foisalislambd/tokpress#readme) for every
+//! method, configuration and the measured savings. See AGENTS.md and ROADMAP.md
+//! for the design and current state.
 
 pub mod cli;
 pub mod compress;

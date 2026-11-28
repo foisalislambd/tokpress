@@ -136,6 +136,24 @@ fn version_file_matches_every_package_version() {
         "Formula version"
     );
     assert_eq!(formula_tag(&formula), Some(version.as_str()), "Formula tag");
+
+    let pyproject = fs::read_to_string(repo_root().join("python/pyproject.toml"))
+        .expect("python/pyproject.toml");
+    let pyproject_version = pyproject.lines().find_map(|line| {
+        line.strip_prefix("version = \"")
+            .and_then(|rest| rest.strip_suffix('"'))
+    });
+    assert_eq!(
+        pyproject_version,
+        Some(version.as_str()),
+        "Python SDK pyproject version"
+    );
+    let python_init = fs::read_to_string(repo_root().join("python/tokpress/__init__.py"))
+        .expect("python/tokpress/__init__.py");
+    assert!(
+        python_init.contains(&format!("__version__ = \"{version}\"")),
+        "Python SDK __version__ must match VERSION.md"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -445,6 +463,8 @@ fn ci_runs_the_full_test_script() {
         "cmp \"$tmp/opencode.original\"",
         "cmp \"$tmp/profile.original\"",
         "nothing to remove",
+        "python3 -m unittest discover",
+        "python/tests",
     ] {
         assert!(
             script.contains(expected),

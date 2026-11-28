@@ -88,7 +88,7 @@ Other software and your own settings are left alone. A second uninstall reports
 | 2 | Session-scoped wrapper | `tokpress wrap opencode` (or `claude`, `codex`, `cline`, `aider`, `continue`, `goose`) |
 | 3 | Persistent service only | `tokpress install` |
 | 4 | Foreground proxy + manual base URL | `tokpress serve` and set the URL yourself |
-| 5 | Rust crate API (library/SDK) | depend on the `tokpress` crate |
+| 5 | Library / SDK APIs | Rust crate, or the Python SDK |
 | 6 | Pipe filter, no proxy | `tokpress trim` |
 
 ### 1. One-command setup (recommended)
@@ -165,17 +165,27 @@ Then use `http://127.0.0.1:8787/v1` for OpenAI-style clients and
 needs no service; see [Local HTTP proxy](#local-http-proxy-openai--anthropic-available-now)
 and [Use with opencode, Cursor and scripts](#use-with-opencode-cursor-and-scripts).
 
-### 5. Library / Rust crate API
+### 5. Library / SDK APIs
 
-Use the same compressors and proxy in-process from Rust:
+Use the same compressors and proxy in-process from Rust, or drive the installed
+binary from Python:
 
 ```toml
+# Rust
 [dependencies]
 tokpress = "0.0.1"
 ```
 
-See [Library / Rust crate API](#library--rust-crate-api) for a runnable example
-and the public modules.
+```python
+# Python (the tokpress binary must be installed first)
+from tokpress import Tokpress
+
+with Tokpress().serve(upstream="https://api.openai.com") as proxy:
+    print(proxy.openai_base_url)   # http://127.0.0.1:<port>/v1
+```
+
+See [Library / Rust crate API](#library--rust-crate-api) and
+[Python SDK](#python-sdk) for runnable examples and the public modules.
 
 ### 6. Pipe filter, no proxy
 
@@ -712,6 +722,43 @@ Public modules:
 returns the original text when a candidate is not smaller in both estimated
 tokens and bytes. Build the API docs locally with `cargo doc --open`, or read
 them at <https://docs.rs/tokpress>. The crate is Apache-2.0.
+
+### Python SDK
+
+`python/` contains a dependency-free SDK that drives the same binary and proxy.
+Install it from a checkout (or `pip install tokpress-sdk` once published):
+
+```sh
+pip install ./python
+```
+
+The SDK does not bundle the binary. Install tokpress first (`npm install -g
+tokpress`, `cargo install tokpress`, Homebrew, or a release installer); the SDK
+finds it on `PATH`, honours `TOKPRESS_BIN`, and also uses
+`target/debug/tokpress` in a source checkout.
+
+```python
+from tokpress import Tokpress
+
+with Tokpress().serve(upstream="https://api.openai.com", args=["--record"]) as proxy:
+    response = proxy.post_json(
+        "/v1/chat/completions",
+        {"model": "gpt-4o-mini", "messages": [{"role": "user", "content": "hello"}]},
+        headers={"Authorization": "Bearer $OPENAI_API_KEY"},
+    )
+    print(proxy.openai_base_url, response.status)
+
+sdk = Tokpress()
+compressed = sdk.trim("running 1 test\ntest a ... ok\ntest result: ok. 1 passed\n")
+print(sdk.count(compressed), sdk.count_details(compressed))
+```
+
+`proxy.anthropic_base_url` is the root URL for Anthropic clients.
+`listen="127.0.0.1:0"` picks a free port; a session started by the SDK stops on
+exit, and `Tokpress.attach(url)` attaches to an existing proxy without stopping
+it. `tokpress.environment()` returns the same base-URL variables as
+`tokpress setup`. See [python/README.md](python/README.md) for configuration,
+`trim_bytes`, and the security notes.
 
 ## Use with opencode, Cursor and scripts
 

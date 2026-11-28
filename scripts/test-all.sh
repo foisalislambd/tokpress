@@ -6,8 +6,9 @@
 # a loopback mock upstream plus `tokpress serve`, then exercises setup, doctor
 # and uninstall against a throwaway prefix.
 #
-# Requirements: cargo (with a Rust toolchain), curl, and a POSIX shell. Every
-# network connection is loopback; no real API key or LLM is used.
+# Requirements: cargo (with a Rust toolchain), python3 (3.9+), curl, and a
+# POSIX shell. Every network connection is loopback; no real API key or LLM is
+# used.
 #
 # Usage:
 #   sh scripts/test-all.sh
@@ -24,7 +25,7 @@ fail() {
     exit 1
 }
 
-for tool in cargo curl grep sed awk cmp; do
+for tool in cargo python3 curl grep sed awk cmp; do
     command -v "$tool" >/dev/null 2>&1 || fail "missing required command: $tool"
 done
 
@@ -39,6 +40,9 @@ cargo build --workspace
 
 echo "==> cargo test --workspace"
 cargo test --workspace
+
+echo "==> Python SDK tests (loopback mock upstream + real tokpress serve)"
+python3 -m unittest discover -s python/tests -v
 
 echo "==> end-to-end: proxy + setup/doctor/uninstall"
 cargo build --workspace --example mock_upstream

@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tokpress-sdk"
+version = "0.0.1"
+description = "Python SDK for the tokpress local token-compression proxy and CLI"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "Apache-2.0" }
+authors = [{ name = "tokpress contributors" }]
+keywords = ["llm", "tokens", "prompt", "compression", "proxy", "openai", "anthropic"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: OS Independent",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://github.com/foisalislambd/tokpress"
+Repository = "https://github.com/foisalislambd/tokpress"
+Documentation = "https://github.com/foisalislambd/tokpress#library--rust-crate-api"
+
+[tool.setuptools]
+packages = ["tokpress"]
+
+[tool.setuptools.package-data]
+tokpress = ["py.typed"]

@@ -25,6 +25,7 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 - [x] M14 Configurable estimator divisor + `tokpress calibrate` (CLI/env/config `chars_per_token`, weighted suggestion from provider usage, byte-preserving `--apply`)
 - [x] M15 Per-provider/model estimator profiles (`calibrate --by-profile`, `[estimate.profiles]`, proxy resolution and `stats` by-profile totals)
 - [x] M16 Optional exact token counting via a local tokenizer command (`tokpress count --tokenizer-command`, `[estimate] tokenizer_command`, `TOKPRESS_TOKENIZER_COMMAND`; timeout, output cap, secret-free failures, tests)
+- [x] M17 Optional Python SDK (`python/`, distribution `tokpress-sdk`, dependency-free wrapper around the binary and proxy; `trim`/`count`/`serve`/`attach`/`environment`, loopback integration tests with diagnostics survival)
 
 ## Upcoming milestones (M7–M11)
 
@@ -385,6 +386,41 @@ Acceptance (all met):
   secret-free errors. A config-driven `trim` test proves the command is not invoked and cargo
   errors, failing tests and `file:line` locations still survive compression.
 
+### M17 — Optional Python SDK
+
+The roadmap's remaining named candidate: a thin SDK built on the existing HTTP API and CLI,
+without duplicating the compressors or bundling tokenizer data.
+
+Acceptance (all met):
+
+- `python/` ships a dependency-free, typed Python 3.9+ package (`tokpress-sdk`, imported as
+  `tokpress`) that drives the installed binary. `Tokpress` resolves it from an explicit path,
+  `TOKPRESS_BIN`, `PATH`, or a source checkout's `target/{debug,release}`; a missing binary raises
+  `TokpressNotFoundError` with install hints. `config=False` passes `--no-config`, a path passes
+  `--config`, and per-instance `env` is merged only into child processes, never into the caller.
+- API: `trim`, `trim_bytes`, `count`, `count_details`, `version`, `run`, `serve`, `attach` and
+  `environment`. `ProxySession` exposes `base_url`, `openai_base_url`, `anthropic_base_url`, `url`,
+  `health`, `wait_ready`, `request`, `post_json`, `logs`, and an idempotent `stop`. `serve` starts
+  `tokpress serve`, waits for the printed address and `/health`, supports `listen=127.0.0.1:0` for
+  an ephemeral port, and stops only the process it started. `attach` never stops an existing proxy.
+  Loopback requests deliberately ignore `http_proxy`/`https_proxy`.
+- `environment()` returns exactly the setup/wrap base URLs (OpenAI `/v1`, Anthropic root,
+  OpenRouter/Gemini/Groq/DeepSeek/Together prefixes) and contains no keys.
+- Tests (`python/tests/test_sdk.py`, 16 cases) cover URL/env helpers, binary resolution and clear
+  failures, `trim`/`count`/`version`, forced kind and divisor, config and child-env isolation,
+  non-UTF-8 `trim_bytes`, input-free error messages, version sync, an OpenAI tool result compressed
+  through a loopback mock upstream with `error[E0425]`, `src/lib.rs:5:9`, `test result: FAILED`,
+  panic text and `tests::test_div_zero` surviving while passing tests disappear, byte-exact
+  invalid-JSON pass-through, upstream HTTP errors returned without raising, Anthropic `tool_result`
+  compression with `x-api-key` forwarded untouched, Anthropic SSE pass-through with provider usage
+  recorded, `attach` and idempotent `stop`, and a closed-port error. Fake keys are asserted absent
+  from logs and the stats store.
+- `scripts/test-all.sh` requires Python 3 and runs the SDK suite after `cargo test`; CI's check job
+  runs that script. `VERSION.md`, `python/pyproject.toml`, `python/tokpress/__init__.py`, README,
+  packaging docs and the release tests stay in sync. README method 5 and the library section
+  document the SDK; the Python README covers install, proxy sessions, trim/count, environment
+  variables and security.
+
 ## Owner review follow-ups (requested 2026-11-26, completed 2026-11-27)
 - [x] Auto-detection validates JSON before selecting JSON, keeps cargo/test output with embedded
   snapshot diffs on the cargo compressor, and only auto-selects diff for input that starts as a
@@ -408,6 +444,40 @@ Acceptance (all met):
   Entries retain their recorded Unix timestamp; exports contain only labels, sizes and counts.
 
 ## Log
+- 2026-11-28: **M17 complete — optional Python SDK.** The roadmap's remaining named candidate is
+  now implemented as a dependency-free Python 3.9+ package (`tokpress-sdk`, imported as
+  `tokpress`) under `python/`. It is a thin wrapper around the installed binary, not a second
+  compressor: `Tokpress` resolves the executable from an explicit path, `TOKPRESS_BIN`, `PATH`, or
+  a source checkout's `target/{debug,release}`, and offers `trim`/`trim_bytes`, `count`,
+  `count_details`, `version`, `run`, `serve`, `attach` and `environment` plus
+  `--config`/`--no-config` isolation. `ProxySession` starts `tokpress serve`, waits for the printed
+  address and `/health`, supports `listen="127.0.0.1:0"` for an ephemeral port, exposes
+  `openai_base_url`/`anthropic_base_url`/`url`/`request`/`post_json`/`logs`, stops only a process it
+  started, and has an idempotent `stop`; `attach` never stops an existing proxy. Loopback requests
+  ignore `http_proxy`/`https_proxy`. `environment()` mirrors the setup/wrap base URLs and contains
+  no keys. Added 16 Python tests in `python/tests/test_sdk.py`: URL/env mapping, binary resolution
+  and clear missing-binary/closed-port errors, trim/count/version, forced kind and divisor, config
+  and child-env isolation, non-UTF-8 `trim_bytes`, input-free failure messages, version sync,
+  upstream HTTP errors returned without raising, OpenAI tool-output compression through a
+  loopback mock upstream with `error[E0425]`, `src/lib.rs:5:9`, `test result: FAILED`, panic text
+  and `tests::test_div_zero` surviving while passing tests disappear, byte-exact invalid-JSON
+  pass-through, Anthropic `tool_result` compression with `x-api-key` forwarded untouched, Anthropic
+  SSE pass-through with provider usage recorded, and `attach`/idempotent `stop`; fake keys are
+  asserted absent from the proxy log and stats store. `scripts/test-all.sh` now requires Python 3
+  and runs the suite after `cargo test`; CI's check job runs that script. README method 5 and the
+  library section document the SDK, and `VERSION.md`, `python/pyproject.toml`,
+  `python/tokpress/__init__.py`, packaging docs and `tests/release.rs` stay in sync. Repeated
+  full-suite runs exposed a pre-existing `ETXTBSY` race in the tokenizer unit tests: they wrote
+  executable helper scripts into `/tmp` while sibling tests were spawning processes. Those helpers
+  now live as committed, executable fixtures under `crates/tokpress/tests/fixtures/tokenizers/`, so
+  no test rewrites an executable; 20 consecutive `cargo test --workspace` runs stayed green. No
+  compressor changed, so the measured corpus is unchanged: **6,944 → 4,546 estimated tokens
+  (−34.5%)** and **27,612 → 18,143 bytes (−34.3%)**. Suite now has **464 tests** (448 Rust: 322
+  unit, 2 benchmark, 41 CLI, 20 packaging, 26 proxy, 11 release, 8 setup, 1 smoke, 5 transparent,
+  11 wrap, 1 doctest; plus 16 Python SDK tests). `cargo fmt --all`, `cargo build --workspace`,
+  `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings` and
+  `sh scripts/test-all.sh` are green; all SDK tests use loopback mocks and fake keys, and no
+  secrets appear in output, logs or the stats store.
 - 2026-11-28: **M16 optional exact token counting via a local tokenizer command.** The estimator
   stays a zero-config, dependency-free heuristic by default, but `tokpress count` can now delegate
   to any local exact tokenizer without bundling model vocabularies. The executable is selected by
@@ -966,17 +1036,20 @@ Acceptance (all met):
     `cargo clippy --workspace --all-targets -- -D warnings`.
 
 ## Next
-- All numbered milestones (M0–M16) and the requested layer-1 extensions (test runners, search
+- All numbered milestones (M0–M17) and the requested layer-1 extensions (test runners, search
   results, package installers, container logs, multi-language stack traces) are complete. Future
   work should be explicitly requested by the owner; do not start new unnumbered follow-up work
   on your own.
 - The M1 exact-tokenizer candidate landed as M16: `tokpress count` can call a local exact-tokenizer
-  command without bundling vocabularies. The remaining candidate is an optional Python SDK built on
-  the HTTP API; it is not started.
-- For a release, bump `VERSION.md`, the workspace crate version, the npm packages and
-  `Formula/tokpress.rb` together, push to `main`, and let the workflow build the six targets,
-  tag `vX.Y.Z`, attach archives/checksums, and publish npm/crates.io only when the optional
-  tokens exist.
+  command without bundling vocabularies. The optional Python SDK candidate landed as M17:
+  `python/` (distribution `tokpress-sdk`) drives the same binary and proxy and is covered by 16
+  loopback tests.
+- Keep the Python SDK version in sync with `VERSION.md` when preparing a release, and run
+  `python3 -m unittest discover -s python/tests -v` (also part of `scripts/test-all.sh`).
+- For a release, bump `VERSION.md`, the workspace crate version, the npm packages, the Python SDK
+  (`python/pyproject.toml` and `python/tokpress/__init__.py`) and `Formula/tokpress.rb` together,
+  push to `main`, and let the workflow build the six targets, tag `vX.Y.Z`, attach
+  archives/checksums, and publish npm/crates.io only when the optional tokens exist.
 - Keep `sh scripts/test-all.sh`, the full suite, the measured-savings floors in
   `tests/bench.rs` (including the container and Go/JVM/Node/.NET stack-trace fixtures), the
   secret-free stats assertions and the release-policy tests green. Re-run
