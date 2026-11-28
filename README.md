@@ -8,7 +8,7 @@ A small, fast, single-binary token-compression **proxy** and **CLI filter** writ
 Point your AI tools at it, or pipe a noisy log through it, and get the same information in far fewer tokens.
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Rust 1.82+](https://img.shields.io/badge/rust-1.82%2B-orange.svg)](https://www.rust-lang.org/)
+[![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org/)
 
 </div>
 
@@ -18,7 +18,7 @@ tokpress: kind=cargo tokens 48789 -> 4963 (89.8% saved), bytes 195154 -> 19852
 ```
 
 > **Status: feature complete (v0.0.1).** Development is finished: milestones M0–M27 are done and
-> 613 Rust tests, 16 Python SDK tests and 3 npm launcher tests pass. The first GitHub release,
+> 616 Rust tests, 16 Python SDK tests and 3 npm launcher tests pass. The first GitHub release,
 > npm package and crates.io crate have **not been published yet**, so for now
 > [build from source](#from-source-works-today). See [CHANGELOG.md](CHANGELOG.md) for the known open item.
 
@@ -188,7 +188,7 @@ See [docs/library.md](docs/library.md).
 
 ### From source (works today)
 
-Requires Rust 1.82 or newer.
+Requires Rust 1.88 or newer.
 
 ```sh
 git clone https://github.com/foisalislambd/tokpress
@@ -226,7 +226,7 @@ irm https://raw.githubusercontent.com/foisalislambd/tokpress/main/scripts/instal
 ### Cargo
 
 ```sh
-cargo install tokpress          # from crates.io, once published; needs Rust 1.82+
+cargo install tokpress          # from crates.io, once published; needs Rust 1.88+
 ```
 
 ### Homebrew
@@ -536,7 +536,7 @@ permissively licensed. Request flow and module details: [docs/development.md](do
 sh scripts/test-all.sh     # fmt, clippy -D warnings, build, tests, Python SDK, end-to-end
 ```
 
-At the final commit: **613 Rust tests** (447 unit, 165 integration across 9 suites, 1 doc-test),
+At the final commit: **616 Rust tests** (448 unit, 167 integration across 9 suites, 1 doc-test),
 **16 Python SDK tests** and **3 npm launcher tests** all pass; `cargo fmt --check`,
 `cargo clippy --all-targets -- -D warnings` and `cargo build --release` are clean. The end-to-end
 step starts a loopback mock upstream plus `tokpress serve`, proves that errors survive and

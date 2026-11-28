@@ -3,7 +3,7 @@
 All notable changes to tokpress are recorded here. The release version lives in
 [`VERSION.md`](VERSION.md); format follows [Keep a Changelog](https://keepachangelog.com/).
 
-## [0.0.1] - 2026-11-28 (development complete, first release pending)
+## [0.0.1] - 2026-11-28 (first release)
 
 First feature-complete version. Milestones M0–M27 are done (see [ROADMAP.md](ROADMAP.md)).
 
@@ -38,10 +38,16 @@ First feature-complete version. Milestones M0–M27 are done (see [ROADMAP.md](R
 - `VERSION.md`-gated release workflow (M9); deep audit and production checklist (M11).
 - Dependency-free Python SDK (M17).
 
+### Production hardening (final pass)
+- Fixed `.github/workflows/release.yml` (`secrets` moved to job-level `env`), added `ci.yml`
+  (fmt, clippy, tests, Python SDK, e2e, npm launcher test, build on the minimum Rust version),
+  a `dry_run` dispatch input, and a smoke test of each natively runnable release binary.
+- Proxy: cap on simultaneous requests (`503` + `Retry-After`), panic containment per request,
+  poison-tolerant in-flight counter, warning when bound to a non-loopback address.
+- Minimum supported Rust version corrected from 1.82 to 1.88: the committed `Cargo.lock`
+  does not build on older toolchains, and CI now verifies 1.88.
+
 ### Documentation
 - Rewritten README and a `docs/` reference (setup, compressors, proxy, measuring,
   configuration, library, benchmarks, development, production readiness).
 
-### Known issues
-- `.github/workflows/release.yml` was rejected by GitHub as an invalid workflow file ("workflow file issue"; most likely
-  `secrets` used in a step-level `if:`), so no release has been cut yet.

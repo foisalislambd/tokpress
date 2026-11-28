@@ -1345,6 +1345,7 @@ fn run_serve<E: Write>(args: &ServeArgs, config: &Config, stderr: &mut E) -> i32
         prune: settings.prune,
         cache: settings.cache,
         max_body_bytes: settings.max_body_bytes,
+        max_concurrent_requests: proxy::DEFAULT_MAX_CONCURRENT_REQUESTS,
         chars_per_token: settings.chars_per_token,
         profiles: settings.profiles.clone(),
         stats: settings.stats,
@@ -1362,6 +1363,12 @@ fn run_serve<E: Write>(args: &ServeArgs, config: &Config, stderr: &mut E) -> i32
 
     let address = proxy.local_addr();
     let _ = writeln!(stderr, "tokpress {VERSION}: listening on http://{address}");
+    if !address.ip().is_loopback() {
+        let _ = writeln!(
+            stderr,
+            "tokpress: warning: listening on a non-loopback address ({address}). The proxy has no authentication and forwards your clients' API keys; anyone who can reach this port can use it. Prefer 127.0.0.1."
+        );
+    }
     let _ = writeln!(
         stderr,
         "tokpress: upstream {} (compression {}, pruning {}, read dedup {}, cache prefix {}, cache_control {}, estimate {} chars/token)",

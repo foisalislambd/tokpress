@@ -40,16 +40,32 @@ struct ActiveHandlers {
     idle: Condvar,
 }
 
+/// Lock the in-flight counter, tolerating poisoning: the counter is a plain
+/// integer that is always valid, and a panicking handler must not take the
+/// whole proxy down with it.
+fn lock_count(count: &Mutex<usize>) -> std::sync::MutexGuard<'_, usize> {
+    count
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 impl ActiveHandlers {
+    fn current(&self) -> usize {
+        *lock_count(&self.count)
+    }
+
     fn enter(self: &Arc<Self>) -> ActiveGuard {
-        *self.count.lock().expect("active handler count") += 1;
+        *lock_count(&self.count) += 1;
         ActiveGuard(self.clone())
     }
 
     fn wait_idle(&self) {
-        let mut count = self.count.lock().expect("active handler count");
+        let mut count = lock_count(&self.count);
         while *count > 0 {
-            count = self.idle.wait(count).expect("active handler wait");
+            count = self
+                .idle
+                .wait(count)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
     }
 }
@@ -58,7 +74,7 @@ struct ActiveGuard(Arc<ActiveHandlers>);
 
 impl Drop for ActiveGuard {
     fn drop(&mut self) {
-        let mut count = self.0.count.lock().expect("active handler count");
+        let mut count = lock_count(&self.0.count);
         *count = count.saturating_sub(1);
         if *count == 0 {
             self.0.idle.notify_all();
@@ -144,12 +160,37 @@ impl Proxy {
     /// Serve until [`Proxy::shutdown`] is called or the listener dies.
     pub fn run(&self) -> io::Result<()> {
         for request in self.server.incoming_requests() {
+            let limit = self.config.max_concurrent_requests;
+            if limit > 0 && self.active.current() >= limit {
+                // Answer immediately on the accept thread: no new thread, no body read.
+                self.config
+                    .log("rejected request: too many concurrent requests");
+                let mut response = Response::from_data(error_json(
+                    "tokpress: too many concurrent requests, retry shortly",
+                ))
+                .with_status_code(StatusCode(503));
+                for (name, value) in [("Content-Type", "application/json"), ("Retry-After", "1")] {
+                    if let Ok(header) = Header::from_bytes(name, value) {
+                        response = response.with_header(header);
+                    }
+                }
+                let _ = request.respond(response);
+                continue;
+            }
             let config = self.config.clone();
             let agent = self.agent.clone();
             let guard = self.active.enter();
             thread::spawn(move || {
                 let _guard = guard;
-                handle(request, &config, &agent);
+                // A bug in request handling must never take the proxy down. The
+                // dropped request is answered with a 500 by the HTTP layer, and
+                // only a fixed, secret-free line is logged.
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    handle(request, &config, &agent);
+                }));
+                if outcome.is_err() {
+                    config.log("internal error while handling a request (request dropped)");
+                }
             });
         }
         // Also wait here so joining the server thread guarantees that the
@@ -816,18 +857,39 @@ fn error_json(message: &str) -> Vec<u8> {
     .into_bytes()
 }
 
+fn json_content_type() -> Header {
+    // Both inputs are static ASCII, so this cannot fail.
+    Header::from_bytes("Content-Type", "application/json").expect("static header is valid")
+}
+
 fn respond_json(request: Request, status: u16, body: Vec<u8>) {
     let response = Response::from_data(body)
         .with_status_code(StatusCode(status))
-        .with_header(
-            Header::from_bytes("Content-Type", "application/json").expect("static header is valid"),
-        );
+        .with_header(json_content_type());
     let _ = request.respond(response);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handler_counter_survives_a_panicking_handler() {
+        let active = Arc::new(ActiveHandlers::default());
+        let poisoner = active.clone();
+        let _ = thread::spawn(move || {
+            let _guard = poisoner.count.lock().expect("lock");
+            panic!("simulated handler panic while holding the counter");
+        })
+        .join();
+        assert!(active.count.is_poisoned());
+        // The proxy keeps counting and can still drain on shutdown.
+        let guard = active.enter();
+        assert_eq!(active.current(), 1);
+        drop(guard);
+        assert_eq!(active.current(), 0);
+        active.wait_idle();
+    }
 
     #[test]
     fn joins_upstream_paths_without_double_slashes() {

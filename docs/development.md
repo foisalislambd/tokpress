@@ -59,7 +59,7 @@ Other top-level directories:
 
 ## Testing
 
-Requirements: Rust 1.82+, Python 3.9+, `curl`, and a POSIX shell. Node.js 18+ is
+Requirements: Rust 1.88+, Python 3.9+, `curl`, and a POSIX shell. Node.js 18+ is
 only needed for the npm launcher test. All network traffic in tests is loopback.
 
 ```sh
@@ -81,14 +81,14 @@ The script runs, in order:
 Individual pieces:
 
 ```sh
-cargo test --workspace                       # 613 Rust tests
+cargo test --workspace                       # 616 Rust tests
 python3 -m unittest discover -s python/tests # 16 Python SDK tests
 node --test npm/tokpress/test/platform.test.js   # 3 npm launcher tests
 cargo run --release --example bench          # fixture savings table
 ```
 
-Rust test breakdown at the final commit: 447 unit tests, plus integration suites
-`cli` (66), `proxy` (41), `packaging` (20), `release` (11), `wrap` (11),
+Rust test breakdown at the final commit: 448 unit tests, plus integration suites
+`cli` (66), `proxy` (43), `packaging` (20), `release` (11), `wrap` (11),
 `setup` (8), `transparent` (5), `bench` (2), `smoke` (1) and 1 doc-test.
 
 ## Contributing notes

@@ -396,6 +396,7 @@ fn start_proxy(upstream: String, host_routes: Vec<Route>) -> RunningProxy {
         prune: PruneConfig::default(),
         cache: CacheConfig::default(),
         max_body_bytes: 4 * 1024 * 1024,
+        max_concurrent_requests: 256,
         stats: false,
         stats_store: None,
         chars_per_token: tokpress::tokens::DEFAULT_CHARS_PER_TOKEN,

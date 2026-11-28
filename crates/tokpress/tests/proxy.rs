@@ -385,6 +385,7 @@ fn start_proxy_full(
         prune,
         cache,
         max_body_bytes,
+        max_concurrent_requests: 256,
         stats,
         stats_store,
         chars_per_token,
@@ -407,6 +408,7 @@ fn start_gemini_proxy(
         prune: tokpress::proxy::PruneConfig::default(),
         cache: tokpress::proxy::CacheConfig::default(),
         max_body_bytes: 4 * 1024 * 1024,
+        max_concurrent_requests: 256,
         stats,
         stats_store,
         chars_per_token: tokpress::tokens::DEFAULT_CHARS_PER_TOKEN,
@@ -1577,6 +1579,7 @@ fn proxy_records_provider_model_and_uses_the_matching_profile_divisor() {
         prune: tokpress::proxy::PruneConfig::default(),
         cache: tokpress::proxy::CacheConfig::default(),
         max_body_bytes: 4 * 1024 * 1024,
+        max_concurrent_requests: 256,
         stats: true,
         stats_store: Some(StatsStore::new(&path)),
         chars_per_token: 4,
@@ -1637,6 +1640,7 @@ fn proxy_records_provider_model_and_uses_the_matching_profile_divisor() {
         prune: tokpress::proxy::PruneConfig::default(),
         cache: tokpress::proxy::CacheConfig::default(),
         max_body_bytes: 4 * 1024 * 1024,
+        max_concurrent_requests: 256,
         stats: false,
         stats_store: Some(StatsStore::new(&path)),
         chars_per_token: 4,
@@ -2084,6 +2088,7 @@ fn gemini_layer2_prune_and_dedup_reach_the_upstream_without_leaking_secrets() {
         },
         cache: tokpress::proxy::CacheConfig::default(),
         max_body_bytes: 4 * 1024 * 1024,
+        max_concurrent_requests: 256,
         stats: true,
         stats_store: Some(StatsStore::new(&path)),
         chars_per_token: tokpress::tokens::DEFAULT_CHARS_PER_TOKEN,
@@ -3258,4 +3263,97 @@ fn proxy_measurement_uses_and_records_the_configured_divisor() {
 
     drop(proxy);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn concurrency_cap_rejects_extra_requests_with_503_and_recovers() {
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let (seen_tx, seen_rx) = mpsc::channel::<()>();
+    let (mock_address, mock) = spawn_mock(move |_request, mut stream| {
+        seen_tx.send(()).expect("signal request seen");
+        // Hold the first request open until the test has probed the cap.
+        release_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("release signal");
+        respond(&mut stream, 200, "OK", &[], b"{\"ok\":true}");
+    });
+
+    let mut config = ProxyConfig::new(format!("http://{mock_address}"));
+    config.listen = "127.0.0.1:0".to_string();
+    config.max_concurrent_requests = 1;
+    let proxy = start_proxy_config(config);
+
+    let mut first = send_request(
+        proxy.address,
+        "POST",
+        "/v1/chat/completions",
+        &[("Content-Type", "application/json")],
+        br#"{"model":"m","messages":[]}"#,
+    );
+    seen_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("first request reaches the upstream");
+
+    let mut second = send_request(
+        proxy.address,
+        "POST",
+        "/v1/chat/completions",
+        &[
+            ("Content-Type", "application/json"),
+            ("Authorization", "Bearer sk-secret-cap"),
+        ],
+        br#"{"model":"m","messages":[]}"#,
+    );
+    let raw = read_all(&mut second);
+    let (status, headers, body) = parse_response(&raw);
+    assert_eq!(status, 503);
+    assert_eq!(header_value(&headers, "retry-after"), Some("1"));
+    assert!(String::from_utf8_lossy(&body).contains("too many concurrent requests"));
+
+    release_tx.send(()).expect("release first request");
+    let raw = read_all(&mut first);
+    let (status, _, body) = parse_response(&raw);
+    assert_eq!(status, 200);
+    assert_eq!(body, b"{\"ok\":true}");
+    mock.join().expect("mock thread");
+
+    let logs = proxy.finish().join("\n");
+    assert!(logs.contains("too many concurrent requests"), "{logs}");
+    assert!(!logs.contains("sk-secret-cap"), "keys must never be logged");
+}
+
+#[test]
+fn serve_warns_when_bound_to_a_non_loopback_address() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tokpress"))
+        .args(["serve", "--listen", "0.0.0.0:0", "--no-config"])
+        .env("TOKPRESS_RECORD_STATS", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn tokpress serve");
+    let stderr = child.stderr.take().expect("stderr pipe");
+    let (tx, rx) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            let _ = tx.send(line);
+        }
+    });
+    let mut lines = Vec::new();
+    let found = loop {
+        match rx.recv_timeout(Duration::from_secs(10)) {
+            Ok(line) => {
+                let warned = line.contains("non-loopback");
+                lines.push(line);
+                if warned {
+                    break true;
+                }
+            }
+            Err(_) => break false,
+        }
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = reader.join();
+    assert!(found, "expected a non-loopback warning, got {lines:?}");
 }
