@@ -54,14 +54,15 @@ pub(crate) fn compressed_json(
     original: &str,
     value: &Value,
     edits: Edits,
+    chars_per_token: usize,
 ) -> Option<BodyCompression> {
     if !edits.any() {
         return None;
     }
 
     let text = serde_json::to_string(value).ok()?;
-    let before_tokens = tokens::estimate(original);
-    let after_tokens = tokens::estimate(&text);
+    let before_tokens = tokens::estimate_with(original, chars_per_token);
+    let after_tokens = tokens::estimate_with(&text, chars_per_token);
     let before_bytes = original.len();
     let after_bytes = text.len();
     if text == original || after_tokens >= before_tokens || after_bytes >= before_bytes {
@@ -82,8 +83,14 @@ pub(crate) fn compressed_json(
 }
 
 /// Apply the same conservative layer-1 compressor used by the CLI.
-pub(crate) fn compress_text(text: &mut String) -> bool {
-    let outcome = compress::compress(text, &Options::default());
+pub(crate) fn compress_text(text: &mut String, chars_per_token: usize) -> bool {
+    let outcome = compress::compress(
+        text,
+        &Options {
+            chars_per_token,
+            ..Options::default()
+        },
+    );
     if outcome.trimmed {
         *text = outcome.text;
         true

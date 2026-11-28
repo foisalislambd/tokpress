@@ -110,6 +110,9 @@ pub struct Options {
     pub drop_std_frames: bool,
     /// Collapse consecutive repeated lines with a count (default: `true`).
     pub collapse_repeats: bool,
+    /// ASCII characters per estimated token used by the never-grow guard
+    /// (default: 4). `tokpress calibrate` can suggest a better value.
+    pub chars_per_token: usize,
 }
 
 impl Default for Options {
@@ -121,6 +124,7 @@ impl Default for Options {
             elide_diff_context: true,
             drop_std_frames: true,
             collapse_repeats: true,
+            chars_per_token: tokens::DEFAULT_CHARS_PER_TOKEN,
         }
     }
 }
@@ -162,8 +166,8 @@ pub fn compress(input: &str, options: &Options) -> Outcome {
         Kind::Auto => unreachable!("auto detection always resolves to a concrete kind"),
     };
 
-    let before = tokens::estimate(input);
-    let after = tokens::estimate(&candidate);
+    let before = tokens::estimate_with(input, options.chars_per_token);
+    let after = tokens::estimate_with(&candidate, options.chars_per_token);
     if after < before && candidate.len() < input.len() && candidate != input {
         Outcome {
             text: candidate,
@@ -423,6 +427,38 @@ diff --git a/results.txt b/results.txt
         assert_eq!(out.kind, Kind::Cargo);
         assert!(out.trimmed);
         assert!(!out.text.contains("Compiling demo"));
+    }
+
+    #[test]
+    fn custom_estimator_divisor_still_never_grows_and_keeps_failures() {
+        let input = include_str!("../../tests/fixtures/cargo_test_output.txt");
+        for chars_per_token in [
+            tokens::MIN_CHARS_PER_TOKEN,
+            2,
+            tokens::DEFAULT_CHARS_PER_TOKEN,
+            8,
+            tokens::MAX_CHARS_PER_TOKEN,
+        ] {
+            let out = compress(
+                input,
+                &Options {
+                    kind: Kind::Cargo,
+                    chars_per_token,
+                    ..Options::default()
+                },
+            );
+            assert!(out.trimmed, "divisor {chars_per_token}");
+            assert!(
+                tokens::estimate_with(&out.text, chars_per_token)
+                    <= tokens::estimate_with(input, chars_per_token)
+            );
+            assert!(out.text.len() < input.len());
+            // The safety guarantee is independent of the estimator setting.
+            assert!(out.text.contains("error[E0425]"));
+            assert!(out.text.contains("test result: FAILED"));
+            assert!(out.text.contains("src/lib.rs:5:9"));
+            assert!(out.text.contains("attempt to divide by zero"));
+        }
     }
 
     #[test]

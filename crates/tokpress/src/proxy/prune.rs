@@ -38,6 +38,8 @@ pub struct PruneConfig {
     /// If a result has more diagnostic lines than this, it is not pruned at
     /// all. Keeping all diagnostics is more important than saving tokens.
     pub max_kept_lines: usize,
+    /// ASCII characters per estimated token used by the never-grow check.
+    pub chars_per_token: usize,
 }
 
 impl Default for PruneConfig {
@@ -49,6 +51,7 @@ impl Default for PruneConfig {
             min_prune_bytes: 2048,
             min_dedup_bytes: 256,
             max_kept_lines: 32,
+            chars_per_token: tokens::DEFAULT_CHARS_PER_TOKEN,
         }
     }
 }
@@ -109,7 +112,7 @@ pub(crate) fn dedup_chat(root: &mut Value, config: &PruneConfig, protected: usiz
                 continue;
             }
             let stub = dedup_stub(previous);
-            if smaller_than(&stub, text) {
+            if smaller_than(&stub, text, config.chars_per_token) {
                 *content = Value::String(stub);
                 count += 1;
             }
@@ -249,7 +252,7 @@ pub(crate) fn dedup_responses(root: &mut Value, config: &PruneConfig, protected:
                 continue;
             }
             let stub = dedup_stub(previous);
-            if smaller_than(&stub, text) {
+            if smaller_than(&stub, text, config.chars_per_token) {
                 *output = Value::String(stub);
                 count += 1;
             }
@@ -382,7 +385,7 @@ pub(crate) fn dedup_anthropic(root: &mut Value, config: &PruneConfig, protected:
                     continue;
                 }
                 let stub = dedup_stub(previous);
-                if smaller_than(&stub, text) {
+                if smaller_than(&stub, text, config.chars_per_token) {
                     *content = Value::String(stub);
                     count += 1;
                 }
@@ -548,7 +551,7 @@ fn prune_stub(text: &str, config: &PruneConfig) -> Option<String> {
         stub.push_str(line);
     }
 
-    if smaller_than(&stub, text) {
+    if smaller_than(&stub, text, config.chars_per_token) {
         Some(stub)
     } else {
         None
@@ -567,8 +570,10 @@ fn dedup_stub(previous_message: usize) -> String {
 
 /// Only rewrite when the replacement is smaller in both estimated tokens and
 /// bytes, matching the layer-1 never-grow guarantee.
-fn smaller_than(candidate: &str, original: &str) -> bool {
-    candidate.len() < original.len() && tokens::estimate(candidate) < tokens::estimate(original)
+fn smaller_than(candidate: &str, original: &str, chars_per_token: usize) -> bool {
+    candidate.len() < original.len()
+        && tokens::estimate_with(candidate, chars_per_token)
+            < tokens::estimate_with(original, chars_per_token)
 }
 
 /// Extract a file path from a tool's JSON arguments or Anthropic `input`.
@@ -656,6 +661,7 @@ mod tests {
             min_prune_bytes: 256,
             min_dedup_bytes: 64,
             max_kept_lines: 32,
+            ..PruneConfig::default()
         }
     }
 

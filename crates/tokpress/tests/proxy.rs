@@ -330,6 +330,7 @@ fn start_proxy_with_prune_and_cache(
         prune,
         cache,
         None,
+        tokpress::tokens::DEFAULT_CHARS_PER_TOKEN,
     )
 }
 
@@ -347,6 +348,7 @@ fn start_proxy_with_store(
         tokpress::proxy::PruneConfig::default(),
         tokpress::proxy::CacheConfig::default(),
         Some(store),
+        tokpress::tokens::DEFAULT_CHARS_PER_TOKEN,
     )
 }
 
@@ -359,6 +361,7 @@ fn start_proxy_full(
     prune: tokpress::proxy::PruneConfig,
     cache: tokpress::proxy::CacheConfig,
     stats_store: Option<StatsStore>,
+    chars_per_token: usize,
 ) -> RunningProxy {
     let logs = Arc::new(Mutex::new(Vec::new()));
     let sink = logs.clone();
@@ -373,6 +376,7 @@ fn start_proxy_full(
         max_body_bytes,
         stats,
         stats_store,
+        chars_per_token,
         logger: Some(Arc::new(move |line| {
             sink.lock().expect("log lock").push(line.to_string());
         })),
@@ -1827,4 +1831,61 @@ fn unreachable_upstream_returns_a_clean_502() {
         !joined.contains(FAKE_KEY),
         "credentials must never be logged"
     );
+}
+
+#[test]
+fn proxy_measurement_uses_and_records_the_configured_divisor() {
+    let dir = std::env::temp_dir().join(format!("tokpress-proxy-divisor-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create stats dir");
+    let path = dir.join("stats.jsonl");
+
+    let (mock_address, mock) = spawn_mock(|request, mut stream| {
+        let body: Value = serde_json::from_slice(&request.body).expect("forwarded JSON");
+        assert!(body["messages"][2]["content"]
+            .as_str()
+            .expect("tool content")
+            .contains("error[E0425]"));
+        respond(
+            &mut stream,
+            200,
+            "OK",
+            &[("Content-Type", "application/json")],
+            br#"{"id":"chatcmpl-divisor","choices":[]}"#,
+        );
+    });
+
+    let proxy = start_proxy_full(
+        format!("http://{mock_address}"),
+        true,
+        true,
+        4 * 1024 * 1024,
+        tokpress::proxy::PruneConfig::default(),
+        tokpress::proxy::CacheConfig::default(),
+        Some(StatsStore::new(&path)),
+        2,
+    );
+    let body = chat_request(CARGO, false);
+    let mut client = send_request(
+        proxy.address,
+        "POST",
+        "/v1/chat/completions",
+        &[("Content-Type", "application/json")],
+        body.as_bytes(),
+    );
+    let raw = read_all(&mut client);
+    let (status, _, _) = parse_response(&raw);
+    assert_eq!(status, 200);
+    mock.join().expect("mock thread");
+
+    let outcome = wait_for_stats(&path, 1);
+    assert_eq!(outcome.entries[0].divisor, 2);
+    assert_eq!(
+        outcome.entries[0].before_tokens,
+        tokpress::tokens::estimate_with(&body, 2)
+    );
+    assert!(outcome.entries[0].before_tokens > outcome.entries[0].after_tokens);
+
+    drop(proxy);
+    let _ = std::fs::remove_dir_all(&dir);
 }

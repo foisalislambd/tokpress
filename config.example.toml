@@ -51,6 +51,12 @@ protect_prefix_messages = 0
 # marker. Disable only if you intentionally want to rewrite a cached prefix.
 respect_cache_control = true
 
+[estimate]
+# ASCII characters per estimated token used by `trim`, `count`, `serve` and the
+# never-grow safety checks. Range 1-16. `tokpress calibrate` can suggest a value
+# from provider-reported usage; `--apply` writes it here.
+chars_per_token = 4
+
 [stats]
 # Record measurements in the local JSONL store. CLI --record/--no-record and
 # TOKPRESS_RECORD_STATS override this.

@@ -13,9 +13,11 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::compress::{Kind, Options};
 use crate::proxy::{CacheConfig, ProxyConfig, PruneConfig, Route};
+use crate::tokens;
 
 /// Parsed configuration file contents.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -24,8 +26,25 @@ pub struct Config {
     pub trim: TrimConfig,
     /// Defaults for `tokpress serve`.
     pub serve: ServeConfig,
+    /// Token-estimator settings shared by `trim`, `count`, `serve` and `stats`.
+    pub estimate: EstimateConfig,
     /// Cumulative-stats store settings.
     pub stats: StatsConfig,
+}
+
+/// Token-estimator settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EstimateConfig {
+    /// ASCII characters per estimated token (default: 4, range 1–16).
+    pub chars_per_token: usize,
+}
+
+impl Default for EstimateConfig {
+    fn default() -> Self {
+        Self {
+            chars_per_token: tokens::DEFAULT_CHARS_PER_TOKEN,
+        }
+    }
 }
 
 /// Defaults for the `trim` command.
@@ -49,6 +68,7 @@ impl TrimConfig {
             elide_diff_context: self.elide_diff_context,
             drop_std_frames: self.drop_std_frames,
             collapse_repeats: self.collapse_repeats,
+            chars_per_token: tokens::DEFAULT_CHARS_PER_TOKEN,
         }
     }
 }
@@ -63,6 +83,16 @@ impl Default for TrimConfig {
             elide_diff_context: options.elide_diff_context,
             drop_std_frames: options.drop_std_frames,
             collapse_repeats: options.collapse_repeats,
+        }
+    }
+}
+
+impl Config {
+    /// Compressor options including the shared estimator divisor.
+    pub fn trim_options(&self) -> Options {
+        Options {
+            chars_per_token: self.estimate.chars_per_token,
+            ..self.trim.options()
         }
     }
 }
@@ -128,7 +158,13 @@ pub fn parse(text: &str) -> Result<Config, String> {
             let name = name.trim();
             if !matches!(
                 name,
-                "trim" | "serve" | "serve.prune" | "serve.cache" | "serve.routes" | "stats"
+                "trim"
+                    | "serve"
+                    | "serve.prune"
+                    | "serve.cache"
+                    | "serve.routes"
+                    | "estimate"
+                    | "stats"
             ) {
                 return Err(format!("line {line_number}: unknown table `[{name}]`"));
             }
@@ -277,6 +313,12 @@ fn apply(
             }
         }
 
+        ("estimate", "chars_per_token") => {
+            let value = usize_value(raw, line)?;
+            config.estimate.chars_per_token = tokens::validate_chars_per_token(value)
+                .map_err(|error| format!("line {line}: estimate.chars_per_token {error}"))?;
+        }
+
         ("stats", "record") => config.stats.record = Some(bool_value(raw, line)?),
         ("stats", "path") => {
             let value = string_value(raw, line)?;
@@ -401,6 +443,155 @@ fn positive_usize(raw: &str, line: usize, name: &str) -> Result<usize, String> {
     }
 }
 
+/// Return `text` with `[estimate] chars_per_token` set to `value`.
+///
+/// This is a small, byte-preserving edit used by `tokpress calibrate --apply`:
+/// comments, other tables and line endings are kept. A missing section or key
+/// is added; an existing key is replaced in place.
+pub fn apply_chars_per_token(text: &str, value: usize) -> String {
+    let value = tokens::sanitize_chars_per_token(value);
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines: Vec<String> = text.split_inclusive('\n').map(str::to_string).collect();
+    let mut section = String::new();
+    let mut header_index = None;
+    let mut replaced = false;
+
+    for (index, line) in lines.iter_mut().enumerate() {
+        let content = line.trim_end_matches(['\r', '\n']).to_string();
+        let header_text = content.split('#').next().unwrap_or(&content).trim();
+        if let Some(rest) = header_text.strip_prefix('[') {
+            if let Some(name) = rest.strip_suffix(']') {
+                section = name.trim().to_string();
+                if section == "estimate" && header_index.is_none() {
+                    header_index = Some(index);
+                }
+            }
+            continue;
+        }
+        if section != "estimate" {
+            continue;
+        }
+        let Some(equals) = content.find('=') else {
+            continue;
+        };
+        let key = &content[..equals];
+        if key.trim() != "chars_per_token" {
+            continue;
+        }
+        let leading = &key[..key.len() - key.trim_start().len()];
+        let after = &content[equals + 1..];
+        let comment = after.find('#').map(|position| {
+            // Keep the exact spacing between the value and an inline comment.
+            let spacing_start = after[..position].trim_end().len();
+            after[spacing_start..].trim_end()
+        });
+        let ending = &line[content.len()..];
+        let mut replacement = format!("{leading}chars_per_token = {value}");
+        if let Some(comment) = comment {
+            if !comment.starts_with([' ', '\t']) {
+                replacement.push(' ');
+            }
+            replacement.push_str(comment);
+        }
+        replacement.push_str(ending);
+        *line = replacement;
+        replaced = true;
+    }
+
+    if replaced {
+        return lines.concat();
+    }
+
+    if let Some(index) = header_index {
+        if !lines[index].ends_with('\n') {
+            lines[index].push_str(newline);
+        }
+        lines.insert(index + 1, format!("chars_per_token = {value}{newline}"));
+        return lines.concat();
+    }
+
+    let mut output = lines.concat();
+    if !output.is_empty() && !output.ends_with('\n') {
+        output.push_str(newline);
+    }
+    if !output.is_empty() {
+        output.push_str(newline);
+    }
+    output.push_str(&format!(
+        "[estimate]{newline}chars_per_token = {value}{newline}"
+    ));
+    output
+}
+
+/// Write `[estimate] chars_per_token` into the config at `path`.
+///
+/// Returns `Ok(true)` when the file changed and `Ok(false)` when it already
+/// held the requested value. The existing file is only replaced after the new
+/// text parses, so a malformed edit can never clobber a user's config.
+pub fn write_chars_per_token(path: &Path, value: usize) -> Result<bool, String> {
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+
+    let original = match fs::read_to_string(path) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            return Err(format!("cannot read config {}: {error}", path.display()));
+        }
+    };
+    let text = apply_chars_per_token(original.as_deref().unwrap_or(""), value);
+    parse(&text).map_err(|error| {
+        format!(
+            "refusing to write invalid config {}: {error}",
+            path.display()
+        )
+    })?;
+    if original.as_deref() == Some(text.as_str()) {
+        return Ok(false);
+    }
+
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+        }
+    }
+
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("config.toml");
+    let temp = path.with_file_name(format!(
+        ".{file_name}.tmp-{}-{}",
+        std::process::id(),
+        NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+    ));
+    if let Err(error) = fs::write(&temp, text.as_bytes()) {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("cannot write {}: {error}", temp.display()));
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(path)
+            .map(|metadata| metadata.permissions().mode() & 0o777)
+            .unwrap_or(0o600);
+        if let Err(error) = fs::set_permissions(&temp, fs::Permissions::from_mode(mode)) {
+            let _ = fs::remove_file(&temp);
+            return Err(format!(
+                "cannot set permissions on {}: {error}",
+                temp.display()
+            ));
+        }
+    }
+
+    if let Err(error) = fs::rename(&temp, path) {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("cannot replace {}: {error}", path.display()));
+    }
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -446,6 +637,9 @@ max_kept_lines = 16
 protect_prefix_messages = 4
 respect_cache_control = false
 
+[estimate]
+chars_per_token = 3
+
 [stats]
 record = true
 path = "~/tokpress-stats.jsonl"
@@ -475,6 +669,8 @@ path = "~/tokpress-stats.jsonl"
 
         assert_eq!(config.serve.cache.protect_prefix_messages, 4);
         assert!(!config.serve.cache.respect_cache_control);
+
+        assert_eq!(config.estimate.chars_per_token, 3);
 
         assert_eq!(config.stats.record, Some(true));
         assert_eq!(
@@ -583,9 +779,126 @@ path = "~/tokpress-stats.jsonl"
         let config = parse(text).expect("config.example.toml must stay valid");
         assert_eq!(config.trim, TrimConfig::default());
         assert_eq!(config.serve, ServeConfig::default());
+        assert_eq!(config.estimate, EstimateConfig::default());
         // The example documents recording as opt-in.
         assert_eq!(config.stats.record, Some(false));
         assert_eq!(config.stats.path, None);
+    }
+
+    #[test]
+    fn estimate_chars_per_token_is_validated() {
+        let config = parse("[estimate]\nchars_per_token = 8\n").unwrap();
+        assert_eq!(config.estimate.chars_per_token, 8);
+        assert_eq!(config.trim_options().chars_per_token, 8);
+
+        for bad in ["0", "17", "-1", "x"] {
+            assert!(parse(&format!("[estimate]\nchars_per_token = {bad}\n")).is_err());
+        }
+    }
+
+    #[test]
+    fn apply_chars_per_token_appends_a_new_section() {
+        assert_eq!(
+            apply_chars_per_token("", 3),
+            "[estimate]\nchars_per_token = 3\n"
+        );
+        assert_eq!(
+            apply_chars_per_token("[trim]\nkind = \"auto\"\n", 3),
+            "[trim]\nkind = \"auto\"\n\n[estimate]\nchars_per_token = 3\n"
+        );
+        assert_eq!(
+            apply_chars_per_token("[trim]\nkind = \"auto\"", 3),
+            "[trim]\nkind = \"auto\"\n\n[estimate]\nchars_per_token = 3\n"
+        );
+    }
+
+    #[test]
+    fn apply_chars_per_token_replaces_in_place_and_keeps_comments() {
+        let original = "\
+# my settings
+[trim]
+kind = \"log\"   # keep this
+
+[estimate]
+  chars_per_token = 4  # calibrated
+# trailing comment
+";
+        let updated = apply_chars_per_token(original, 3);
+        assert_eq!(
+            updated,
+            "\
+# my settings
+[trim]
+kind = \"log\"   # keep this
+
+[estimate]
+  chars_per_token = 3  # calibrated
+# trailing comment
+"
+        );
+        // Idempotent.
+        assert_eq!(apply_chars_per_token(&updated, 3), updated);
+        assert_eq!(parse(&updated).unwrap().estimate.chars_per_token, 3);
+    }
+
+    #[test]
+    fn apply_chars_per_token_inserts_after_an_existing_header() {
+        let original = "[trim]\nkind = \"log\"\n\n[estimate]\n# tune me\n";
+        let updated = apply_chars_per_token(original, 2);
+        assert_eq!(
+            updated,
+            "[trim]\nkind = \"log\"\n\n[estimate]\nchars_per_token = 2\n# tune me\n"
+        );
+    }
+
+    #[test]
+    fn apply_chars_per_token_preserves_crlf_and_does_not_touch_other_sections() {
+        let original = "[trim]\r\nkind = \"log\"\r\n\r\n[stats]\r\nrecord = false\r\n";
+        let updated = apply_chars_per_token(original, 5);
+        assert!(updated.contains("\r\n"));
+        assert!(!updated.contains("\n\n") || updated.contains("\r\n\r\n"));
+        assert!(updated.contains("[stats]\r\nrecord = false\r\n"));
+        assert!(updated.contains("[estimate]\r\nchars_per_token = 5\r\n"));
+        assert_eq!(parse(&updated).unwrap().estimate.chars_per_token, 5);
+    }
+
+    #[test]
+    fn write_chars_per_token_is_atomic_and_refuses_to_break_a_config() {
+        let dir = std::env::temp_dir().join(format!(
+            "tokpress-config-write-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(&path, "[trim]\nkind = \"log\"\n").unwrap();
+
+        assert!(write_chars_per_token(&path, 3).unwrap());
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("[trim]\nkind = \"log\""));
+        assert!(text.contains("[estimate]\nchars_per_token = 3"));
+        assert!(!write_chars_per_token(&path, 3).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+
+        // A malformed existing file is reported and left byte-identical.
+        let broken = dir.join("broken.toml");
+        fs::write(&broken, "[trim\nkind = \"log\"\n").unwrap();
+        let before = fs::read_to_string(&broken).unwrap();
+        assert!(write_chars_per_token(&broken, 2).is_err());
+        assert_eq!(fs::read_to_string(&broken).unwrap(), before);
+
+        // Missing files and parent directories are created.
+        let nested = dir.join("a").join("b").join("config.toml");
+        assert!(write_chars_per_token(&nested, 4).unwrap());
+        assert_eq!(
+            parse(&fs::read_to_string(&nested).unwrap()).unwrap(),
+            Config::default()
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

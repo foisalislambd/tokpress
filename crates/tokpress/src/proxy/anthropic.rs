@@ -36,14 +36,15 @@ pub(crate) fn compress_request_body_with_prune(
     let protected_messages = cache::anthropic_boundary(&value, cache_config);
     let deduped_reads = prune::dedup_anthropic(&mut value, prune_config, protected_messages);
     let pruned_results = prune::prune_anthropic(&mut value, prune_config, protected_messages);
-    let tool_outputs = compress_messages(&mut value, protected_messages);
+    let chars_per_token = prune_config.chars_per_token;
+    let tool_outputs = compress_messages(&mut value, protected_messages, chars_per_token);
     let edits = Edits {
         tool_outputs,
         pruned_results,
         deduped_reads,
         protected_messages,
     };
-    compressed_json(body, &value, edits)
+    compressed_json(body, &value, edits, chars_per_token)
 }
 
 fn is_messages_endpoint(path: &str) -> bool {
@@ -51,7 +52,7 @@ fn is_messages_endpoint(path: &str) -> bool {
     path.trim_end_matches('/').ends_with("/messages")
 }
 
-fn compress_messages(root: &mut Value, protected: usize) -> usize {
+fn compress_messages(root: &mut Value, protected: usize, chars_per_token: usize) -> usize {
     let Some(messages) = root.get_mut("messages").and_then(Value::as_array_mut) else {
         return 0;
     };
@@ -72,7 +73,7 @@ fn compress_messages(root: &mut Value, protected: usize) -> usize {
                 continue;
             }
             if let Some(content) = object.get_mut("content") {
-                count += compress_tool_result_content(content);
+                count += compress_tool_result_content(content, chars_per_token);
             }
         }
     }
@@ -81,9 +82,9 @@ fn compress_messages(root: &mut Value, protected: usize) -> usize {
 
 /// A tool result is either a string or an array of content blocks. Only text
 /// blocks are eligible; images, documents and unknown block types stay intact.
-fn compress_tool_result_content(content: &mut Value) -> usize {
+fn compress_tool_result_content(content: &mut Value, chars_per_token: usize) -> usize {
     match content {
-        Value::String(text) => compress_text(text) as usize,
+        Value::String(text) => compress_text(text, chars_per_token) as usize,
         Value::Array(blocks) => blocks
             .iter_mut()
             .map(|block| match block {
@@ -91,7 +92,7 @@ fn compress_tool_result_content(content: &mut Value) -> usize {
                     if object.get("type").and_then(Value::as_str) == Some("text") =>
                 {
                     match object.get_mut("text") {
-                        Some(Value::String(text)) => compress_text(text) as usize,
+                        Some(Value::String(text)) => compress_text(text, chars_per_token) as usize,
                         _ => 0,
                     }
                 }

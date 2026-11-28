@@ -17,6 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{json, Value};
 
 use crate::config;
+use crate::tokens;
 
 /// Current on-disk schema version.
 pub const STORE_VERSION: u64 = 1;
@@ -102,6 +103,9 @@ pub struct StatsEntry {
     pub tool_outputs: usize,
     pub pruned_results: usize,
     pub deduped_reads: usize,
+    /// ASCII characters per estimated token used for this measurement.
+    /// Older entries without the field are read as the default (4).
+    pub divisor: usize,
     /// Provider-reported usage, when the response exposed it.
     pub usage: Option<TokenUsage>,
 }
@@ -127,6 +131,7 @@ impl StatsEntry {
             tool_outputs: 0,
             pruned_results: 0,
             deduped_reads: 0,
+            divisor: tokens::DEFAULT_CHARS_PER_TOKEN,
             usage: None,
         }
     }
@@ -143,6 +148,12 @@ impl StatsEntry {
         self
     }
 
+    /// Record which estimator divisor produced the token counts.
+    pub fn with_divisor(mut self, divisor: usize) -> Self {
+        self.divisor = tokens::sanitize_chars_per_token(divisor);
+        self
+    }
+
     fn to_json(&self) -> String {
         let mut value = json!({
             "v": STORE_VERSION,
@@ -156,6 +167,7 @@ impl StatsEntry {
             "tool_outputs": self.tool_outputs,
             "pruned_results": self.pruned_results,
             "deduped_reads": self.deduped_reads,
+            "divisor": self.divisor,
         });
         if let Some(usage) = self.usage {
             value["usage"] = json!({
@@ -362,6 +374,10 @@ pub struct Totals {
     /// Sum of the tokpress estimate for those same requests, used to check
     /// how close the heuristic is to the provider's own input count.
     pub usage_estimated_tokens: usize,
+    /// Sum of `divisor * estimate` for requests with usage. Dividing this by
+    /// `usage_input_tokens` gives the divisor that would have matched the
+    /// provider's input counts most closely.
+    pub usage_divisor_estimate: u64,
 }
 
 impl Totals {
@@ -385,6 +401,19 @@ impl Totals {
         }
     }
 
+    /// Divisor that would have matched the provider's input counts most
+    /// closely, based on the divisors recorded with each request.
+    ///
+    /// Returns `None` until at least one request carries provider usage.
+    pub fn suggested_chars_per_token(&self) -> Option<usize> {
+        if self.usage_estimated_tokens == 0 || self.usage_input_tokens == 0 {
+            return None;
+        }
+        let suggestion =
+            (self.usage_divisor_estimate as f64 / self.usage_input_tokens as f64).round() as usize;
+        Some(tokens::sanitize_chars_per_token(suggestion))
+    }
+
     fn add(&mut self, entry: &StatsEntry) {
         self.requests += 1;
         self.before_tokens = self.before_tokens.saturating_add(entry.before_tokens);
@@ -404,6 +433,9 @@ impl Totals {
             self.usage_estimated_tokens = self
                 .usage_estimated_tokens
                 .saturating_add(entry.after_tokens);
+            self.usage_divisor_estimate = self
+                .usage_divisor_estimate
+                .saturating_add((entry.divisor as u64).saturating_mul(entry.after_tokens as u64));
         }
     }
 }
@@ -533,6 +565,7 @@ fn usage_json(totals: &Totals) -> Value {
         "cached_input_tokens": totals.usage_cached_input_tokens,
         "estimated_input_tokens": totals.usage_estimated_tokens,
         "actual_to_estimate_ratio": totals.actual_to_estimate_ratio(),
+        "suggested_chars_per_token": totals.suggested_chars_per_token(),
     })
 }
 
@@ -562,6 +595,9 @@ fn parse_entry(value: &Value) -> Option<StatsEntry> {
         tool_outputs: number(value, "tool_outputs").unwrap_or(0),
         pruned_results: number(value, "pruned_results").unwrap_or(0),
         deduped_reads: number(value, "deduped_reads").unwrap_or(0),
+        divisor: tokens::sanitize_chars_per_token(
+            number(value, "divisor").unwrap_or(tokens::DEFAULT_CHARS_PER_TOKEN),
+        ),
         usage: parse_usage(value.get("usage")),
     })
 }
@@ -753,6 +789,71 @@ mod tests {
             entry(Source::Proxy, "/v1/messages", 10, 5).with_usage(Some(TokenUsage::new(9, 4, 3)));
         with_usage.ts = 77;
         assert!(with_usage.to_csv().ends_with("10,5,40,20,0,0,0,9,4,3"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn divisor_round_trips_and_calibration_suggests_a_weighted_value() {
+        let dir = temp_dir();
+        let store = StatsStore::new(dir.join("stats.jsonl"));
+
+        // Two requests recorded with divisor 4 and one with divisor 8. Provider
+        // input counts imply a divisor of about (4*100 + 4*100 + 8*50) / 250.
+        store
+            .record(
+                &entry(Source::Proxy, "/v1/chat/completions", 200, 100)
+                    .with_divisor(4)
+                    .with_usage(Some(TokenUsage::new(100, 10, 0))),
+            )
+            .unwrap();
+        store
+            .record(
+                &entry(Source::Proxy, "/v1/chat/completions", 200, 100)
+                    .with_divisor(4)
+                    .with_usage(Some(TokenUsage::new(100, 10, 0))),
+            )
+            .unwrap();
+        store
+            .record(
+                &entry(Source::Proxy, "/v1/chat/completions", 100, 50)
+                    .with_divisor(8)
+                    .with_usage(Some(TokenUsage::new(50, 5, 0))),
+            )
+            .unwrap();
+
+        let outcome = store.read().unwrap();
+        let totals = outcome.summary.totals;
+        assert_eq!(totals.usage_requests, 3);
+        assert_eq!(totals.usage_estimated_tokens, 250);
+        assert_eq!(totals.usage_divisor_estimate, 4 * 100 + 4 * 100 + 8 * 50);
+        assert_eq!(totals.suggested_chars_per_token(), Some(5));
+
+        let value: Value =
+            serde_json::from_str(&outcome.summary.to_json(Path::new("/tmp/stats.jsonl"))).unwrap();
+        assert_eq!(value["usage"]["suggested_chars_per_token"], 5);
+
+        // The recorded divisor survives a JSON round trip, and old lines
+        // without the field read as the default instead of being rejected.
+        assert_eq!(outcome.entries[2].divisor, 8);
+        fs::write(
+            dir.join("legacy.jsonl"),
+            "{\"v\":1,\"ts\":5,\"source\":\"proxy\",\"kind\":\"/v1/messages\",\
+             \"before_tokens\":20,\"after_tokens\":10,\"before_bytes\":80,\
+             \"after_bytes\":40,\"tool_outputs\":0,\"pruned_results\":0,\
+             \"deduped_reads\":0,\"usage\":{\"input_tokens\":7,\
+             \"output_tokens\":1,\"cached_input_tokens\":0}}\n",
+        )
+        .unwrap();
+        let legacy = StatsStore::new(dir.join("legacy.jsonl")).read().unwrap();
+        assert_eq!(legacy.entries[0].divisor, 4);
+        assert_eq!(legacy.summary.totals.suggested_chars_per_token(), Some(6));
+
+        // Without provider usage there is nothing to calibrate.
+        assert_eq!(Totals::default().suggested_chars_per_token(), None);
+        let mut no_usage = Summary::default();
+        no_usage.add(&entry(Source::Proxy, "/v1/chat/completions", 10, 5));
+        assert_eq!(no_usage.totals.suggested_chars_per_token(), None);
 
         let _ = fs::remove_dir_all(&dir);
     }
