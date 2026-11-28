@@ -25,32 +25,45 @@ if (!packageName) {
   );
 }
 
+// The public npm registry uses unscoped optional dependencies; GitHub Packages
+// uses @foisalislambd/<name>. Try the scoped package first, then the unscoped
+// name, so the same launcher works from either registry.
+const packageCandidates = [`@foisalislambd/${packageName}`, packageName];
+
 let binary;
-try {
-  binary = require(packageName);
-} catch (error) {
-  if (error && error.code === 'MODULE_NOT_FOUND') {
-    // Convenience for contributors running `node npm/tokpress/bin/tokpress.js`
-    // before the optional packages are published or installed.
-    const devBinary = path.resolve(
-      __dirname,
-      '..',
-      '..',
-      '..',
-      'target',
-      'release',
-      process.platform === 'win32' ? 'tokpress.exe' : 'tokpress',
-    );
-    if (existsSync(devBinary)) {
-      binary = devBinary;
-    } else {
-      fail(
-        `the optional dependency ${packageName} is not installed.\n` +
-          `Reinstall with \`npm install -g tokpress\`, or build from source with \`cargo build --release\`.`,
-      );
+let resolved = false;
+for (const name of packageCandidates) {
+  try {
+    binary = require(name);
+    resolved = true;
+    break;
+  } catch (error) {
+    if (error && error.code === 'MODULE_NOT_FOUND') {
+      continue;
     }
-  } else {
     throw error;
+  }
+}
+
+if (!resolved) {
+  // Convenience for contributors running `node npm/tokpress/bin/tokpress.js`
+  // before the optional packages are published or installed.
+  const devBinary = path.resolve(
+    __dirname,
+    '..',
+    '..',
+    '..',
+    'target',
+    'release',
+    process.platform === 'win32' ? 'tokpress.exe' : 'tokpress',
+  );
+  if (existsSync(devBinary)) {
+    binary = devBinary;
+  } else {
+    fail(
+      `the optional dependency ${packageName} is not installed.\n` +
+        `Reinstall with \`npm install -g tokpress\`, or build from source with \`cargo build --release\`.`,
+    );
   }
 }
 
