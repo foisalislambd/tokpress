@@ -11,13 +11,16 @@
 # ignore configuration files entirely.
 
 [trim]
-# Compressor for `tokpress trim`: auto, cargo, test, search, install, container, build, terraform, kubernetes, diagnostics, diff, json, stacktrace or log.
+# Compressor for `tokpress trim`: auto, cargo, test, search, install, container, build, native, terraform, kubernetes, diagnostics, diff, json, stacktrace or log.
 kind = "auto"
 # Each lossy step can be switched off independently.
 strip_ansi = true
 drop_passing_tests = true
 elide_diff_context = true
 drop_std_frames = true
+# Drop CMake configure probes, Ninja/Meson build steps and MSVC compile
+# progress; compiler/linker diagnostics and build summaries stay.
+drop_native_progress = true
 # Drop Terraform/OpenTofu provider discovery, refresh and wait progress.
 drop_terraform_progress = true
 # Drop kubectl rollout waits, unchanged apply results and normal

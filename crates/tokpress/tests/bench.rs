@@ -97,6 +97,26 @@ const CASES: &[Case] = &[
         min_saved_permille: 370,
     },
     Case {
+        name: "cmake_build_output.txt",
+        text: include_str!("fixtures/cmake_build_output.txt"),
+        min_saved_permille: 600,
+    },
+    Case {
+        name: "cmake_build_failure.txt",
+        text: include_str!("fixtures/cmake_build_failure.txt"),
+        min_saved_permille: 200,
+    },
+    Case {
+        name: "ninja_build_output.txt",
+        text: include_str!("fixtures/ninja_build_output.txt"),
+        min_saved_permille: 800,
+    },
+    Case {
+        name: "msvc_build_failure.txt",
+        text: include_str!("fixtures/msvc_build_failure.txt"),
+        min_saved_permille: 200,
+    },
+    Case {
         name: "terraform_init_output.txt",
         text: include_str!("fixtures/terraform_init_output.txt"),
         min_saved_permille: 300,
@@ -459,6 +479,29 @@ fn fixture_corpus_keeps_diagnostics_and_key_data() {
     assert!(ansi.text.contains("ERROR failed to bind 127.0.0.1:8080"));
     assert!(ansi.text.contains("fatal: aborting"));
     assert!(!ansi.text.contains('\u{1b}'));
+
+    let cmake = compress::compress(include_str!("fixtures/cmake_build_failure.txt"), &options);
+    assert_eq!(cmake.kind, compress::Kind::Native);
+    assert!(cmake
+        .text
+        .contains("error: 'config' undeclared (first use in this function)"));
+    assert!(cmake.text.contains("/home/dev/app/src/main.c:12:9:"));
+    assert!(cmake
+        .text
+        .contains("note: each undeclared identifier is reported only once"));
+    assert!(cmake.text.contains("undefined reference to `config_load'"));
+    assert!(cmake.text.contains("make: *** [Makefile:91: all] Error 2"));
+
+    let msvc = compress::compress(include_str!("fixtures/msvc_build_failure.txt"), &options);
+    assert_eq!(msvc.kind, compress::Kind::Native);
+    assert!(msvc
+        .text
+        .contains("error C2065: 'config': undeclared identifier"));
+    assert!(msvc.text.contains("C:\\dev\\app\\src\\main.cpp(12,9):"));
+    assert!(msvc
+        .text
+        .contains("========== Build: 0 succeeded, 1 failed"));
+    assert!(msvc.text.contains("Time Elapsed 00:00:02.52"));
 
     let terraform = compress::compress(
         include_str!("fixtures/terraform_plan_failure.txt"),

@@ -32,6 +32,7 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 - [x] M21 Layer 1 extension: Gradle/Maven/sbt build logs via `--kind build` (transient progress removed, compiler/test diagnostics and summaries preserved)
 - [x] M22 Layer 1 extension: Terraform/OpenTofu init, plan and apply logs via `--kind terraform` (transient progress removed, plan/errors/summaries preserved)
 - [x] M23 Layer 1 extension: kubectl rollout/apply/describe/port-forward logs via `--kind kubernetes` (transient progress removed, warnings/conflicts/diagnostics/summaries preserved)
+- [x] M24 Layer 1 extension: CMake, Ninja/Meson and MSVC native C/C++ build logs via `--kind native` (transient progress removed, compiler/linker diagnostics and summaries preserved)
 
 ## Upcoming milestones (M7–M11)
 
@@ -641,6 +642,49 @@ Acceptance (all met):
   40-fixture corpus measures **12,397 → 7,838 estimated tokens (−36.8%)** and
   **49,384 → 31,278 bytes (−36.7%)**.
 
+### M24 — Layer 1 extension: CMake, Ninja/Meson and MSVC native build logs
+
+Follow-up to M1's generic log compressor and M12/M21–M23's tool-specific layers. Native C/C++
+builds are common in agent tool results (CMake projects, Meson/Ninja, Windows/MSVC), and a cold
+configure/build prints mostly probe and per-object progress even when compilation fails. This
+milestone removes only that progress.
+
+Acceptance (all met):
+
+- `tokpress trim` auto-detects CMake configure/build output, Ninja (including the Meson configure
+  preamble) and MSVC/MSBuild output, and `--kind native` forces the compressor (also accepted in
+  `[trim] kind`, `TOKPRESS_KIND` and `stats --kind` filters). Detection needs a real
+  CMake/Meson/Ninja/MSVC marker plus at least two removable progress lines, so an application log
+  that merely mentions CMake or prints a `[ 10%]` row stays generic.
+- Only transient progress is removed: CMake compiler-identification/detection/check probes,
+  `-- Looking for ...` / `-- Performing Test ...` / `-- Check size of ...`, per-object
+  `[ NN%] Building/Linking/Copying/...` rows, Meson's configure preamble, Ninja `[n/m]
+  Compiling/Linking/...` rows, and MSVC banner, project-start, `Compiling...`, source-name and
+  `Generating Code...` rows. Removed lines become one counted
+  `[tokpress: N native build progress line(s) omitted]` marker at the top.
+- Everything explaining the result survives verbatim: GCC/Clang `error:`/`warning:`/`note:`
+  diagnostics with source excerpts and carets, MSVC `error Cxxxx`/`warning Cxxxx` rows and
+  `file(line,column)` locations, linker errors (`undefined reference to ...`, `collect2: error:`),
+  failing `make`/`ninja` rows, CMake `-- Configuring done` / `-- Generating done` /
+  `-- Build files have been written to:` / `-- Found ...` / `-- Could NOT find ...` results, the
+  final `[100%] Built target ...` row, and MSVC `Build FAILED.` / `Build succeeded.` /
+  `========== Build: ... ==========` / `Time Elapsed ...` summaries. A configure script or test
+  run that prints a Python/JVM/Node traceback gets the existing stack-frame cleanup, keeping user
+  frames and `file:line` locations.
+- The lossy step is configurable and on by default: `--no-drop-native-progress`,
+  `TOKPRESS_DROP_NATIVE_PROGRESS=false` and `[trim] drop_native_progress = false` keep every
+  progress line byte for byte. CLI > env > config > default precedence is tested. The never-grow
+  guard applies in both modes.
+- Unit, CLI, proxy and benchmark tests use project-written fixtures
+  (`cmake_build_output.txt`, `cmake_build_failure.txt`, `ninja_build_output.txt`,
+  `msvc_build_failure.txt`) and prove compiler errors/warnings, notes, source excerpts, linker
+  errors, `file:line` locations and build summaries survive. Measured with the real pipeline:
+  CMake success **311 → 113 estimated tokens (−63.7%)** and **1,243 → 451 bytes (−63.7%)**;
+  CMake failure **300 → 233 (−22.3%)** and **1,199 → 929 bytes (−22.5%)**; Ninja/Meson
+  **305 → 54 (−82.3%)** and **1,220 → 215 bytes (−82.4%)**; MSVC failure **350 → 262 (−25.1%)**
+  and **1,398 → 1,045 bytes (−25.3%)**. The expanded 44-fixture corpus measures
+  **13,663 → 8,500 estimated tokens (−37.8%)** and **54,444 → 33,918 bytes (−37.7%)**.
+
 ## Owner review follow-ups (requested 2026-11-26, completed 2026-11-27)
 - [x] Auto-detection validates JSON before selecting JSON, keeps cargo/test output with embedded
   snapshot diffs on the cargo compressor, and only auto-selects diff for input that starts as a
@@ -664,6 +708,41 @@ Acceptance (all met):
   Entries retain their recorded Unix timestamp; exports contain only labels, sizes and counts.
 
 ## Log
+- 2026-11-28: **M24 complete — CMake, Ninja/Meson and MSVC native C/C++ build logs.** All
+  numbered milestones were already ticked, so this is the next coherent layer-1 chunk: native
+  builds are common agent tool output and a cold configure/build is mostly probe and per-object
+  progress even when compilation fails. Added the `native` compressor and `--kind native` (also
+  `[trim] kind`, `TOKPRESS_KIND` and `stats --kind`). Only CMake compiler-identification/
+  detection/check probes, `-- Looking for ...` / `-- Performing Test ...` / `-- Check size of ...`,
+  per-object `[ NN%] Building/Linking/Copying/...` rows, Meson's configure preamble, Ninja
+  `[n/m] Compiling/Linking/...` rows and MSVC banner/project-start/`Compiling...`/source-name/
+  `Generating Code...` rows are counted and removed with one marker at the top. Kept verbatim:
+  GCC/Clang `error:`/`warning:`/`note:` diagnostics with source excerpts and carets, MSVC
+  `error Cxxxx`/`warning Cxxxx` rows and `file(line,column)` locations, linker errors
+  (`undefined reference to ...`, `collect2: error:`), failing `make`/`ninja` rows, CMake
+  `-- Configuring done` / `-- Generating done` / `-- Build files have been written to:` /
+  `-- Found ...` / `-- Could NOT find ...` results, the final `[100%] Built target ...` row, and
+  MSVC `Build FAILED.` / `Build succeeded.` / `========== Build: ... ==========` / `Time Elapsed`
+  summaries; a Python/JVM/Node traceback inside a configure or test step gets the existing
+  stack-frame cleanup. Detection needs a real CMake/Meson/Ninja/MSVC marker plus two progress
+  lines, so an application log that merely mentions CMake or prints a `[ 10%]` row is not
+  reclassified. The step is on by default and independently configurable with
+  `--no-drop-native-progress`, `TOKPRESS_DROP_NATIVE_PROGRESS` and
+  `[trim] drop_native_progress = false`; never-grow still applies. Added four project-written
+  fixtures, 9 compressor unit tests, 1 detection/negative test, 1 config test, 1 CLI parse test,
+  3 CLI integration tests, 1 loopback proxy test and 4 benchmark cases. Measured with the real
+  pipeline: CMake success **311 → 113 estimated tokens (−63.7%)** and **1,243 → 451 bytes
+  (−63.7%)**; CMake failure **300 → 233 (−22.3%)** and **1,199 → 929 bytes (−22.5%)**;
+  Ninja/Meson **305 → 54 (−82.3%)** and **1,220 → 215 bytes (−82.4%)**; MSVC failure
+  **350 → 262 (−25.1%)** and **1,398 → 1,045 bytes (−25.3%)**. The expanded 44-fixture corpus
+  measures **13,663 → 8,500 estimated tokens (−37.8%)** and **54,444 → 33,918 bytes (−37.7%)**.
+  README, `config.example.toml`, help and env docs are in sync. Suite now has **557 Rust tests**
+  (409 unit, 2 benchmark, 54 CLI, 20 packaging, 35 proxy, 11 release, 8 setup, 1 smoke,
+  5 transparent, 11 wrap, 1 doctest) plus 16 Python SDK tests. `cargo fmt --all`,
+  `cargo build --workspace`, `cargo test --workspace`,
+  `cargo clippy --workspace --all-targets -- -D warnings` and `sh scripts/test-all.sh` are green;
+  tests use project-written fixtures, loopback mocks and fake keys only. Next: no numbered
+  milestone remains open; further work needs explicit owner approval.
 - 2026-11-28: **M23 complete — kubectl rollout/apply/describe/port-forward logs.** All numbered
   milestones were already ticked, so this is the next coherent layer-1 chunk: `kubectl` output is
   mostly repeated wait/lifecycle/connection progress even when a rollout or pod is failing. Added
