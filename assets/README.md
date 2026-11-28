@@ -1,16 +1,18 @@
 # tokpress logos and icons
 
-Source art was a 16:9 wordmark and a square icon. These are the optimized PNGs
-used in the documentation and (once uploaded) as the GitHub social preview.
+All of these are generated from the stacked-layers icon (blue-to-cyan gradient,
+no wordmark in the source). The off-white background is removed so the gaps
+between the layers stay transparent.
 
 | File | Use |
 | --- | --- |
-| `logo-wordmark.png` | Trimmed wordmark on white. README and docs on a light background. |
-| `logo-wordmark-transparent.png` | Same wordmark with a transparent background (letter holes included). For dark backgrounds. |
-| `icon-512.png` | 512×512 rounded-square icon with transparent corners. |
-| `icon-192.png`, `apple-touch-icon.png` | 192×192 and 180×180 icons. |
+| `logo-wordmark.png` | Icon plus “tokpress” in Inter Bold, dark navy `#0B1530`, on white. Default for light backgrounds (README and docs). |
+| `logo-wordmark-transparent.png` | Same lockup on a transparent background. |
+| `logo-wordmark-dark.png` | Same lockup, light type (`#F4F7FB`), transparent background. Used in dark mode via `<picture>` and `prefers-color-scheme`. |
+| `icon-512.png` | 512×512 transparent-background icon. |
+| `icon-192.png`, `apple-touch-icon.png` | 192×192 and 180×180 transparent-background icons. |
 | `favicon-16.png`, `favicon-32.png`, `favicon-48.png` | Favicon sizes. |
-| `social-preview.png` | 1280×640 Open Graph image, wordmark centered on white. |
+| `social-preview.png` | 1280×640 Open Graph image: icon, wordmark and one-line description on white. |
 
 ## GitHub social preview
 
