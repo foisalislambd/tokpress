@@ -59,9 +59,13 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - uses: Swatinem/rust-cache@v2
 
-      - name: Format, clippy, tests and end-to-end checks
+      - name: Format, clippy, tests, Python SDK and end-to-end checks
         run: sh scripts/test-all.sh
 
   build:

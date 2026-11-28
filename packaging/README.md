@@ -8,7 +8,8 @@ The release version lives in [`../VERSION.md`](../VERSION.md). Its first
 non-empty, non-comment line is the semver value; `scripts/version.sh` reads and
 validates it. `VERSION.md` is the single source of truth: keep the workspace
 crate version, the npm packages (`npm/tokpress`, every
-`npm/platforms/tokpress-*` package and their `optionalDependencies`) and
+`npm/platforms/tokpress-*` package and their `optionalDependencies`), the
+Python SDK (`python/pyproject.toml` and `python/tokpress/__init__.py`) and
 `Formula/tokpress.rb` in sync with it. `crates/tokpress/tests/release.rs`
 enforces that sync and tests the release policy.
 
@@ -137,7 +138,8 @@ never echoed. Never commit tokens or `.npmrc` files.
 ## Release checklist
 
 1. Bump the workspace version in `Cargo.toml`, every npm package version and
-   `optionalDependencies`, `Formula/tokpress.rb` and `VERSION.md`.
+   `optionalDependencies`, `python/pyproject.toml`, the Python
+   `__version__`, `Formula/tokpress.rb` and `VERSION.md`.
 2. Run `scripts/update-homebrew.sh --version <X.Y.Z>` to rewrite the formula
    version and tag.
 3. Locally verify `sh scripts/version.sh read` and `sh scripts/version.sh decide

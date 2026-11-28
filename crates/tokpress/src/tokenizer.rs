@@ -167,20 +167,17 @@ fn parse_count(output: &[u8]) -> Result<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
     use std::path::PathBuf;
 
+    /// Committed helper scripts. Writing executable scripts into `/tmp` while
+    /// other test threads fork can make `execve` fail with `ETXTBSY` ("Text
+    /// file busy"), so the fixtures are checked in once and never rewritten.
     #[cfg(unix)]
-    fn script(label: &str, body: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir =
-            std::env::temp_dir().join(format!("tokpress-tokenizer-{}-{label}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("create temp dir");
-        let path = dir.join("tokenizer.sh");
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write script");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("chmod script");
+    fn script(label: &str) -> PathBuf {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/tokenizers")
+            .join(format!("{label}.sh"));
+        assert!(path.is_file(), "missing tokenizer fixture {path:?}");
         path
     }
 
@@ -198,7 +195,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn runs_a_local_command_with_text_on_stdin() {
-        let path = script("bytes", "wc -c | tr -d ' '");
+        let path = script("bytes");
         assert_eq!(count(path.to_str().unwrap(), "hello"), Ok(5));
         assert_eq!(count(path.to_str().unwrap(), ""), Ok(0));
     }
@@ -206,10 +203,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn command_failures_are_clear_and_do_not_echo_input_or_stderr() {
-        let path = script(
-            "failure",
-            "cat >/dev/null; echo 'sk-fake-secret' >&2; exit 7",
-        );
+        let path = script("failure");
         let error = count(path.to_str().unwrap(), "input-secret-marker").unwrap_err();
         assert!(error.contains("failed with"), "{error}");
         assert!(!error.contains("sk-fake-secret"), "{error}");
@@ -223,26 +217,23 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn invalid_and_oversized_output_is_rejected() {
-        let invalid = script("invalid", "cat >/dev/null; printf 'two tokens'");
-        assert!(count(invalid.to_str().unwrap(), "x")
-            .unwrap_err()
-            .contains("non-negative"));
+        let invalid = script("invalid");
+        let error = count(invalid.to_str().unwrap(), "x").unwrap_err();
+        assert!(error.contains("non-negative"), "{error}");
 
-        let multiline = script("multiline", "cat >/dev/null; printf '1\\n2\\n'");
-        assert!(count(multiline.to_str().unwrap(), "x")
-            .unwrap_err()
-            .contains("more than one"));
+        let multiline = script("multiline");
+        let error = count(multiline.to_str().unwrap(), "x").unwrap_err();
+        assert!(error.contains("more than one"), "{error}");
 
-        let huge = script("huge", "cat >/dev/null; yes x | head -c 70000");
-        assert!(count(huge.to_str().unwrap(), "x")
-            .unwrap_err()
-            .contains("more than"));
+        let huge = script("huge");
+        let error = count(huge.to_str().unwrap(), "x").unwrap_err();
+        assert!(error.contains("more than"), "{error}");
     }
 
     #[cfg(unix)]
     #[test]
     fn a_hanging_command_is_killed_after_the_timeout() {
-        let path = script("timeout", "cat >/dev/null; sleep 5");
+        let path = script("timeout");
         let started = Instant::now();
         let error = count_with_timeout(path.to_str().unwrap(), "x", Duration::from_millis(100))
             .unwrap_err();

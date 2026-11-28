@@ -3,6 +3,12 @@
 *.log
 *.tgz
 
+# Python SDK build/test artifacts.
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+
 # Release binaries are attached to GitHub Releases, never committed.
 npm/platforms/*/bin/
 npm/platforms/*/LICENSE
