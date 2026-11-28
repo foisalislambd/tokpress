@@ -8,7 +8,7 @@ included). You only change the base URL. It also works as a **CLI filter**
 (`cargo test 2>&1 | tokpress trim`).
 
 Layers:
-1. Tool output trimming (build/test logs, package-manager install logs, container build/pull logs, JVM build-tool logs, native CMake/Ninja/MSVC build logs, frontend bundler build logs (Vite/webpack/Next.js/Rollup/Astro/Nuxt/Parcel), Ruby toolchain logs (Bundler/RSpec/RuboCop/Rake), TypeScript/ESLint/Ruff/mypy diagnostics, grep results, git diffs, stack traces, JSON, repeated lines, ANSI noise), keeping errors intact.
+1. Tool output trimming (build/test logs, package-manager install logs, container build/pull logs, JVM build-tool logs, native CMake/Ninja/MSVC build logs, frontend bundler build logs (Vite/webpack/Next.js/Rollup/Astro/Nuxt/Parcel), Ruby toolchain logs (Bundler/RSpec/RuboCop/Rake), SwiftPM/Xcode build and test logs, TypeScript/ESLint/Ruff/mypy diagnostics, grep results, git diffs, stack traces, JSON, repeated lines, ANSI noise), keeping errors intact.
 2. Conversation pruning (old large tool results become short stubs; repeated file reads are deduplicated).
 3. Cache-friendly ordering (stable prompt prefixes stay byte-identical so provider prompt caching hits).
 4. Measurement (tokens before/after per request, `tokpress stats`).
@@ -344,7 +344,8 @@ steps. See [packaging/README.md](packaging/README.md#release-workflow).
 # Meson / MSVC native build logs, Terraform / OpenTofu init/plan/apply logs,
 # kubectl rollout/apply/describe/port-forward
 # logs, Vite / webpack / Next.js / Rollup / Astro / Nuxt / Parcel build logs,
-# Bundler / RSpec / RuboCop / Rake tool output, TypeScript / ESLint / Ruff / mypy
+# Bundler / RSpec / RuboCop / Rake tool output, SwiftPM / Xcode build and test logs,
+# TypeScript / ESLint / Ruff / mypy
 # diagnostics, grep/ripgrep results,
 # diffs, JSON, Rust/Python/Go/JVM/Node.js/.NET stack traces, and generic logs.
 cargo test 2>&1 | tokpress trim
@@ -362,6 +363,9 @@ npm run build 2>&1 | tokpress trim --kind frontend
 bundle install 2>&1 | tokpress trim --kind ruby
 bundle exec rspec 2>&1 | tokpress trim --kind ruby
 bundle exec rubocop 2>&1 | tokpress trim --kind ruby
+swift build 2>&1 | tokpress trim --kind swift
+swift test 2>&1 | tokpress trim --kind swift
+xcodebuild -scheme App build 2>&1 | tokpress trim --kind swift
 tsc --noEmit 2>&1 | tokpress trim
 ruff check . 2>&1 | tokpress trim
 npx eslint . 2>&1 | tokpress trim
@@ -387,6 +391,7 @@ tokpress trim --kind terraform --no-drop-terraform-progress < plan.txt
 tokpress trim --kind kubernetes --no-drop-kubernetes-progress < describe.txt
 tokpress trim --kind frontend --no-drop-frontend-progress < build.log
 tokpress trim --kind ruby --no-drop-ruby-progress < rspec.log
+tokpress trim --kind swift --no-drop-swift-progress < build.log
 tokpress trim --kind log --no-collapse-repeats < repeated.log
 ```
 
@@ -397,7 +402,8 @@ Go, JVM, Node.js and .NET traces (only when an application frame remains), remov
 excerpts from TypeScript/ESLint/Ruff/mypy diagnostics, drops Terraform/OpenTofu provider discovery,
 refresh and wait progress, drops kubectl rollout waits, unchanged apply results and normal
 describe/port-forward events, drops frontend bundler banners and phase progress, drops Bundler gem
-rows, RSpec/RuboCop dot runs and Rake task progress, and collapses consecutive repeated lines. Each lossy category has an independent opt-out flag shown
+rows, RSpec/RuboCop dot runs and Rake task progress, drops SwiftPM compile-step/package-fetch
+and xcodebuild step progress plus XCTest started/passed rows, and collapses consecutive repeated lines. Each lossy category has an independent opt-out flag shown
 above; error and diagnostic retention checks remain active in every configuration. Stack traces
 always keep the panic/exception header, every `Caused by:`/inner-exception message, every
 application frame with its `file:line` location, and a counted marker for removed library frames;
@@ -463,6 +469,13 @@ exception, task frames and `Tasks: TOP =>` summary. Only gem fetch/install/use r
 `Inspecting N files` banners, dot progress runs, RSpec timing and Rake invoke/execute rows are
 counted and removed. Detection needs a real Ruby tool marker plus two progress lines, so an
 application log that merely mentions RSpec or Bundler stays generic.
+SwiftPM/Xcode logs keep Swift compiler errors, warnings, notes, `file.swift:line:column` locations and
+source/caret excerpts, `** BUILD FAILED **` and `=== BUILD TARGET ... ===`, the
+`The following build commands failed:` block, every XCTest failing case with its assertion and
+`Executed N tests, with M failures` summary, and `Build complete!`. Only compile-step counters,
+package fetch/version chatter, xcodebuild step banners and XCTest started/passed rows are counted
+and removed. Detection needs a real Swift/Xcode marker plus two progress lines, so an application
+log that merely mentions Swift stays generic.
 TypeScript/ESLint/Ruff/mypy diagnostics keep every header, error/warning message, note, help
 line, `file:line:column` location and summary; only the repeated source excerpt (the numbered
 code line and its caret underline, or Ruff's gutter) is replaced by one counted marker.
@@ -714,7 +727,7 @@ provider-reported usage are not invented; the command reports only what the stor
 
 `stats --source trim|proxy`, `--kind <kind>` and `--since <duration>` filter entries before
 aggregation; a kind is an exact compressor kind (`cargo`, `test`, `search`, `install`, `container`,
-`build`, `native`, `frontend`, `ruby`, `diff`, `json`, `diagnostics`, `stacktrace`, `log`, `auto`) or request route (`/v1/chat/completions`, `/v1/responses`,
+`build`, `native`, `frontend`, `ruby`, `swift`, `diff`, `json`, `diagnostics`, `stacktrace`, `log`, `auto`) or request route (`/v1/chat/completions`, `/v1/responses`,
 `/v1/messages`). A duration is a
 non-negative number of seconds with an optional `s`/`m`/`h`/`d`/`w` suffix (`90s`, `2h`, `7d`),
 meaning "recorded at or after now minus that window". Filters can be combined, apply to the text,
@@ -770,7 +783,7 @@ Environment variables mirror the flags:
 | Area | Variables |
 | --- | --- |
 | Config | `TOKPRESS_CONFIG` |
-| `trim` | `TOKPRESS_KIND`, `TOKPRESS_STRIP_ANSI`, `TOKPRESS_DROP_PASSING_TESTS`, `TOKPRESS_ELIDE_DIFF_CONTEXT`, `TOKPRESS_DROP_STD_FRAMES`, `TOKPRESS_DROP_NATIVE_PROGRESS`, `TOKPRESS_DROP_TERRAFORM_PROGRESS`, `TOKPRESS_DROP_KUBERNETES_PROGRESS`, `TOKPRESS_DROP_FRONTEND_PROGRESS`, `TOKPRESS_DROP_RUBY_PROGRESS`, `TOKPRESS_DROP_DIAGNOSTIC_CONTEXT`, `TOKPRESS_COLLAPSE_REPEATS` |
+| `trim` | `TOKPRESS_KIND`, `TOKPRESS_STRIP_ANSI`, `TOKPRESS_DROP_PASSING_TESTS`, `TOKPRESS_ELIDE_DIFF_CONTEXT`, `TOKPRESS_DROP_STD_FRAMES`, `TOKPRESS_DROP_NATIVE_PROGRESS`, `TOKPRESS_DROP_TERRAFORM_PROGRESS`, `TOKPRESS_DROP_KUBERNETES_PROGRESS`, `TOKPRESS_DROP_FRONTEND_PROGRESS`, `TOKPRESS_DROP_RUBY_PROGRESS`, `TOKPRESS_DROP_SWIFT_PROGRESS`, `TOKPRESS_DROP_DIAGNOSTIC_CONTEXT`, `TOKPRESS_COLLAPSE_REPEATS` |
 | Estimate | `TOKPRESS_CHARS_PER_TOKEN` |
 | `serve` | `TOKPRESS_LISTEN`, `TOKPRESS_UPSTREAM`, `TOKPRESS_COMPRESS`, `TOKPRESS_MAX_BODY_BYTES`, `TOKPRESS_STATS` |
 | Pruning | `TOKPRESS_PRUNE`, `TOKPRESS_DEDUP_READS`, `TOKPRESS_KEEP_RECENT`, `TOKPRESS_PRUNE_MIN_BYTES`, `TOKPRESS_DEDUP_MIN_BYTES`, `TOKPRESS_MAX_KEPT_LINES` |
@@ -939,6 +952,10 @@ includes four inputs that layer 1 deliberately cannot shrink, so the total is no
 | `rspec_output.txt` | ruby | 245 → 220 | 10.2% | 978 → 878 | 10.2% |
 | `rubocop_output.txt` | ruby | 97 → 91 | 6.2% | 387 → 362 | 6.5% |
 | `rake_failure.txt` | ruby | 105 → 86 | 18.1% | 420 → 343 | 18.3% |
+| `swift_build_success.txt` | swift | 326 → 67 | 79.4% | 1303 → 268 | 79.4% |
+| `swift_build_failure.txt` | swift | 159 → 92 | 42.1% | 634 → 368 | 42.0% |
+| `xcodebuild_failure.txt` | swift | 298 → 194 | 34.9% | 1189 → 773 | 35.0% |
+| `swift_test_failure.txt` | swift | 232 → 116 | 50.0% | 928 → 462 | 50.2% |
 | `terraform_init_output.txt` | terraform | 269 → 184 | 31.6% | 1073 → 736 | 31.4% |
 | `terraform_plan_output.txt` | terraform | 287 → 214 | 25.4% | 1146 → 854 | 25.5% |
 | `terraform_plan_failure.txt` | terraform | 222 → 206 | 7.2% | 876 → 814 | 7.1% |
@@ -963,7 +980,7 @@ includes four inputs that layer 1 deliberately cannot shrink, so the total is no
 | `pretty.json` | json | 59 → 44 | 25.4% | 233 → 175 | 24.9% |
 | `invalid.json` | log (unchanged) | 15 → 15 | 0.0% | 60 → 60 | 0.0% |
 | `repeated_file_read.txt` | log (unchanged) | 479 → 479 | 0.0% | 1913 → 1913 | 0.0% |
-| **Total** | | **15786 → 9997** | **36.7%** | **62894 → 39872** | **36.6%** |
+| **Total** | | **16801 → 10466** | **37.7%** | **66948 → 41743** | **37.6%** |
 
 Layer-2 pruning and repeated-read deduplication are measured separately in the M4 notes in
 [ROADMAP.md](ROADMAP.md); layer 3 intentionally claims no token savings, only byte-identical
@@ -1028,7 +1045,8 @@ pruning and read dedup), M20 (TypeScript/ESLint/Ruff/mypy diagnostics), M21
 (Gradle/Maven/sbt build logs), M22 (Terraform/OpenTofu logs), M23 (kubectl
 rollout/apply/describe/port-forward logs), M24 (CMake/Ninja/MSVC native
 build logs), M25 (Vite/webpack/Next.js/Rollup/Astro/Nuxt/Parcel frontend build
-logs) and M26 (Bundler/RSpec/RuboCop/Rake Ruby toolchain logs) complete. Layer 1
+logs), M26 (Bundler/RSpec/RuboCop/Rake Ruby toolchain logs) and M27 (SwiftPM/Xcode build and
+test logs) complete. Layer 1
 additionally handles pytest, `go test`,
 Jest/Vitest reports (the `test` compressor), grep/ripgrep result lists (the `search`
 compressor), npm/pip/Yarn/pnpm install logs (the `install` compressor),
@@ -1038,7 +1056,8 @@ CMake/Ninja/Meson/MSVC native build logs (the `native` compressor),
 Terraform/OpenTofu init/plan/apply logs (the `terraform` compressor),
 kubectl rollout/apply/describe/port-forward logs (the `kubernetes` compressor),
 Vite/webpack/Next.js/Rollup/Astro/Nuxt/Parcel build logs (the `frontend` compressor),
-Bundler/RSpec/RuboCop/Rake tool output (the `ruby` compressor)
+Bundler/RSpec/RuboCop/Rake tool output (the `ruby` compressor),
+SwiftPM/xcodebuild/XCTest output (the `swift` compressor)
 and TypeScript/ESLint/Ruff/mypy diagnostics (the `diagnostics` compressor),
 with the savings measured in the table above.
 

@@ -1,0 +1,35 @@
+Fetching https://github.com/apple/swift-log.git from cache
+Fetching https://github.com/apple/swift-argument-parser.git from cache
+Cloning https://github.com/vapor/fluent.git
+Computing version for swift-log
+Computing version for swift-argument-parser
+Resolved 12 packages in 2.31s
+Building for debugging...
+[1/24] Compiling App Models.swift
+[2/24] Compiling App API.swift
+[3/24] Emitting module App
+[4/24] Compiling App Server.swift
+[5/24] Compiling App Config.swift
+[6/24] Compiling App Logging.swift
+[7/24] Compiling App Database.swift
+[8/24] Compiling App Routes.swift
+[9/24] Compiling App Middleware.swift
+[10/24] Compiling App Auth.swift
+[11/24] Compiling App Users.swift
+[12/24] Compiling App Health.swift
+[13/24] Compiling App Metrics.swift
+[14/24] Compiling App Tracing.swift
+[15/24] Compiling App Storage.swift
+[16/24] Compiling App Cache.swift
+[17/24] Compiling App Queue.swift
+[18/24] Compiling App Mailer.swift
+[19/24] Compiling App Jobs.swift
+[20/24] Compiling App CLI.swift
+[21/24] Compiling App main.swift
+[22/24] Emitting module AppTests
+[23/24] Compiling AppTests API.swift
+[24/24] Linking App
+Sources/App/API.swift:9:19: warning: variable 'unused' was written to, but never read
+ 9 |     let unused = 42
+   |         ^~~~~ note: write to 'unused' here is unused
+Build complete! (8.42s)

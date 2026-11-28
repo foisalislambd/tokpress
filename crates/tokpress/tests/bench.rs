@@ -186,6 +186,26 @@ const CASES: &[Case] = &[
         min_saved_permille: 160,
     },
     Case {
+        name: "swift_build_success.txt",
+        text: include_str!("fixtures/swift_build_success.txt"),
+        min_saved_permille: 760,
+    },
+    Case {
+        name: "swift_build_failure.txt",
+        text: include_str!("fixtures/swift_build_failure.txt"),
+        min_saved_permille: 400,
+    },
+    Case {
+        name: "xcodebuild_failure.txt",
+        text: include_str!("fixtures/xcodebuild_failure.txt"),
+        min_saved_permille: 330,
+    },
+    Case {
+        name: "swift_test_failure.txt",
+        text: include_str!("fixtures/swift_test_failure.txt"),
+        min_saved_permille: 480,
+    },
+    Case {
         name: "terraform_init_output.txt",
         text: include_str!("fixtures/terraform_init_output.txt"),
         min_saved_permille: 300,
@@ -683,6 +703,61 @@ fn fixture_corpus_keeps_diagnostics_and_key_data() {
         .contains("NameError: undefined local variable or method `database_url'"));
     assert!(rake.text.contains("/home/dev/app/Rakefile:12:in"));
     assert!(rake.text.contains("Tasks: TOP => db:migrate"));
+
+    let swift_success =
+        compress::compress(include_str!("fixtures/swift_build_success.txt"), &options);
+    assert_eq!(swift_success.kind, compress::Kind::Swift);
+    assert!(swift_success.text.contains("Build complete! (8.42s)"));
+    assert!(swift_success.text.contains(
+        "Sources/App/API.swift:9:19: warning: variable 'unused' was written to, but never read"
+    ));
+    assert!(!swift_success
+        .text
+        .contains("[1/24] Compiling App Models.swift"));
+
+    let swift_failure =
+        compress::compress(include_str!("fixtures/swift_build_failure.txt"), &options);
+    assert_eq!(swift_failure.kind, compress::Kind::Swift);
+    assert!(swift_failure
+        .text
+        .contains("Sources/App/API.swift:14:9: error: cannot find 'client' in scope"));
+    assert!(swift_failure.text.contains(" 12 |     let id = request.id"));
+    assert!(swift_failure
+        .text
+        .contains("    |         ^~~~~~ cannot find 'client' in scope"));
+    assert!(swift_failure.text.contains("error: swift build failed"));
+    assert!(!swift_failure.text.contains("[2/9] Compiling App API.swift"));
+
+    let xcode = compress::compress(include_str!("fixtures/xcodebuild_failure.txt"), &options);
+    assert_eq!(xcode.kind, compress::Kind::Swift);
+    assert!(xcode
+        .text
+        .contains("=== BUILD TARGET App OF PROJECT App WITH CONFIGURATION Debug ==="));
+    assert!(xcode
+        .text
+        .contains("Sources/App/API.swift:14:9: error: cannot find 'client' in scope"));
+    assert!(xcode.text.contains("** BUILD FAILED **"));
+    assert!(xcode.text.contains("The following build commands failed:"));
+    assert!(xcode
+        .text
+        .contains("CompileSwift normal arm64 (in target 'App' from project 'App')"));
+    assert!(xcode.text.contains("(1 failure)"));
+
+    let swift_test = compress::compress(include_str!("fixtures/swift_test_failure.txt"), &options);
+    assert_eq!(swift_test.kind, compress::Kind::Swift);
+    assert!(swift_test.text.contains(
+        "Test Case '-[AppTests.UserTests testRejectsBlankEmail]' failed (0.011 seconds)."
+    ));
+    assert!(swift_test
+        .text
+        .contains("Tests/AppTests/UserTests.swift:42: error:"));
+    assert!(swift_test.text.contains("XCTAssertEqual failed"));
+    assert!(swift_test
+        .text
+        .contains("Executed 3 tests, with 1 failure (1 unexpected)"));
+    assert!(!swift_test
+        .text
+        .contains("testAcceptsValidEmail]' passed (0.002 seconds)."));
 
     let terraform = compress::compress(
         include_str!("fixtures/terraform_plan_failure.txt"),

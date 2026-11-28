@@ -1,0 +1,16 @@
+Fetching https://github.com/apple/swift-log.git from cache
+Computing version for swift-log
+Building for debugging...
+[1/9] Compiling App Models.swift
+[2/9] Compiling App API.swift
+[3/9] Compiling App Server.swift
+[4/9] Compiling App Routes.swift
+Sources/App/API.swift:14:9: error: cannot find 'client' in scope
+ 12 |     let id = request.id
+ 13 |     let url = URL(string: "/users/\(id)")
+ 14 |     let result = client.fetch(url)
+    |         ^~~~~~ cannot find 'client' in scope
+Sources/App/API.swift:14:21: note: did you mean 'self.client'?
+[5/9] Compiling App Config.swift
+[6/9] Compiling App main.swift
+error: swift build failed
