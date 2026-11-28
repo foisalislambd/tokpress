@@ -117,7 +117,8 @@ TRIM OPTIONS:
   --elide-diff-context / --no-elide-diff-context
                   Elide long unchanged diff context (default: elide).
   --drop-std-frames / --no-drop-std-frames
-                  Drop standard-library stack frames (default: drop).
+                  Drop standard-library frames from Rust, Python, Go, JVM,
+                  Node.js and .NET stack traces (default: drop).
   --collapse-repeats / --no-collapse-repeats
                   Collapse consecutive repeated lines with counts (default:
                   collapse).

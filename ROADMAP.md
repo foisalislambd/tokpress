@@ -14,6 +14,7 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 - [x] Layer 1 extension: grep/ripgrep result lists via `--kind search` (path regrouping, diagnostics verbatim)
 - [x] Layer 1 extension: package-manager install logs (npm, pip, Yarn, pnpm) via `--kind install`
 - [x] M12 Layer 1 extension: container build/pull/push logs (Docker, BuildKit, Compose, Podman) via `--kind container` (requested 2026-11-28)
+- [x] Layer 1 extension: stack-trace coverage for Go panics, JVM (Java/Kotlin/Scala) exceptions, Node.js errors and .NET exceptions via the existing `--kind stacktrace`
 - [x] M7 Easy setup for beginners: one-command `tokpress setup` (background service, base-URL env, auto-config of known tools), `tokpress uninstall` / `tokpress setup --undo`, and `tokpress doctor`. Also expose the persistent-service command (`tokpress install` or `tokpress service install`).
 - [x] M7b Session wrap: `tokpress wrap <tool>` / `tokpress unwrap <tool>` (opencode, claude, codex, cline, aider, continue, goose; Cursor gets printed instructions)
 - [x] M8 Packaging and install methods: npm package `tokpress` (per-platform optionalDependencies + thin JS launcher), `cargo install tokpress`, curl|sh and PowerShell install scripts, Homebrew formula/tap, and release binaries for linux/mac/windows on x64 and arm64. Document the Rust crate API.
@@ -235,6 +236,32 @@ Acceptance (all met):
   `docker_pull_output.txt`), unit + CLI + benchmark floors, and a negative test proving a
   Docker-mentioning application log is not reclassified.
 
+### Stack-trace extension — Go, JVM, Node.js and .NET
+
+Follow-up to M1's Rust/Python trace support, using the same `--kind stacktrace` selector.
+
+Acceptance (all met):
+
+- `looks_like` recognises Go panics / `fatal error:` dumps / goroutine stacks (a panic marker
+  plus a real `function(...)` + tab-indented `file.go:line` frame pair), JVM traces (an
+  exception `Caused by:`/`Suppressed:`/bare `pkg.SomeException:` header plus an
+  `at pkg.Class.method(File.java:line)` frame), Node.js errors (an `Error`-family header plus an
+  `at fn (path:line:column)` or `node:` frame) and .NET exceptions (`Unhandled exception.` or
+  `System.*Exception:` plus an `at Type.Method(...)` frame).
+- Library frames are removed only while at least one application frame remains: Go
+  `runtime.*` / GOROOT / module-cache frames, JVM `java.*`/`javax.*`/`jdk.*`/`sun.*`/`kotlin.*`/
+  `scala.*`/framework frames, Node `node:`/`internal/`/`node_modules` frames and .NET
+  `System.*`/`Microsoft.*` frames. A library-only trace is returned unchanged, matching the
+  Python rule that keeps the innermost frame.
+- Panic/exception headers, `[signal ...]`, `goroutine N [...]`, `Caused by:`/`Suppressed:`,
+  `--- End of inner exception stack trace ---`, `... N more`, `exit status N`, every user frame
+  and every `file:line` location survive verbatim; removed frames collapse into the usual
+  `[tokpress: N stdlib frame(s) omitted]` marker and `--no-drop-std-frames` disables removal.
+- `util::is_stack_frame_line` protects the new frame shapes (`at ...`, Go `\tfile.go:line`) from
+  repeat collapsing and conversation pruning.
+- Unit, CLI and benchmark tests use project-written fixtures
+  (`go_panic_output.txt`, `java_exception.txt`, `nodejs_stacktrace.txt`, `dotnet_exception.txt`).
+
 ## Owner review follow-ups (requested 2026-11-26, completed 2026-11-27)
 - [x] Auto-detection validates JSON before selecting JSON, keeps cargo/test output with embedded
   snapshot diffs on the cargo compressor, and only auto-selects diff for input that starts as a
@@ -258,6 +285,35 @@ Acceptance (all met):
   Entries retain their recorded Unix timestamp; exports contain only labels, sizes and counts.
 
 ## Log
+- 2026-11-28: **Layer 1 stack-trace extension — Go, JVM, Node.js and .NET.** The existing
+  `stacktrace` compressor (and `--kind stacktrace`) now recognises four more trace layouts in
+  addition to Rust and Python. Detection is conservative and requires both a header and a real
+  frame: Go panics / `fatal error:` / goroutine dumps need a `function(...)` line followed by a
+  tab-indented `file.go:line`, JVM needs an exception header plus an
+  `at pkg.Class.method(File.java:line)` frame, Node.js needs an `Error`-family header plus an
+  `at fn (path:line:column)`/`node:` frame, and .NET needs `Unhandled exception.` or a
+  `System.*Exception:` header plus an `at Type.Method(...)` frame. Only library frames are
+  dropped (Go `runtime.*`/GOROOT/module cache, JVM `java.*`/`javax.*`/`jdk.*`/`sun.*`/
+  `kotlin.*`/`scala.*`/framework, Node `node:internal`/`node:net`/`node_modules`, .NET
+  `System.*`/`Microsoft.*`) and only while at least one application frame remains, so a
+  library-only trace is left byte-identical. Headers, `[signal ...]`, `goroutine N [...]`,
+  `Caused by:`/`Suppressed:`, `--- End of inner exception stack trace ---`, `... N more`,
+  `exit status N`, all user frames and every `file:line` survive; removed frames leave one
+  `[tokpress: N stdlib frame(s) omitted]` marker and `--no-drop-std-frames` opts out.
+  `util::is_stack_frame_line` now protects the new `at ...` and Go tab-indented location lines
+  from repeat collapsing and pruning. New project-written fixtures
+  `go_panic_output.txt`, `java_exception.txt`, `nodejs_stacktrace.txt` and
+  `dotnet_exception.txt` back 7 unit tests, 4 CLI tests, detection/opt-out/library-only safety
+  tests and benchmark floors. The wider Node detection also lets an embedded Jest failure drop
+  its `node_modules` frame (Jest fixture 277 → 158 tokens, −43.0%, was −39.4%). Measured with
+  `cargo run --release --example bench`: Go panic
+  297 → 184 tokens (−38.0%), JVM exception 235 → 157 (−33.2%), Node stack 156 → 74 (−52.6%),
+  .NET exception 222 → 175 (−21.2%); full corpus **6,944 → 4,546 estimated tokens (−34.5%)**
+  and **27,612 → 18,143 bytes (−34.3%)**. Suite now has **397 tests** (282 unit, 2 benchmark,
+  35 CLI, 20 packaging, 21 proxy, 11 release, 8 setup, 1 smoke, 5 transparent, 11 wrap,
+  1 doctest). `cargo fmt --all --check`, `cargo build --workspace`, `cargo test --workspace`
+  and clippy with `-D warnings` are green; fixtures use fake data only and no secrets are
+  printed or stored.
 - 2026-11-28: **M12 complete — container build and image-transfer logs (owner-requested).**
   Added a `container` compressor and `--kind container` (also accepted by TOML
   `trim.kind` and `TOKPRESS_KIND`) for Docker/BuildKit, `docker compose build`,
@@ -705,8 +761,10 @@ Acceptance (all met):
     `cargo clippy --workspace --all-targets -- -D warnings`.
 
 ## Next
-- All numbered milestones (M0–M12) are complete. Future work should be explicitly requested by
-  the owner; do not start unnumbered follow-up work on your own.
+- All numbered milestones (M0–M12) and the requested layer-1 extensions (test runners, search
+  results, package installers, container logs, multi-language stack traces) are complete. Future
+  work should be explicitly requested by the owner; do not start new unnumbered follow-up work
+  on your own.
 - Candidates if the owner asks for more (in rough order of value): exact tokenizer support behind
   the existing estimator, provider-reported usage accounting/calibration for `stats`, and an
   optional Python SDK built on the HTTP API. None is started.
@@ -715,6 +773,7 @@ Acceptance (all met):
   tag `vX.Y.Z`, attach archives/checksums, and publish npm/crates.io only when the optional
   tokens exist.
 - Keep `sh scripts/test-all.sh`, the full suite, the measured-savings floors in
-  `tests/bench.rs` (including the container fixtures), the secret-free stats assertions and the
-  release-policy tests green. Re-run `cargo run --release --example bench` after any compressor
-  change and update the measured numbers in README/ROADMAP with the real output.
+  `tests/bench.rs` (including the container and Go/JVM/Node/.NET stack-trace fixtures), the
+  secret-free stats assertions and the release-policy tests green. Re-run
+  `cargo run --release --example bench` after any compressor change and update the measured
+  numbers in README/ROADMAP with the real output.

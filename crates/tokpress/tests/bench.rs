@@ -87,6 +87,26 @@ const CASES: &[Case] = &[
         min_saved_permille: 400,
     },
     Case {
+        name: "go_panic_output.txt",
+        text: include_str!("fixtures/go_panic_output.txt"),
+        min_saved_permille: 300,
+    },
+    Case {
+        name: "java_exception.txt",
+        text: include_str!("fixtures/java_exception.txt"),
+        min_saved_permille: 250,
+    },
+    Case {
+        name: "nodejs_stacktrace.txt",
+        text: include_str!("fixtures/nodejs_stacktrace.txt"),
+        min_saved_permille: 450,
+    },
+    Case {
+        name: "dotnet_exception.txt",
+        text: include_str!("fixtures/dotnet_exception.txt"),
+        min_saved_permille: 150,
+    },
+    Case {
         name: "repeated_log.txt",
         text: include_str!("fixtures/repeated_log.txt"),
         min_saved_permille: 200,
@@ -293,6 +313,54 @@ fn fixture_corpus_keeps_diagnostics_and_key_data() {
     let python = compress::compress(include_str!("fixtures/python_traceback.txt"), &options);
     assert!(python.text.contains("HTTPError: 404 Client Error"));
     assert!(python.text.contains("main.py\", line 10"));
+
+    let go = compress::compress(include_str!("fixtures/go_panic_output.txt"), &options);
+    assert_eq!(go.kind, compress::Kind::Stacktrace);
+    assert!(go
+        .text
+        .contains("panic: runtime error: invalid memory address or nil pointer dereference"));
+    assert!(go
+        .text
+        .contains("/home/dev/app/internal/server/handler.go:87"));
+    assert!(go.text.contains("/home/dev/app/internal/worker/pool.go:41"));
+    assert!(go.text.contains("exit status 2"));
+
+    let java = compress::compress(include_str!("fixtures/java_exception.txt"), &options);
+    assert_eq!(java.kind, compress::Kind::Stacktrace);
+    assert!(java
+        .text
+        .contains("Exception in thread \"main\" java.lang.NullPointerException"));
+    assert!(java
+        .text
+        .contains("com.example.service.UserService.render(UserService.java:42)"));
+    assert!(java
+        .text
+        .contains("Caused by: java.lang.IllegalStateException: cache entry was evicted"));
+    assert!(java.text.contains("... 12 more"));
+
+    let node = compress::compress(include_str!("fixtures/nodejs_stacktrace.txt"), &options);
+    assert_eq!(node.kind, compress::Kind::Stacktrace);
+    assert!(node
+        .text
+        .contains("Error: connect ECONNREFUSED 127.0.0.1:5432"));
+    assert!(node
+        .text
+        .contains("at connect (/home/dev/app/src/db.js:42:15)"));
+    assert!(node
+        .text
+        .contains("at Object.<anonymous> (/home/dev/app/src/index.js:10:3)"));
+
+    let dotnet = compress::compress(include_str!("fixtures/dotnet_exception.txt"), &options);
+    assert_eq!(dotnet.kind, compress::Kind::Stacktrace);
+    assert!(dotnet.text.contains(
+        "Unhandled exception. System.InvalidOperationException: Database unreachable after 3 retries"
+    ));
+    assert!(dotnet.text.contains(
+        "at App.Data.Repository.Connect(String host) in /home/dev/app/src/Repository.cs:line 42"
+    ));
+    assert!(dotnet
+        .text
+        .contains("System.Net.Sockets.SocketException (10061): Connection refused"));
 
     let log = compress::compress(include_str!("fixtures/repeated_log.txt"), &options);
     assert!(log

@@ -1,0 +1,10 @@
+2026-11-28T09:31:10.482Z ERROR unhandled rejection in request 7f3a
+Error: connect ECONNREFUSED 127.0.0.1:5432
+    at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1610:16)
+    at TCPConnectWrap.callbackTrampoline (node:internal/async_hooks:130:17)
+    at Socket.connect (node:net:1120:12)
+    at connect (/home/dev/app/src/db.js:42:15)
+    at Object.<anonymous> (/home/dev/app/src/index.js:10:3)
+    at Module._compile (node:internal/modules/cjs/loader:1356:14)
+    at Object.<anonymous> (/home/dev/app/node_modules/pg-pool/index.js:55:11)
+    at processTicksAndRejections (node:internal/process/task_queues:95:5)
