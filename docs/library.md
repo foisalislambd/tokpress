@@ -8,7 +8,7 @@ The same compression pipeline is available as a library:
 
 ```toml
 [dependencies]
-tokpress = "0.0.1"
+tokpress = { git = "https://github.com/foisalislambd/tokpress", tag = "v1.0.0" }  # not on crates.io yet
 ```
 
 ```rust

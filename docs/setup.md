@@ -4,9 +4,10 @@ How to connect tools to tokpress, easiest first. Back to the [README](../README.
 
 ## One-command setup
 
-Get the binary once. v0.0.1 is not published yet, so build from source first
-(`cargo install --path crates/tokpress`); once a release exists the npm one-liner
-below works too. Every install method is listed under [Install](../README.md#install):
+Get the binary once. The quickest working way is a release archive from the
+[releases page](https://github.com/foisalislambd/tokpress/releases) (see
+[Install](../README.md#install)); the npm package is not published yet, so the
+npm one-liner below is shown for when it is:
 
 ```sh
 npm install -g tokpress
@@ -169,7 +170,7 @@ binary from Python:
 ```toml
 # Rust
 [dependencies]
-tokpress = "0.0.1"
+tokpress = { git = "https://github.com/foisalislambd/tokpress", tag = "v1.0.0" }
 ```
 
 ```python

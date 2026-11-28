@@ -17,10 +17,11 @@ $ cargo test 2>&1 | tokpress trim --stats > /dev/null
 tokpress: kind=cargo tokens 48789 -> 4963 (89.8% saved), bytes 195154 -> 19852
 ```
 
-> **Status: feature complete (v0.0.1).** Development is finished: milestones M0–M27 are done and
-> 616 Rust tests, 16 Python SDK tests and 3 npm launcher tests pass. The first GitHub release,
-> npm package and crates.io crate have **not been published yet**, so for now
-> [build from source](#from-source-works-today). See [CHANGELOG.md](CHANGELOG.md) for the known open item.
+> **Status: v1.0.0, feature complete.** Milestones M0–M27 are done. 616 Rust tests, 16 Python SDK
+> tests and 3 npm launcher tests pass, and release binaries for six platforms are published on the
+> [releases page](https://github.com/foisalislambd/tokpress/releases) with SHA-256 checksums.
+> The crates.io crate and npm packages are **not published** (no registry tokens are configured);
+> see [Install](#install) for what works today.
 
 ## Table of contents
 
@@ -182,26 +183,52 @@ See [docs/library.md](docs/library.md).
 
 ## Install
 
-> No release has been published yet (v0.0.1 is unreleased). **Build from source** works today.
-> The other methods below exist in the repository and become available once the first release is
-> cut (see [Release process](#release-process)).
+Pick one. The prebuilt binaries and the installer scripts work today; npm and crates.io are
+listed because the packaging exists in this repository, but they are **not published** yet.
 
-### From source (works today)
+### Release binaries (recommended today)
+
+Linux x86_64 example (replace the target for other platforms; see the table below):
+
+```sh
+VERSION=v1.0.0
+TARGET=x86_64-unknown-linux-gnu
+curl -fsSLO https://github.com/foisalislambd/tokpress/releases/download/$VERSION/tokpress-$TARGET.tar.gz
+curl -fsSLO https://github.com/foisalislambd/tokpress/releases/download/$VERSION/tokpress-$TARGET.tar.gz.sha256
+sha256sum -c tokpress-$TARGET.tar.gz.sha256        # macOS: shasum -a 256 -c ...
+tar -xzf tokpress-$TARGET.tar.gz
+install -m 0755 tokpress ~/.local/bin/tokpress      # or any directory on your PATH
+tokpress --version                                  # tokpress 1.0.0
+```
+
+| Platform | `TARGET` |
+| --- | --- |
+| Linux x64 / arm64 | `x86_64-unknown-linux-gnu` / `aarch64-unknown-linux-gnu` |
+| macOS Intel / Apple Silicon | `x86_64-apple-darwin` / `aarch64-apple-darwin` |
+| Windows x64 / arm64 | `x86_64-pc-windows-msvc` / `aarch64-pc-windows-msvc` |
+
+Every release also carries one `SHA256SUMS` file covering all archives
+(`sha256sum -c --ignore-missing SHA256SUMS`). Details: [packaging/README.md](packaging/README.md).
+
+### From source
 
 Requires Rust 1.88 or newer.
 
 ```sh
 git clone https://github.com/foisalislambd/tokpress
 cd tokpress
+git checkout v1.0.0
 cargo install --path crates/tokpress     # installs `tokpress` into ~/.cargo/bin
-# or:  cargo install --git https://github.com/foisalislambd/tokpress tokpress
+# or:  cargo install --git https://github.com/foisalislambd/tokpress --tag v1.0.0 tokpress
 tokpress --version
 ```
 
 ### npm
 
-Prebuilt binary for Linux, macOS and Windows on x64 and arm64; no compiler needed. *(Available
-once the first release is published.)*
+Prebuilt binary for Linux, macOS and Windows on x64 and arm64; no compiler needed.
+**Not published to the npm registry yet** (no npm token is configured for the release workflow).
+Until it is, use the release binaries above; the `npm/` packages in this repository build
+from the same archives.
 
 ```sh
 npm install -g tokpress
@@ -210,7 +237,7 @@ tokpress --version
 
 ### One-line installers
 
-*(Available once the first release is published.)* They detect the OS and CPU, verify the SHA-256
+They detect the OS and CPU, verify the SHA-256
 checksum, install into a per-user directory and never use `sudo`.
 
 ```sh
@@ -226,7 +253,7 @@ irm https://raw.githubusercontent.com/foisalislambd/tokpress/main/scripts/instal
 ### Cargo
 
 ```sh
-cargo install tokpress          # from crates.io, once published; needs Rust 1.88+
+cargo install tokpress          # needs Rust 1.88+; NOT on crates.io yet, use the source install above
 ```
 
 ### Homebrew
@@ -240,10 +267,8 @@ brew install --build-from-source ./tokpress.rb
 
 ### Prebuilt release binaries
 
-Download `tokpress-<target>.tar.gz` and its `.sha256` file from the
-[releases page](https://github.com/foisalislambd/tokpress/releases), verify the checksum, extract
-`tokpress` (`tokpress.exe` on Windows) and put it on your `PATH`. Targets: Linux, macOS and Windows
-on x64 and arm64 ([packaging/README.md](packaging/README.md)).
+See [Release binaries](#release-binaries-recommended-today) above for the download, checksum and
+install commands for all six targets.
 
 ## Quick start
 
@@ -306,7 +331,7 @@ tokpress transparent enable|disable|status|run [--host <host>]... [--pin <host>]
 tokpress --help | --version          global: --config <path> | --no-config
 ```
 
-Run `tokpress --help` for the full text. Examples (all run against the 0.0.1 release build):
+Run `tokpress --help` for the full text. Examples (run against a pre-1.0.0 build; the compressors are unchanged in 1.0.0):
 
 ```sh
 # Compress a build or test log; the one-line report goes to stderr, stdout stays pipeable
@@ -414,7 +439,7 @@ The full variable table is in [docs/configuration.md](docs/configuration.md).
 
 ## Measured savings
 
-All numbers below were measured on 2026-11-28 with the tokpress 0.0.1 release build. "Errors kept"
+All numbers below were measured on 2026-11-28 with a pre-1.0.0 build of the same compressors (1.0.0 only adds proxy hardening). "Errors kept"
 means that every diagnostic line of the original (errors, `FAILED`, panics, `file:line`
 locations) is still present in the output, except the locations of standard-library frames, which
 are replaced by a counted marker.
@@ -475,7 +500,7 @@ The same pipeline is available in-process:
 
 ```toml
 [dependencies]
-tokpress = "0.0.1"      # once published; until then use a git or path dependency
+tokpress = { git = "https://github.com/foisalislambd/tokpress", tag = "v1.0.0" }   # not on crates.io yet
 ```
 
 ```rust
@@ -568,7 +593,7 @@ npm, Python and Homebrew versions in sync (a test enforces it), and merge. Detai
 - Gemini function responses carry no tool-call IDs, so read dedup applies only when a tool name
   maps to one unambiguous file path.
 - Source diffs and short failing logs compress very little by design.
-- The package is not published yet (see [Install](#install)).
+- The crates.io crate and npm packages are not published yet (see [Install](#install)); release binaries, the installers and source builds are.
 
 ## Documentation index
 

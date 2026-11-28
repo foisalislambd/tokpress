@@ -3,9 +3,9 @@
 All notable changes to tokpress are recorded here. The release version lives in
 [`VERSION.md`](VERSION.md); format follows [Keep a Changelog](https://keepachangelog.com/).
 
-## [0.0.1] - 2026-11-28 (first release)
+## [1.0.0] - 2026-11-28 (first release)
 
-First feature-complete version. Milestones M0–M27 are done (see [ROADMAP.md](ROADMAP.md)).
+First release; feature complete. Milestones M0–M27 are done (see [ROADMAP.md](ROADMAP.md)).
 
 ### Layer 1: tool-output compression (`tokpress trim`)
 - Compressors for cargo, pytest / `go test` / Jest / Vitest, grep / ripgrep,
@@ -46,6 +46,12 @@ First feature-complete version. Milestones M0–M27 are done (see [ROADMAP.md](R
   poison-tolerant in-flight counter, warning when bound to a non-loopback address.
 - Minimum supported Rust version corrected from 1.82 to 1.88: the committed `Cargo.lock`
   does not build on older toolchains, and CI now verifies 1.88.
+
+### Release
+- Version 1.0.0 (the 0.0.1 development version was never released). Prebuilt archives and
+  `.sha256` files for Linux, macOS and Windows on x64 and arm64, plus an aggregated `SHA256SUMS`,
+  are attached to the GitHub release.
+- crates.io and npm packages are not published (no registry tokens are configured).
 
 ### Documentation
 - Rewritten README and a `docs/` reference (setup, compressors, proxy, measuring,

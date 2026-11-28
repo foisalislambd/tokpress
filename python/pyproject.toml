@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tokpress-sdk"
-version = "0.0.1"
+version = "1.0.0"
 description = "Python SDK for the tokpress local token-compression proxy and CLI"
 readme = "README.md"
 requires-python = ">=3.9"

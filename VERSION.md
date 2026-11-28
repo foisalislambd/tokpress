@@ -10,4 +10,4 @@ optionalDependencies), the Python SDK (`python/pyproject.toml` and
 value. The `crates/tokpress/tests/release.rs` test enforces the sync.
 -->
 
-0.0.1
+1.0.0
