@@ -78,6 +78,22 @@ const CASES: &[Case] = &[
         text: include_str!("../tests/fixtures/python_traceback.txt"),
     },
     Case {
+        name: "go_panic_output.txt",
+        text: include_str!("../tests/fixtures/go_panic_output.txt"),
+    },
+    Case {
+        name: "java_exception.txt",
+        text: include_str!("../tests/fixtures/java_exception.txt"),
+    },
+    Case {
+        name: "nodejs_stacktrace.txt",
+        text: include_str!("../tests/fixtures/nodejs_stacktrace.txt"),
+    },
+    Case {
+        name: "dotnet_exception.txt",
+        text: include_str!("../tests/fixtures/dotnet_exception.txt"),
+    },
+    Case {
         name: "repeated_log.txt",
         text: include_str!("../tests/fixtures/repeated_log.txt"),
     },

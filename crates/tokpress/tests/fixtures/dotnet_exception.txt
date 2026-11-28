@@ -1,0 +1,12 @@
+2026-11-28 09:44:12.881 [ERR] Starting host failed
+Unhandled exception. System.InvalidOperationException: Database unreachable after 3 retries
+   at App.Data.Repository.Connect(String host) in /home/dev/app/src/Repository.cs:line 42
+   at App.Data.Repository.GetUser(Int32 id) in /home/dev/app/src/Repository.cs:line 28
+   at App.Api.UserController.Get(Int32 id) in /home/dev/app/src/Controllers/UserController.cs:line 15
+   at System.Threading.Tasks.Task.Run(Task`1 action)
+   at System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw()
+   at Microsoft.Extensions.Hosting.Host.RunAsync(IHost host, CancellationToken token)
+   --- End of inner exception stack trace ---
+System.Net.Sockets.SocketException (10061): Connection refused
+   at System.Net.Sockets.Socket.Connect(EndPoint remoteEP)
+   at App.Data.Repository.Connect(String host) in /home/dev/app/src/Repository.cs:line 40

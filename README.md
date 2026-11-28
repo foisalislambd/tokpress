@@ -320,8 +320,8 @@ steps. See [packaging/README.md](packaging/README.md#release-workflow).
 ```sh
 # Compress whatever a tool printed. Auto-detects cargo output, pytest / go test /
 # Jest reports, npm / pip / Yarn / pnpm install logs, Docker/BuildKit/Podman
-# build and image-transfer logs, grep/ripgrep results, diffs, JSON, Rust/Python
-# stack traces, and generic logs.
+# build and image-transfer logs, grep/ripgrep results, diffs, JSON,
+# Rust/Python/Go/JVM/Node.js/.NET stack traces, and generic logs.
 cargo test 2>&1 | tokpress trim
 pytest 2>&1 | tokpress trim --kind test
 npm install 2>&1 | tokpress trim
@@ -346,11 +346,16 @@ tokpress trim --kind log --no-collapse-repeats < repeated.log
 ```
 
 By default, `trim` strips ANSI escapes, drops passing test lines (cargo, pytest, `go test`,
-Jest/Vitest), elides long unchanged diff context, drops standard-library stack frames, and
+Jest/Vitest), elides long unchanged diff context, drops library stack frames from Rust, Python,
+Go, JVM, Node.js and .NET traces (only when an application frame remains), and
 collapses consecutive repeated lines. Each lossy category has an independent opt-out flag shown
-above; error and diagnostic retention checks remain active in every configuration. Test reports
-keep every `FAILED`/`FAIL`/`✕` line, exception or error message, `file:line` location, stack frame
-and result summary, and replace the removed passes with a counted marker. Grep/ripgrep result
+above; error and diagnostic retention checks remain active in every configuration. Stack traces
+always keep the panic/exception header, every `Caused by:`/inner-exception message, every
+application frame with its `file:line` location, and a counted marker for removed library frames;
+a trace made only of library frames is left unchanged. Test reports
+keep every `FAILED`/`FAIL`/`✕` line, exception or error message, `file:line` location, application
+stack frame and result summary, and replace the removed passes with a counted marker; library
+frames inside an embedded trace follow the same rules. Grep/ripgrep result
 lists are regrouped under one `path:` header per run of matches from the same file: every line
 number and every byte of matched content is kept, and any line that looks like a diagnostic
 (`error`, `warning`, panic, assertion, `file:line`, stack frame) stays completely verbatim with
@@ -640,7 +645,7 @@ includes two inputs that layer 1 deliberately cannot shrink, so the total is not
 | `cargo_test_embedded_diff.txt` | cargo | 464 → 408 | 12.1% | 1856 → 1629 | 12.2% |
 | `pytest_output.txt` | test | 494 → 393 | 20.4% | 1974 → 1569 | 20.5% |
 | `go_test_output.txt` | test | 117 → 80 | 31.6% | 468 → 317 | 32.3% |
-| `jest_output.txt` | test | 277 → 168 | 39.4% | 1090 → 669 | 38.6% |
+| `jest_output.txt` | test | 277 → 158 | 43.0% | 1090 → 629 | 42.3% |
 | `grep_output.txt` | search | 339 → 283 | 16.5% | 1353 → 1131 | 16.4% |
 | `npm_install_output.txt` | install | 692 → 223 | 67.8% | 2739 → 890 | 67.5% |
 | `pip_install_output.txt` | install | 657 → 323 | 50.8% | 2538 → 1291 | 49.1% |
@@ -650,12 +655,16 @@ includes two inputs that layer 1 deliberately cannot shrink, so the total is not
 | `git_diff.txt` | diff | 365 → 309 | 15.3% | 1457 → 1234 | 15.3% |
 | `rust_backtrace.txt` | stacktrace | 200 → 100 | 50.0% | 799 → 400 | 49.9% |
 | `python_traceback.txt` | stacktrace | 173 → 78 | 54.9% | 691 → 311 | 55.0% |
+| `go_panic_output.txt` | stacktrace | 297 → 184 | 38.0% | 1185 → 734 | 38.1% |
+| `java_exception.txt` | stacktrace | 235 → 157 | 33.2% | 940 → 627 | 33.3% |
+| `nodejs_stacktrace.txt` | stacktrace | 156 → 74 | 52.6% | 622 → 293 | 52.9% |
+| `dotnet_exception.txt` | stacktrace | 222 → 175 | 21.2% | 888 → 697 | 21.5% |
 | `repeated_log.txt` | log | 127 → 91 | 28.3% | 508 → 362 | 28.7% |
 | `ansi_log.txt` | log | 63 → 41 | 34.9% | 250 → 163 | 34.8% |
 | `pretty.json` | json | 59 → 44 | 25.4% | 233 → 175 | 24.9% |
 | `invalid.json` | log (unchanged) | 15 → 15 | 0.0% | 60 → 60 | 0.0% |
 | `repeated_file_read.txt` | log (unchanged) | 479 → 479 | 0.0% | 1913 → 1913 | 0.0% |
-| **Total** | | **6034 → 3966** | **34.3%** | **23977 → 15832** | **34.0%** |
+| **Total** | | **6944 → 4546** | **34.5%** | **27612 → 18143** | **34.3%** |
 
 Layer-2 pruning and repeated-read deduplication are measured separately in the M4 notes in
 [ROADMAP.md](ROADMAP.md); layer 3 intentionally claims no token savings, only byte-identical

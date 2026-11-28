@@ -8,8 +8,8 @@
 //!    where they could be part of a string value).
 //! 2. A compressor is chosen: explicit [`Kind`] or auto-detection. Cargo,
 //!    other test runners (pytest, `go test`, Jest), grep/ripgrep result lists,
-//!    package-manager install logs and container build/pull logs are
-//!    recognised.
+//!    package-manager install logs, container build/pull logs and stack traces
+//!    from Rust, Python, Go, the JVM, Node.js and .NET are recognised.
 //! 3. If the result is not smaller (by both estimated tokens and bytes) than
 //!    the input, the original text is returned unchanged. Compression must
 //!    never grow a request.
@@ -42,7 +42,7 @@ pub enum Kind {
     Diff,
     /// JSON or JSON Lines.
     Json,
-    /// Rust or Python stack traces.
+    /// Rust, Python, Go, JVM, Node.js or .NET stack traces.
     Stacktrace,
     /// Non-Rust test-runner reports (pytest, `go test`, Jest/Vitest).
     Test,
@@ -292,6 +292,18 @@ mod tests {
             detect(include_str!("../../tests/fixtures/jest_output.txt")),
             Kind::Test
         );
+    }
+
+    #[test]
+    fn new_stack_trace_layouts_are_detected() {
+        for fixture in [
+            include_str!("../../tests/fixtures/go_panic_output.txt"),
+            include_str!("../../tests/fixtures/java_exception.txt"),
+            include_str!("../../tests/fixtures/nodejs_stacktrace.txt"),
+            include_str!("../../tests/fixtures/dotnet_exception.txt"),
+        ] {
+            assert_eq!(detect(fixture), Kind::Stacktrace);
+        }
     }
 
     #[test]

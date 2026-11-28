@@ -1,0 +1,13 @@
+2026-11-28 09:21:44,120 INFO  c.e.App - starting request pipeline
+Exception in thread "main" java.lang.NullPointerException: Cannot invoke "com.example.User.getName()" because "user" is null
+	at com.example.service.UserService.render(UserService.java:42)
+	at com.example.service.UserService.handle(UserService.java:28)
+	at com.example.http.RequestHandler.route(RequestHandler.java:15)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:568)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:103)
+	at org.springframework.web.servlet.DispatcherServlet.doDispatch(DispatcherServlet.java:1234)
+	at org.springframework.web.servlet.FrameworkServlet.service(FrameworkServlet.java:901)
+Caused by: java.lang.IllegalStateException: cache entry was evicted
+	at com.example.cache.CacheLookup.get(CacheLookup.java:88)
+	at com.example.service.UserService.render(UserService.java:40)
+	... 12 more

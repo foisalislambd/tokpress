@@ -14,6 +14,10 @@ const CARGO_EMBEDDED_DIFF: &str = include_str!("fixtures/cargo_test_embedded_dif
 const DIFF: &str = include_str!("fixtures/git_diff.txt");
 const RUST_BACKTRACE: &str = include_str!("fixtures/rust_backtrace.txt");
 const PYTHON_TRACEBACK: &str = include_str!("fixtures/python_traceback.txt");
+const GO_PANIC: &str = include_str!("fixtures/go_panic_output.txt");
+const JAVA_EXCEPTION: &str = include_str!("fixtures/java_exception.txt");
+const NODE_STACKTRACE: &str = include_str!("fixtures/nodejs_stacktrace.txt");
+const DOTNET_EXCEPTION: &str = include_str!("fixtures/dotnet_exception.txt");
 const LOG: &str = include_str!("fixtures/repeated_log.txt");
 const JSON: &str = include_str!("fixtures/pretty.json");
 const INVALID_JSON: &str = include_str!("fixtures/invalid.json");
@@ -230,6 +234,100 @@ fn python_traceback_keeps_user_frames_and_exception() {
     assert!(!text.contains("urllib3/connectionpool.py"));
     assert!(
         text.len() < PYTHON_TRACEBACK.len(),
+        "output must be smaller"
+    );
+}
+
+#[test]
+fn go_panic_keeps_message_and_user_frames() {
+    let output = run(&["trim", "--stats"], GO_PANIC.as_bytes());
+    assert!(output.status.success());
+    let text = stdout(&output);
+    let stats = stderr(&output);
+
+    assert!(stats.contains("kind=stacktrace"), "{stats}");
+    assert!(
+        text.contains("panic: runtime error: invalid memory address or nil pointer dereference")
+    );
+    assert!(text.contains("[signal SIGSEGV: segmentation violation code=0x1"));
+    assert!(text.contains("/home/dev/app/internal/server/handler.go:87"));
+    assert!(text.contains("/home/dev/app/internal/worker/pool.go:41"));
+    assert!(text.contains("/home/dev/app/main.go:18"));
+    assert!(text.contains("exit status 2"));
+    assert!(text.contains("stdlib frame(s) omitted"));
+    assert!(!text.contains("/usr/local/go/src/"));
+    assert!(!text.contains("runtime.gopark"));
+    assert!(text.len() < GO_PANIC.len(), "output must be smaller");
+
+    let forced = run(&["trim", "--kind", "stacktrace"], GO_PANIC.as_bytes());
+    assert!(forced.status.success());
+    assert_eq!(stdout(&forced), text);
+
+    let untouched = run(
+        &["trim", "--kind", "stacktrace", "--no-drop-std-frames"],
+        GO_PANIC.as_bytes(),
+    );
+    assert!(untouched.status.success());
+    assert_eq!(stdout(&untouched), GO_PANIC);
+}
+
+#[test]
+fn jvm_exception_keeps_causes_and_user_frames() {
+    let output = run(&["trim", "--stats"], JAVA_EXCEPTION.as_bytes());
+    assert!(output.status.success());
+    let text = stdout(&output);
+    let stats = stderr(&output);
+
+    assert!(stats.contains("kind=stacktrace"), "{stats}");
+    assert!(
+        text.contains("Exception in thread \"main\" java.lang.NullPointerException: Cannot invoke")
+    );
+    assert!(text.contains("com.example.service.UserService.render(UserService.java:42)"));
+    assert!(text.contains("Caused by: java.lang.IllegalStateException: cache entry was evicted"));
+    assert!(text.contains("com.example.cache.CacheLookup.get(CacheLookup.java:88)"));
+    assert!(text.contains("... 12 more"));
+    assert!(text.contains("stdlib frame(s) omitted"));
+    assert!(!text.contains("java.base/java.lang.reflect.Method"));
+    assert!(!text.contains("org.springframework"));
+    assert!(text.len() < JAVA_EXCEPTION.len(), "output must be smaller");
+}
+
+#[test]
+fn node_stacktrace_keeps_error_and_user_frames() {
+    let output = run(&["trim"], NODE_STACKTRACE.as_bytes());
+    assert!(output.status.success());
+    let text = stdout(&output);
+
+    assert!(text.contains("Error: connect ECONNREFUSED 127.0.0.1:5432"));
+    assert!(text.contains("at connect (/home/dev/app/src/db.js:42:15)"));
+    assert!(text.contains("at Object.<anonymous> (/home/dev/app/src/index.js:10:3)"));
+    assert!(text.contains("stdlib frame(s) omitted"));
+    assert!(!text.contains("node:internal/"));
+    assert!(!text.contains("node:net:"));
+    assert!(!text.contains("node_modules/pg-pool"));
+    assert!(text.len() < NODE_STACKTRACE.len(), "output must be smaller");
+}
+
+#[test]
+fn dotnet_exception_keeps_inner_exception_and_user_frames() {
+    let output = run(&["trim"], DOTNET_EXCEPTION.as_bytes());
+    assert!(output.status.success());
+    let text = stdout(&output);
+
+    assert!(text.contains(
+        "Unhandled exception. System.InvalidOperationException: Database unreachable after 3 retries"
+    ));
+    assert!(text.contains(
+        "at App.Data.Repository.Connect(String host) in /home/dev/app/src/Repository.cs:line 42"
+    ));
+    assert!(text.contains("--- End of inner exception stack trace ---"));
+    assert!(text.contains("System.Net.Sockets.SocketException (10061): Connection refused"));
+    assert!(text.contains("in /home/dev/app/src/Repository.cs:line 40"));
+    assert!(text.contains("stdlib frame(s) omitted"));
+    assert!(!text.contains("System.Threading.Tasks.Task.Run"));
+    assert!(!text.contains("Microsoft.Extensions.Hosting"));
+    assert!(
+        text.len() < DOTNET_EXCEPTION.len(),
         "output must be smaller"
     );
 }
