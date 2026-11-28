@@ -1,3 +1,7 @@
+<p align="center">
+  <a href="../README.md"><img src="../assets/logo-wordmark.png" alt="tokpress" width="320"></a>
+</p>
+
 # Compressors and the `trim` CLI
 
 Every layer-1 compressor, what it keeps and what it removes. Back to the [README](../README.md).

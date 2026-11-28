@@ -5,12 +5,12 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "tokpress-sdk"
 version = "1.0.0"
-description = "Python SDK for the tokpress local token-compression proxy and CLI"
+description = "Compress LLM tool output and logs — fewer tokens, every error kept."
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "Apache-2.0" }
 authors = [{ name = "tokpress contributors" }]
-keywords = ["llm", "tokens", "prompt", "compression", "proxy", "openai", "anthropic"]
+keywords = ["llm", "tokens", "compression", "proxy", "cli", "openai", "anthropic", "gemini", "log-compression"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",

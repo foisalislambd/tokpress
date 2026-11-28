@@ -1,3 +1,7 @@
+<p align="center">
+  <a href="../README.md"><img src="../assets/logo-wordmark.png" alt="tokpress" width="320"></a>
+</p>
+
 # Proxy, pruning, cache prefixes and token estimates
 
 Reference for `tokpress serve`. Back to the [README](../README.md).

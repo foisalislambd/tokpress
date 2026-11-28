@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/logo-wordmark.png" alt="tokpress" width="480">
+
 # tokpress
 
 **Send fewer tokens to your LLM. Keep every error.**
@@ -612,6 +614,7 @@ npm, Python and Homebrew versions in sync (a test enforces it), and merge. Detai
 | [docs/production-readiness.md](docs/production-readiness.md) | deployment checklist |
 | [CHANGELOG.md](CHANGELOG.md), [ROADMAP.md](ROADMAP.md) | history and milestone status |
 | [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), [SECURITY.md](SECURITY.md) | how to contribute, conduct and private vulnerability reports |
+| [assets/](assets/) | logos, icons, favicons and the GitHub social preview image |
 | [packaging/README.md](packaging/README.md), [python/README.md](python/README.md), [npm/tokpress/README.md](npm/tokpress/README.md) | packaging, Python SDK, npm launcher |
 
 ## License
