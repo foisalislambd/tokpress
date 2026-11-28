@@ -9,8 +9,12 @@ All notable changes to tokpress are recorded here. The release version lives in
 - Community files for a public project: contributing guide, Contributor Covenant 2.1,
   security policy (private GitHub advisories), issue and pull-request templates,
   Dependabot, CODEOWNERS, and README CI/release badges.
-- Project logos and icons in  (wordmark, transparent wordmark, 512px icon,
+- Project logos and icons in [`assets/`](assets/) (wordmark, transparent wordmark, 512px icon,
   favicons, 1280×640 social preview), used in the README and docs.
+- Refreshed every asset in [`assets/`](assets/) from the new stacked-layers icon: transparent
+  512/192/180 icons, favicons, a navy wordmark plus a light dark-mode variant, and a 1280×640
+  social preview with the one-line description. README and docs use `<picture>` with
+  `prefers-color-scheme` to pick the wordmark.
 
 ## [1.0.0] - 2026-11-28 (first release)
 

@@ -1,5 +1,10 @@
 <p align="center">
-  <a href="../README.md"><img src="../assets/logo-wordmark.png" alt="tokpress" width="320"></a>
+  <a href="../README.md">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="../assets/logo-wordmark-dark.png">
+      <img src="../assets/logo-wordmark.png" alt="tokpress" width="320">
+    </picture>
+  </a>
 </p>
 
 # Architecture, testing and release process
