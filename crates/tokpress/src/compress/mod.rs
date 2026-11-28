@@ -9,9 +9,9 @@
 //! 2. A compressor is chosen: explicit [`Kind`] or auto-detection. Cargo,
 //!    other test runners (pytest, `go test`, Jest), grep/ripgrep result lists,
 //!    package-manager install logs, container build/pull logs, JVM build-tool
-//!    logs (Gradle, Maven, sbt), TypeScript / ESLint / Ruff / mypy diagnostics
-//!    and stack traces from Rust, Python, Go, the JVM, Node.js and .NET are
-//!    recognised.
+//!    logs (Gradle, Maven, sbt), Terraform / OpenTofu init/plan/apply logs,
+//!    TypeScript / ESLint / Ruff / mypy diagnostics and stack traces from Rust,
+//!    Python, Go, the JVM, Node.js and .NET are recognised.
 //! 3. If the result is not smaller (by both estimated tokens and bytes) than
 //!    the input, the original text is returned unchanged. Compression must
 //!    never grow a request.
@@ -27,6 +27,7 @@ mod json;
 mod log;
 mod search;
 mod stacktrace;
+mod terraform;
 mod test;
 mod util;
 
@@ -58,6 +59,8 @@ pub enum Kind {
     Container,
     /// JVM build-tool logs (Gradle, Maven, sbt).
     Build,
+    /// Terraform / OpenTofu init, plan and apply logs.
+    Terraform,
     /// TypeScript, ESLint, Ruff and mypy diagnostics.
     Diagnostics,
     /// Anything else: generic log cleanup.
@@ -78,6 +81,7 @@ impl Kind {
             "install" => Some(Self::Install),
             "container" => Some(Self::Container),
             "build" => Some(Self::Build),
+            "terraform" => Some(Self::Terraform),
             "diagnostics" => Some(Self::Diagnostics),
             "log" => Some(Self::Log),
             _ => None,
@@ -97,6 +101,7 @@ impl Kind {
             Self::Install => "install",
             Self::Container => "container",
             Self::Build => "build",
+            Self::Terraform => "terraform",
             Self::Diagnostics => "diagnostics",
             Self::Log => "log",
         }
@@ -120,6 +125,8 @@ pub struct Options {
     pub elide_diff_context: bool,
     /// Omit standard-library stack frames (default: `true`).
     pub drop_std_frames: bool,
+    /// Omit transient Terraform/OpenTofu init/plan/apply progress (default: `true`).
+    pub drop_terraform_progress: bool,
     /// Omit source excerpts from compiler/linter diagnostics (default: `true`).
     pub drop_diagnostic_context: bool,
     /// Collapse consecutive repeated lines with a count (default: `true`).
@@ -137,6 +144,7 @@ impl Default for Options {
             drop_passing_tests: true,
             elide_diff_context: true,
             drop_std_frames: true,
+            drop_terraform_progress: true,
             drop_diagnostic_context: true,
             collapse_repeats: true,
             chars_per_token: tokens::DEFAULT_CHARS_PER_TOKEN,
@@ -178,6 +186,7 @@ pub fn compress(input: &str, options: &Options) -> Outcome {
         Kind::Install => install::compress_with_options(&prepared, options),
         Kind::Container => container::compress_with_options(&prepared, options),
         Kind::Build => build::compress_with_options(&prepared, options),
+        Kind::Terraform => terraform::compress_with_options(&prepared, options),
         Kind::Diagnostics => diagnostics::compress_with_options(&prepared, options),
         Kind::Log => log::compress_with_options(&prepared, options),
         Kind::Auto => unreachable!("auto detection always resolves to a concrete kind"),
@@ -226,6 +235,10 @@ pub fn detect(input: &str) -> Kind {
         // diagnostics and a traceback, but the task/download progress around
         // them is what should be removed first.
         Kind::Build
+    } else if terraform::looks_like(input) {
+        // Terraform plans can embed diffs and provider panics, but the refresh
+        // and wait progress around them is what should be removed first.
+        Kind::Terraform
     } else if cargo::looks_like(input) {
         Kind::Cargo
     } else if test::looks_like(input) {
@@ -260,6 +273,7 @@ mod tests {
             "install",
             "container",
             "build",
+            "terraform",
             "diagnostics",
             "log",
         ] {
@@ -403,6 +417,22 @@ mod tests {
     }
 
     #[test]
+    fn terraform_logs_are_detected_before_diff_and_stack_trace_compressors() {
+        for fixture in [
+            include_str!("../../tests/fixtures/terraform_init_output.txt"),
+            include_str!("../../tests/fixtures/terraform_plan_output.txt"),
+            include_str!("../../tests/fixtures/terraform_plan_failure.txt"),
+            include_str!("../../tests/fixtures/terraform_apply_output.txt"),
+        ] {
+            assert_eq!(detect(fixture), Kind::Terraform);
+        }
+        assert_eq!(
+            detect("INFO deploying with terraform\nINFO terraform plan finished\n"),
+            Kind::Log
+        );
+    }
+
+    #[test]
     fn cargo_output_with_an_embedded_diff_stays_cargo() {
         let input = "\
 running 1 test
@@ -464,6 +494,10 @@ diff --git a/results.txt b/results.txt
             (
                 Kind::Build,
                 include_str!("../../tests/fixtures/gradle_build_failure.txt"),
+            ),
+            (
+                Kind::Terraform,
+                include_str!("../../tests/fixtures/terraform_plan_failure.txt"),
             ),
             (
                 Kind::Diagnostics,

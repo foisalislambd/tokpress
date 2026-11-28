@@ -97,6 +97,26 @@ const CASES: &[Case] = &[
         min_saved_permille: 370,
     },
     Case {
+        name: "terraform_init_output.txt",
+        text: include_str!("fixtures/terraform_init_output.txt"),
+        min_saved_permille: 300,
+    },
+    Case {
+        name: "terraform_plan_output.txt",
+        text: include_str!("fixtures/terraform_plan_output.txt"),
+        min_saved_permille: 240,
+    },
+    Case {
+        name: "terraform_plan_failure.txt",
+        text: include_str!("fixtures/terraform_plan_failure.txt"),
+        min_saved_permille: 60,
+    },
+    Case {
+        name: "terraform_apply_output.txt",
+        text: include_str!("fixtures/terraform_apply_output.txt"),
+        min_saved_permille: 700,
+    },
+    Case {
         name: "tsc_output.txt",
         text: include_str!("fixtures/tsc_output.txt"),
         min_saved_permille: 150,
@@ -419,6 +439,30 @@ fn fixture_corpus_keeps_diagnostics_and_key_data() {
     assert!(ansi.text.contains("ERROR failed to bind 127.0.0.1:8080"));
     assert!(ansi.text.contains("fatal: aborting"));
     assert!(!ansi.text.contains('\u{1b}'));
+
+    let terraform = compress::compress(
+        include_str!("fixtures/terraform_plan_failure.txt"),
+        &options,
+    );
+    assert_eq!(terraform.kind, compress::Kind::Terraform);
+    assert!(terraform
+        .text
+        .contains("│ Error: Invalid value for variable"));
+    assert!(terraform
+        .text
+        .contains("│   on variables.tf line 7, in variable \"instance_type\":"));
+    assert!(terraform
+        .text
+        .contains("Error: Failed to query available provider packages"));
+    assert!(terraform
+        .text
+        .contains("  on main.tf line 12, in terraform {"));
+    assert!(terraform
+        .text
+        .contains("Plan: 1 to add, 0 to change, 1 to destroy."));
+    assert!(!terraform
+        .text
+        .contains("aws_instance.web: Refreshing state..."));
 
     let tsc = compress::compress(include_str!("fixtures/tsc_output.txt"), &options);
     assert_eq!(tsc.kind, compress::Kind::Diagnostics);

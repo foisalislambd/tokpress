@@ -338,9 +338,10 @@ steps. See [packaging/README.md](packaging/README.md#release-workflow).
 ```sh
 # Compress whatever a tool printed. Auto-detects cargo output, pytest / go test /
 # Jest reports, npm / pip / Yarn / pnpm install logs, Docker/BuildKit/Podman
-# build and image-transfer logs, Gradle / Maven / sbt build logs, TypeScript /
-# ESLint / Ruff / mypy diagnostics, grep/ripgrep results, diffs, JSON,
-# Rust/Python/Go/JVM/Node.js/.NET stack traces, and generic logs.
+# build and image-transfer logs, Gradle / Maven / sbt build logs, Terraform /
+# OpenTofu init/plan/apply logs, TypeScript / ESLint / Ruff / mypy diagnostics,
+# grep/ripgrep results, diffs, JSON, Rust/Python/Go/JVM/Node.js/.NET stack
+# traces, and generic logs.
 cargo test 2>&1 | tokpress trim
 pytest 2>&1 | tokpress trim --kind test
 npm install 2>&1 | tokpress trim
@@ -348,6 +349,8 @@ pip install -r requirements.txt 2>&1 | tokpress trim --kind install
 docker build . 2>&1 | tokpress trim --kind container
 ./gradlew build 2>&1 | tokpress trim
 mvn test 2>&1 | tokpress trim
+terraform plan 2>&1 | tokpress trim
+tofu apply 2>&1 | tokpress trim --kind terraform
 tsc --noEmit 2>&1 | tokpress trim
 ruff check . 2>&1 | tokpress trim
 npx eslint . 2>&1 | tokpress trim
@@ -368,6 +371,7 @@ cargo test 2>&1 | tokpress trim --no-drop-passing-tests
 git diff | tokpress trim --no-elide-diff-context
 tokpress trim --kind stacktrace --no-drop-std-frames < backtrace.txt
 tokpress trim --kind diagnostics --no-drop-diagnostic-context < tsc.txt
+tokpress trim --kind terraform --no-drop-terraform-progress < plan.txt
 tokpress trim --kind log --no-collapse-repeats < repeated.log
 ```
 
@@ -375,7 +379,8 @@ By default, `trim` strips ANSI escapes, drops passing test lines (cargo, pytest,
 Jest/Vitest, Maven surefire test-class starts and sbt ScalaTest rows), elides long unchanged diff
 context, drops library stack frames from Rust, Python,
 Go, JVM, Node.js and .NET traces (only when an application frame remains), removes source
-excerpts from TypeScript/ESLint/Ruff/mypy diagnostics, and collapses consecutive repeated lines. Each lossy category has an independent opt-out flag shown
+excerpts from TypeScript/ESLint/Ruff/mypy diagnostics, drops Terraform/OpenTofu provider discovery,
+refresh and wait progress, and collapses consecutive repeated lines. Each lossy category has an independent opt-out flag shown
 above; error and diagnostic retention checks remain active in every configuration. Stack traces
 always keep the panic/exception header, every `Caused by:`/inner-exception message, every
 application frame with its `file:line` location, and a counted marker for removed library frames;
@@ -402,6 +407,12 @@ only wrapper/daemon startup, dependency downloads, artifact transforms, configur
 bookkeeping, per-task execution, compiler/resource-copy progress and passing test rows are
 counted and removed. A failed Gradle/Maven build can still contain a Java/Scala traceback, which
 follows the stack-frame rules above.
+Terraform/OpenTofu logs keep the whole plan (every `# resource will ...` comment and attribute
+change, including `# forces replacement`), every `Error:`/`Warning:` block with its
+`on file.tf line N:` location and source excerpt, and the `Plan:`, `Apply complete!`,
+`Destroy complete!`, `No changes.` and `Outputs:` summaries; only provider discovery/download,
+`Reading...` / `Refreshing state...` rows and per-resource wait timers are counted and removed.
+A provider panic inside an apply follows the stack-frame rules above.
 TypeScript/ESLint/Ruff/mypy diagnostics keep every header, error/warning message, note, help
 line, `file:line:column` location and summary; only the repeated source excerpt (the numbered
 code line and its caret underline, or Ruff's gutter) is replaced by one counted marker.
@@ -709,7 +720,7 @@ Environment variables mirror the flags:
 | Area | Variables |
 | --- | --- |
 | Config | `TOKPRESS_CONFIG` |
-| `trim` | `TOKPRESS_KIND`, `TOKPRESS_STRIP_ANSI`, `TOKPRESS_DROP_PASSING_TESTS`, `TOKPRESS_ELIDE_DIFF_CONTEXT`, `TOKPRESS_DROP_STD_FRAMES`, `TOKPRESS_COLLAPSE_REPEATS` |
+| `trim` | `TOKPRESS_KIND`, `TOKPRESS_STRIP_ANSI`, `TOKPRESS_DROP_PASSING_TESTS`, `TOKPRESS_ELIDE_DIFF_CONTEXT`, `TOKPRESS_DROP_STD_FRAMES`, `TOKPRESS_DROP_TERRAFORM_PROGRESS`, `TOKPRESS_DROP_DIAGNOSTIC_CONTEXT`, `TOKPRESS_COLLAPSE_REPEATS` |
 | Estimate | `TOKPRESS_CHARS_PER_TOKEN` |
 | `serve` | `TOKPRESS_LISTEN`, `TOKPRESS_UPSTREAM`, `TOKPRESS_COMPRESS`, `TOKPRESS_MAX_BODY_BYTES`, `TOKPRESS_STATS` |
 | Pruning | `TOKPRESS_PRUNE`, `TOKPRESS_DEDUP_READS`, `TOKPRESS_KEEP_RECENT`, `TOKPRESS_PRUNE_MIN_BYTES`, `TOKPRESS_DEDUP_MIN_BYTES`, `TOKPRESS_MAX_KEPT_LINES` |
@@ -861,6 +872,10 @@ includes four inputs that layer 1 deliberately cannot shrink, so the total is no
 | `maven_build_output.txt` | build | 646 → 384 | 40.6% | 2584 → 1535 | 40.6% |
 | `maven_build_failure.txt` | build | 1178 → 501 | 57.5% | 4710 → 2004 | 57.5% |
 | `sbt_build_output.txt` | build | 419 → 254 | 39.4% | 1676 → 1013 | 39.6% |
+| `terraform_init_output.txt` | terraform | 269 → 184 | 31.6% | 1073 → 736 | 31.4% |
+| `terraform_plan_output.txt` | terraform | 287 → 214 | 25.4% | 1146 → 854 | 25.5% |
+| `terraform_plan_failure.txt` | terraform | 222 → 206 | 7.2% | 876 → 814 | 7.1% |
+| `terraform_apply_output.txt` | terraform | 142 → 37 | 73.9% | 565 → 146 | 74.2% |
 | `tsc_output.txt` | diagnostics | 136 → 93 | 31.6% | 541 → 372 | 31.2% |
 | `ruff_output.txt` | diagnostics | 162 → 119 | 26.5% | 646 → 474 | 26.6% |
 | `eslint_output.txt` | diagnostics (unchanged) | 96 → 96 | 0.0% | 381 → 381 | 0.0% |
@@ -877,7 +892,7 @@ includes four inputs that layer 1 deliberately cannot shrink, so the total is no
 | `pretty.json` | json | 59 → 44 | 25.4% | 233 → 175 | 24.9% |
 | `invalid.json` | log (unchanged) | 15 → 15 | 0.0% | 60 → 60 | 0.0% |
 | `repeated_file_read.txt` | log (unchanged) | 479 → 479 | 0.0% | 1913 → 1913 | 0.0% |
-| **Total** | | **10399 → 6552** | **37.0%** | **41414 → 26150** | **36.9%** |
+| **Total** | | **11319 → 7193** | **36.5%** | **45074 → 28700** | **36.3%** |
 
 Layer-2 pruning and repeated-read deduplication are measured separately in the M4 notes in
 [ROADMAP.md](ROADMAP.md); layer 3 intentionally claims no token savings, only byte-identical
@@ -938,13 +953,14 @@ M10 (optional transparent mode), M11 (deep audit and production readiness), M12
 (container build/pull/push logs), M13 (provider usage accounting), M14 (configurable divisor and
 `calibrate`), M15 (per-provider/model profiles), M16 (optional exact tokenizer command), M17
 (optional Python SDK), M18 (native Google Gemini API support), M19 (Gemini layer-2
-pruning and read dedup), M20 (TypeScript/ESLint/Ruff/mypy diagnostics) and M21
-(Gradle/Maven/sbt build logs) complete. Layer 1
+pruning and read dedup), M20 (TypeScript/ESLint/Ruff/mypy diagnostics), M21
+(Gradle/Maven/sbt build logs) and M22 (Terraform/OpenTofu logs) complete. Layer 1
 additionally handles pytest, `go test`,
 Jest/Vitest reports (the `test` compressor), grep/ripgrep result lists (the `search`
 compressor), npm/pip/Yarn/pnpm install logs (the `install` compressor),
 Docker/BuildKit/Compose/Podman build and image-transfer logs (the `container` compressor),
-Gradle/Maven/sbt build logs (the `build` compressor)
+Gradle/Maven/sbt build logs (the `build` compressor),
+Terraform/OpenTofu init/plan/apply logs (the `terraform` compressor)
 and TypeScript/ESLint/Ruff/mypy diagnostics (the `diagnostics` compressor),
 with the savings measured in the table above.
 

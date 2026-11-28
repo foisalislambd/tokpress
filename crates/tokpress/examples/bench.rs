@@ -86,6 +86,22 @@ const CASES: &[Case] = &[
         text: include_str!("../tests/fixtures/sbt_build_output.txt"),
     },
     Case {
+        name: "terraform_init_output.txt",
+        text: include_str!("../tests/fixtures/terraform_init_output.txt"),
+    },
+    Case {
+        name: "terraform_plan_output.txt",
+        text: include_str!("../tests/fixtures/terraform_plan_output.txt"),
+    },
+    Case {
+        name: "terraform_plan_failure.txt",
+        text: include_str!("../tests/fixtures/terraform_plan_failure.txt"),
+    },
+    Case {
+        name: "terraform_apply_output.txt",
+        text: include_str!("../tests/fixtures/terraform_apply_output.txt"),
+    },
+    Case {
         name: "tsc_output.txt",
         text: include_str!("../tests/fixtures/tsc_output.txt"),
     },
