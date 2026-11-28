@@ -708,6 +708,23 @@ Acceptance (all met):
   Entries retain their recorded Unix timestamp; exports contain only labels, sizes and counts.
 
 ## Log
+- 2026-11-28: **Verification fix: green fmt/clippy after the frontend extension.** Two
+  verification failures were reported and fixed without weakening or deleting any test or
+  touching AGENTS.md/LICENSE/NOTICE. (1) `cargo fmt --all --check` flagged the long
+  `--drop-frontend-progress` argument list in `crates/tokpress/tests/cli.rs`; reformatted with
+  `cargo fmt --all`. (2) `cargo clippy --workspace --all-targets -- -D warnings` rejected the
+  then-unused `VITE_FAILURE` fixture constant in `crates/tokpress/tests/proxy.rs` as dead code;
+  instead of deleting it, added the loopback integration test
+  `frontend_tool_output_is_compressed_and_keeps_errors_secret_free`, which proves that a Vite
+  production build failure is shrunk by the proxy while the `[vite:build-import-analysis]` error,
+  the `file: /home/dev/app/src/components/Chart.tsx:12:9` location, the code-frame caret and the
+  `error during build:` / `Error: Failed to parse ...` messages all survive verbatim, that savings
+  are recorded, and that the fake key and diagnostic text never appear in logs or the stats store.
+  All four checks are green: `cargo fmt --all --check`, `cargo build --workspace`,
+  `cargo test --workspace` (**573 Rust tests**: 421 unit, 2 benchmark, 57 CLI, 20 packaging,
+  36 proxy, 11 release, 8 setup, 1 smoke, 5 transparent, 11 wrap, 1 doctest, plus 16 Python SDK
+  tests) and `cargo clippy --workspace --all-targets -- -D warnings`. No numbered milestone is
+  open; further work needs explicit owner approval.
 - 2026-11-28: **M24 complete — CMake, Ninja/Meson and MSVC native C/C++ build logs.** All
   numbered milestones were already ticked, so this is the next coherent layer-1 chunk: native
   builds are common agent tool output and a cold configure/build is mostly probe and per-object

@@ -808,6 +808,79 @@ fn gradle_tool_output_is_compressed_and_keeps_failures_secret_free() {
 }
 
 #[test]
+fn frontend_tool_output_is_compressed_and_keeps_errors_secret_free() {
+    let dir = std::env::temp_dir().join(format!("tokpress-proxy-frontend-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create stats dir");
+    let path = dir.join("stats.jsonl");
+
+    let (mock_address, mock) = spawn_mock(|request, mut stream| {
+        let body: Value = serde_json::from_slice(&request.body).expect("forwarded JSON");
+        let content = body["messages"][2]["content"]
+            .as_str()
+            .expect("tool content is a string");
+        assert!(
+            content.len() < VITE_FAILURE.len(),
+            "Vite output must be compressed"
+        );
+        assert!(!content.contains("38 modules transformed"));
+        assert!(content.contains("[vite:build-import-analysis] Failed to parse source"));
+        assert!(content.contains("file: /home/dev/app/src/components/Chart.tsx:12:9"));
+        assert!(content.contains("error during build:"));
+        assert!(content.contains(
+            "Error: Failed to parse source for import analysis because the content contains invalid JS syntax."
+        ));
+        respond(
+            &mut stream,
+            200,
+            "OK",
+            &[("Content-Type", "application/json")],
+            br#"{"id":"chatcmpl-frontend","choices":[]}"#,
+        );
+    });
+
+    let proxy = start_proxy_with_store(
+        format!("http://{mock_address}"),
+        true,
+        true,
+        StatsStore::new(&path),
+    );
+    let body = chat_request(VITE_FAILURE, false);
+    let mut client = send_request(
+        proxy.address,
+        "POST",
+        "/v1/chat/completions",
+        &[
+            ("Authorization", "Bearer sk-test-tokpress-not-real"),
+            ("Content-Type", "application/json"),
+        ],
+        body.as_bytes(),
+    );
+    let raw = read_all(&mut client);
+    let (status, _, _) = parse_response(&raw);
+    assert_eq!(status, 200);
+
+    mock.join().expect("mock thread");
+    let logs = proxy.finish();
+    let joined = logs.join("\n");
+    assert!(joined.contains("tool output"), "{joined}");
+    assert!(!joined.contains(FAKE_KEY), "{joined}");
+    assert!(!joined.contains("Failed to parse source"), "{joined}");
+
+    let outcome = wait_for_stats(&path, 1);
+    assert_eq!(outcome.summary.totals.requests, 1);
+    assert_eq!(outcome.summary.totals.tool_outputs, 1);
+    assert!(outcome.summary.totals.before_tokens > outcome.summary.totals.after_tokens);
+    assert!(outcome.summary.totals.saved_bytes() > 0);
+
+    let stored = std::fs::read_to_string(&path).expect("stored stats line");
+    assert!(!stored.contains(FAKE_KEY));
+    assert!(!stored.contains("Failed to parse source"));
+    assert!(!stored.contains("Chart.tsx"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn native_build_tool_output_is_compressed_and_keeps_errors_secret_free() {
     let dir = std::env::temp_dir().join(format!("tokpress-proxy-native-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

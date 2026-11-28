@@ -944,7 +944,12 @@ fn frontend_progress_switch_honours_config_file() {
     assert_eq!(stdout(&from_config), VITE_SUCCESS);
 
     let cli_wins = run(
-        &["trim", "--config", path.as_str(), "--drop-frontend-progress"],
+        &[
+            "trim",
+            "--config",
+            path.as_str(),
+            "--drop-frontend-progress",
+        ],
         VITE_SUCCESS.as_bytes(),
     );
     assert!(cli_wins.status.success());
