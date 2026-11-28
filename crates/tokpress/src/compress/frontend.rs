@@ -371,7 +371,13 @@ INFO server started
             collapse_repeats: false,
             ..Options::default()
         };
-        for fixture in [WEBPACK, VITE_SUCCESS, VITE_FAILURE, NEXT_FAILURE, ROLLUP_FAILURE] {
+        for fixture in [
+            WEBPACK,
+            VITE_SUCCESS,
+            VITE_FAILURE,
+            NEXT_FAILURE,
+            ROLLUP_FAILURE,
+        ] {
             let out = compress_with_options(fixture, &options);
             assert!(
                 !out.contains("omitted"),
@@ -387,7 +393,13 @@ INFO server started
 
     #[test]
     fn never_grows_and_keeps_diagnostics() {
-        for input in [WEBPACK, VITE_SUCCESS, VITE_FAILURE, NEXT_FAILURE, ROLLUP_FAILURE] {
+        for input in [
+            WEBPACK,
+            VITE_SUCCESS,
+            VITE_FAILURE,
+            NEXT_FAILURE,
+            ROLLUP_FAILURE,
+        ] {
             let out = compress(input);
             assert!(out.len() < input.len());
             assert!(tokens::estimate_with(&out, 4) < tokens::estimate_with(input, 4));

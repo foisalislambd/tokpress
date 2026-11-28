@@ -18,6 +18,7 @@ use tokpress::stats::StatsStore;
 const CARGO: &str = include_str!("fixtures/cargo_test_output.txt");
 const GRADLE_FAILURE: &str = include_str!("fixtures/gradle_build_failure.txt");
 const CMAKE_FAILURE: &str = include_str!("fixtures/cmake_build_failure.txt");
+const VITE_FAILURE: &str = include_str!("fixtures/vite_build_failure.txt");
 const TERRAFORM_FAILURE: &str = include_str!("fixtures/terraform_plan_failure.txt");
 const KUBECTL_DESCRIBE: &str = include_str!("fixtures/kubectl_describe_failure.txt");
 const READ: &str = include_str!("fixtures/repeated_file_read.txt");
