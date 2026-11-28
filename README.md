@@ -478,12 +478,12 @@ tokpress stats --export ~/savings.csv --since 30d
 ```
 
 The store is an append-only JSONL file (one small object per run). It contains only a timestamp,
-source (`trim`/`proxy`), compressor kind or request path, token/byte sizes and edit counts. Request
-bodies, prompts, headers, API keys and response text are never written. On Unix the file is created
-with mode `0600`. A missing file reads as an empty store, and malformed or older-version lines are
-skipped and counted instead of failing the command. The text and JSON reports also total compressed
-tool outputs, pruned results and deduped reads when those layers ran. The path is resolved in this
-order:
+source (`trim`/`proxy`), compressor kind or request path, token/byte sizes, edit counts and (when the
+provider reported it) the provider's own token usage. Request bodies, prompts, headers, API keys and
+response text are never written. On Unix the file is created with mode `0600`. A missing file reads
+as an empty store, and malformed or older-version lines are skipped and counted instead of failing
+the command. The text and JSON reports also total compressed tool outputs, pruned results and deduped
+reads when those layers ran. The path is resolved in this order:
 
 1. `TOKPRESS_STATS_PATH`
 2. `[stats] path` in the config file
@@ -493,6 +493,32 @@ order:
 
 `--record` / `--no-record` (env `TOKPRESS_RECORD_STATS`, config `[stats] record`) controls
 recording independently of `--stats`, which only prints a line to stderr.
+
+### Provider-reported usage
+
+When the proxy is measuring (`--stats` or `--record`), it passively reads the provider's usage
+object from generation responses and records the real input, output and cached-input token counts
+next to tokpress's own estimates. The response bytes, status and headers are still forwarded
+verbatim, and streamed SSE chunks are inspected without being buffered or delayed.
+
+Supported shapes are OpenAI chat completions (`usage.prompt_tokens`, `usage.completion_tokens`,
+`usage.prompt_tokens_details.cached_tokens`), OpenAI Responses (`usage.input_tokens`,
+`usage.output_tokens`, `usage.input_tokens_details.cached_tokens`) and Anthropic Messages
+(`usage`/`message.usage` with `input_tokens`, `output_tokens` and `cache_read_input_tokens`,
+including `message_start`/`message_delta` streaming events). A provider that does not return usage,
+or a client that streams OpenAI chat completions without `stream_options.include_usage`, simply
+records no provider usage for that request. `tokpress stats` then prints:
+
+```text
+provider usage: 2 request(s), input 150 tokens, output 25, cached 40
+calibration: estimate 100 vs actual input 150 tokens (1.50x actual/estimate)
+```
+
+The `usage` object in `--json` reports has the same totals per group (`requests`, `input_tokens`,
+`output_tokens`, `cached_input_tokens`, `estimated_input_tokens` and
+`actual_to_estimate_ratio`), while `trim` entries always report zero usage. This is a calibration
+signal, not a replacement for the estimator: provider input counts include protocol overhead,
+tool definitions and system text, so a ratio above 1.0 is normal.
 
 `stats --source trim|proxy`, `--kind <kind>` and `--since <duration>` filter entries before
 aggregation; a kind is an exact compressor kind (`cargo`, `test`, `search`, `install`, `diff`, `json`,
@@ -504,11 +530,12 @@ JSON and CSV reports, and are echoed in JSON under `filters` alongside `filtered
 lines remain counted separately under `skipped_lines`.
 
 `--csv` prints one row per matching entry with columns
-`timestamp,source,kind,before_tokens,after_tokens,before_bytes,after_bytes,tool_outputs,pruned_results,deduped_reads`
-(timestamp is Unix seconds; kinds containing commas or quotes are CSV-escaped). `--export <path>`
-writes the same CSV to a file created with mode `0600` on Unix. Neither contains bodies, prompts,
-headers or credentials. `--json`, `--csv` and `--export` are mutually exclusive; `--path` still
-wins and prints only the store path.
+`timestamp,source,kind,before_tokens,after_tokens,before_bytes,after_bytes,tool_outputs,pruned_results,deduped_reads,usage_input_tokens,usage_output_tokens,usage_cached_input_tokens`
+(timestamp is Unix seconds; kinds containing commas or quotes are CSV-escaped; the three usage
+columns are empty when the provider reported none). `--export <path>` writes the same CSV to a file
+created with mode `0600` on Unix. Neither contains bodies, prompts, headers or credentials.
+`--json`, `--csv` and `--export` are mutually exclusive; `--path` still wins and prints only the
+store path.
 
 ## Configuration
 
@@ -593,7 +620,7 @@ Public modules:
 | `tokens` | The documented token estimator (`estimate`, `measure`) |
 | `config` | Optional TOML configuration (`Config`, `load`, `parse`) |
 | `proxy` | `Proxy`, `ProxyConfig`, `Route`, `PruneConfig`, `CacheConfig` |
-| `stats` | `StatsStore`, `StatsEntry`, `StatsFilter` |
+| `stats` | `StatsStore`, `StatsEntry`, `StatsFilter`, `TokenUsage` |
 | `setup` / `wrap` | The installation and session helpers used by the CLI |
 | `cli` | The complete command-line interface (`run`) |
 

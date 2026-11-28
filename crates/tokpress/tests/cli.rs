@@ -783,7 +783,7 @@ fn stats_skips_corrupt_lines_and_reports_an_empty_store() {
 
 #[test]
 fn stats_filters_and_csv_export_use_the_real_binary() {
-    use tokpress::stats::{Source, StatsEntry, StatsStore};
+    use tokpress::stats::{Source, StatsEntry, StatsStore, TokenUsage};
 
     let dir = temp_dir("stats-filters");
     let store = dir.join("stats.jsonl");
@@ -804,14 +804,10 @@ fn stats_filters_and_csv_export_use_the_real_binary() {
     );
     assert!(json.status.success());
     StatsStore::new(&store)
-        .record(&StatsEntry::new(
-            Source::Proxy,
-            "/v1/chat/completions",
-            200,
-            100,
-            800,
-            400,
-        ))
+        .record(
+            &StatsEntry::new(Source::Proxy, "/v1/chat/completions", 200, 100, 800, 400)
+                .with_usage(Some(TokenUsage::new(150, 25, 40))),
+        )
         .expect("record proxy measurement");
 
     let filtered = run_with(
@@ -837,6 +833,29 @@ fn stats_filters_and_csv_export_use_the_real_binary() {
     assert!(text.contains("filters: source=proxy since=7d"), "{text}");
     assert!(text.contains("requests: 1 (trim 0, proxy 1)"), "{text}");
     assert!(text.contains("filtered: 2 line(s) excluded"), "{text}");
+    assert!(
+        text.contains("provider usage: 1 request(s), input 150 tokens, output 25, cached 40"),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "calibration: estimate 100 vs actual input 150 tokens (1.50x actual/estimate)"
+        ),
+        "{text}"
+    );
+
+    let proxy_json = run_with(&["stats", "--json", "--source", "proxy"], b"", &env);
+    assert!(proxy_json.status.success(), "{}", stderr(&proxy_json));
+    let proxy_value: serde_json::Value =
+        serde_json::from_str(stdout(&proxy_json).trim()).expect("proxy stats JSON");
+    assert_eq!(proxy_value["usage"]["requests"], 1);
+    assert_eq!(proxy_value["usage"]["input_tokens"], 150);
+    assert_eq!(proxy_value["usage"]["output_tokens"], 25);
+    assert_eq!(proxy_value["usage"]["cached_input_tokens"], 40);
+    assert_eq!(proxy_value["usage"]["estimated_input_tokens"], 100);
+    assert_eq!(proxy_value["usage"]["actual_to_estimate_ratio"], 1.5);
+    assert_eq!(proxy_value["proxy"]["usage"]["requests"], 1);
+    assert_eq!(proxy_value["trim"]["usage"]["requests"], 0);
 
     let empty = run_with(
         &["stats", "--source", "trim", "--kind", "never-used"],
@@ -852,7 +871,7 @@ fn stats_filters_and_csv_export_use_the_real_binary() {
     assert!(csv.status.success(), "{}", stderr(&csv));
     let rows = stdout(&csv);
     assert!(rows.starts_with(&format!("{}\n", tokpress::stats::StatsEntry::CSV_HEADER)));
-    assert!(rows.contains(",proxy,/v1/chat/completions,200,100,800,400,0,0,0\n"));
+    assert!(rows.contains(",proxy,/v1/chat/completions,200,100,800,400,0,0,0,150,25,40\n"));
     assert!(!rows.contains("error[E0425]"));
     assert!(!rows.contains("Authorization"));
     assert!(!rows.contains("sk-test"));

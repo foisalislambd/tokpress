@@ -1328,6 +1328,23 @@ fn run_stats<W: Write, E: Write>(
             summary.totals.saved_bytes(),
             stats::percent(summary.totals.saved_bytes(), summary.totals.before_bytes)
         ));
+        if summary.totals.usage_requests > 0 {
+            report.push_str(&format!(
+                "provider usage: {} request(s), input {} tokens, output {}, cached {}\n",
+                summary.totals.usage_requests,
+                summary.totals.usage_input_tokens,
+                summary.totals.usage_output_tokens,
+                summary.totals.usage_cached_input_tokens
+            ));
+            if summary.totals.usage_input_tokens > 0 && summary.totals.usage_estimated_tokens > 0 {
+                report.push_str(&format!(
+                    "calibration: estimate {} vs actual input {} tokens ({:.2}x actual/estimate)\n",
+                    summary.totals.usage_estimated_tokens,
+                    summary.totals.usage_input_tokens,
+                    summary.totals.actual_to_estimate_ratio()
+                ));
+            }
+        }
         if summary.totals.tool_outputs > 0
             || summary.totals.pruned_results > 0
             || summary.totals.deduped_reads > 0
@@ -2655,7 +2672,7 @@ mod tests {
 
         let printed = csv_text(std::slice::from_ref(&entry));
         assert!(printed.starts_with(&format!("{}\n", StatsEntry::CSV_HEADER)));
-        assert!(printed.contains("1234,proxy,/v1/messages,40,20,160,80,0,0,0\n"));
+        assert!(printed.contains("1234,proxy,/v1/messages,40,20,160,80,0,0,0,,,\n"));
         assert!(!printed.contains("Authorization"));
         assert!(!printed.contains("sk-test"));
 

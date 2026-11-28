@@ -15,10 +15,11 @@ use ureq::http::header::{HeaderName, HeaderValue};
 use ureq::http::Method;
 
 use super::body::BodyCompression;
+use super::usage::{is_usage_endpoint, ResponseTap};
 use super::{
     anthropic, normalized_upstream, openai, resolve_host_target, resolve_target, ProxyConfig,
 };
-use crate::stats::StatsEntry;
+use crate::stats::{StatsEntry, TokenUsage};
 use crate::tokens;
 
 /// A bound local proxy. Clone it to run and shut down from different threads.
@@ -313,15 +314,11 @@ fn forward(
         }
     };
 
-    if let (Some(store), Some(entry)) = (&config.stats_store, stats_entry) {
-        // Measurement must never break a request.
-        let _ = store.record(&entry);
-    }
-
     let upstream = match agent.run(upstream_request) {
         Ok(response) => response,
         Err(error) => {
             let reason = upstream_error_label(&error);
+            record_stats(config, stats_entry, None);
             config.log(&format!(
                 "{method} {path} upstream request failed ({reason})"
             ));
@@ -338,26 +335,17 @@ fn forward(
     let status = parts.status.as_u16();
     let reason = parts.status.canonical_reason().unwrap_or("Unknown");
 
-    if config.stats {
-        if let Some(compression) = &compression {
-            let saved = compression.before_tokens - compression.after_tokens;
-            config.log(&format!(
-                "{method} {path} tool output {before} -> {after} tokens ({saved} fewer, {count} field(s), {pruned} pruned result(s), {deduped} deduped read(s), {protected} cache-protected message(s)), bytes {before_bytes} -> {after_bytes}, upstream {status}",
-                before = compression.before_tokens,
-                after = compression.after_tokens,
-                count = compression.tool_outputs,
-                pruned = compression.pruned_results,
-                deduped = compression.deduped_reads,
-                protected = compression.protected_messages,
-                before_bytes = compression.before_bytes,
-                after_bytes = compression.after_bytes,
-            ));
-        } else {
-            config.log(&format!(
-                "{method} {path} forwarded unchanged, upstream {status}"
-            ));
-        }
-    }
+    // Tap the response for provider-reported usage only when someone will see
+    // the result and the request is a generation endpoint. The tap never
+    // changes the bytes and never buffers an SSE stream.
+    let mut usage_tap = if stats_entry.is_some()
+        && (config.stats || config.stats_store.is_some())
+        && is_usage_endpoint(path)
+    {
+        ResponseTap::for_content_type(header_map_value(&parts.headers, "content-type"))
+    } else {
+        ResponseTap::off()
+    };
 
     // Write the response through `into_writer` instead of `Request::respond`.
     // tiny_http's high-level response writer buffers its output (a `BufWriter`
@@ -367,7 +355,7 @@ fn forward(
     let http_version = (request.http_version().0, request.http_version().1);
     let keep_alive = client_wants_keep_alive(http_version, headers);
     let writer = request.into_writer();
-    if let Err(error) = write_response(
+    let result = write_response(
         writer,
         method,
         status,
@@ -376,10 +364,62 @@ fn forward(
         upstream_body,
         http_version,
         keep_alive,
-    ) {
+        &mut usage_tap,
+    );
+    let usage = usage_tap.finish();
+    // Measurement must never break a request, so failures are ignored.
+    record_stats(config, stats_entry, usage);
+
+    if config.stats {
+        if let Some(compression) = &compression {
+            let saved = compression.before_tokens - compression.after_tokens;
+            config.log(&format!(
+                "{method} {path} tool output {before} -> {after} tokens ({saved} fewer, {count} field(s), {pruned} pruned result(s), {deduped} deduped read(s), {protected} cache-protected message(s)), bytes {before_bytes} -> {after_bytes}, upstream {status}{usage}",
+                before = compression.before_tokens,
+                after = compression.after_tokens,
+                count = compression.tool_outputs,
+                pruned = compression.pruned_results,
+                deduped = compression.deduped_reads,
+                protected = compression.protected_messages,
+                before_bytes = compression.before_bytes,
+                after_bytes = compression.after_bytes,
+                usage = usage_note(usage),
+            ));
+        } else {
+            config.log(&format!(
+                "{method} {path} forwarded unchanged, upstream {status}{}",
+                usage_note(usage)
+            ));
+        }
+    }
+
+    if let Err(error) = result {
         // The client going away mid-stream is normal; record a short, safe line.
         config.log(&format!("{method} {path} response ended early ({error})"));
     }
+}
+
+/// Record one measurement with any usage learned from the response.
+fn record_stats(config: &ProxyConfig, entry: Option<StatsEntry>, usage: Option<TokenUsage>) {
+    if let (Some(store), Some(entry)) = (&config.stats_store, entry) {
+        // Measurement must never break a request.
+        let _ = store.record(&entry.with_usage(usage));
+    }
+}
+
+/// A short, secret-free suffix for the stats log line.
+fn usage_note(usage: Option<TokenUsage>) -> String {
+    match usage {
+        Some(usage) => format!(
+            ", provider usage input {} output {} cached {}",
+            usage.input_tokens, usage.output_tokens, usage.cached_input_tokens
+        ),
+        None => String::new(),
+    }
+}
+
+fn header_map_value<'a>(headers: &'a ureq::http::HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name).and_then(|value| value.to_str().ok())
 }
 
 fn client_wants_keep_alive(http_version: (u8, u8), headers: &[(String, String)]) -> bool {
@@ -400,6 +440,7 @@ fn write_response(
     body: ureq::Body,
     http_version: (u8, u8),
     mut keep_alive: bool,
+    usage_tap: &mut ResponseTap,
 ) -> io::Result<()> {
     let no_body = method.eq_ignore_ascii_case("HEAD")
         || (100..200).contains(&status)
@@ -450,10 +491,15 @@ fn write_response(
 
     let mut reader = body.into_reader();
     if chunked {
-        copy_stream(&mut writer, &mut reader, true)?;
+        copy_stream(&mut writer, &mut reader, true, usage_tap)?;
         Ok(())
     } else if let Some(length) = length {
-        let copied = copy_stream(&mut writer, &mut reader.take(length as u64), false)?;
+        let copied = copy_stream(
+            &mut writer,
+            &mut reader.take(length as u64),
+            false,
+            usage_tap,
+        )?;
         if copied != length as u64 {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
@@ -462,14 +508,19 @@ fn write_response(
         }
         Ok(())
     } else {
-        copy_stream(&mut writer, &mut reader, false)?;
+        copy_stream(&mut writer, &mut reader, false, usage_tap)?;
         Ok(())
     }
 }
 
 /// Copy upstream bytes to the client, flushing after every read so streaming
 /// responses (SSE) reach the client immediately instead of at the end.
-fn copy_stream(writer: &mut dyn Write, reader: &mut dyn Read, chunked: bool) -> io::Result<u64> {
+fn copy_stream(
+    writer: &mut dyn Write,
+    reader: &mut dyn Read,
+    chunked: bool,
+    usage_tap: &mut ResponseTap,
+) -> io::Result<u64> {
     let mut buffer = [0u8; 8192];
     let mut total = 0u64;
     loop {
@@ -479,6 +530,9 @@ fn copy_stream(writer: &mut dyn Write, reader: &mut dyn Read, chunked: bool) -> 
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(error),
         };
+        // Inspect before writing: if the client disconnects mid-stream, usage
+        // that already arrived is still counted.
+        usage_tap.feed(&buffer[..read]);
         if chunked {
             write!(writer, "{read:x}\r\n")?;
             writer.write_all(&buffer[..read])?;
