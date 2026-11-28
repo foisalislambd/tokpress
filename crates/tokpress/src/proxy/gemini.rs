@@ -6,6 +6,10 @@
 //! `tokpress trim`; user/model text, function-call arguments, tools and
 //! `systemInstruction` are left semantically untouched.
 //!
+//! When explicitly enabled, the shared layer-2 prune/dedup rules also apply:
+//! old large response strings become diagnostic-preserving stubs, and repeated
+//! byte-identical reads of the same file become a reference to the first read.
+//!
 //! Both `generateContent` and `streamGenerateContent` request paths are
 //! supported. Responses are never rewritten here (see the proxy server).
 
@@ -13,7 +17,7 @@ use serde_json::Value;
 
 use super::body::{compress_text, compressed_json, BodyCompression, Edits};
 use super::cache::{self, CacheConfig};
-use super::prune::PruneConfig;
+use super::prune::{self, PruneConfig};
 
 /// Whether a request path is a native Gemini generation endpoint.
 ///
@@ -59,11 +63,14 @@ pub(crate) fn compress_request_body(path: &str, body: &str) -> Option<BodyCompre
     compress_request_body_with_prune(path, body, &PruneConfig::default(), &CacheConfig::default())
 }
 
-/// Like [`compress_request_body`], but applies the layer-3 cache boundary.
+/// Like [`compress_request_body`], but applies the layer-3 cache boundary and
+/// the opt-in layer-2 prune/dedup rules.
 ///
-/// Layer-2 pruning and read deduplication remain OpenAI/Anthropic features;
-/// native Gemini function responses have no tool-call IDs to pair safely, so
-/// this milestone only performs the conservative layer-1 rewrite.
+/// Layer 2 runs before the layer-1 rewrite: old, large `functionResponse`
+/// strings become stubs that keep every diagnostic line, and repeated reads of
+/// the same file become a reference to the first read. Both steps are off by
+/// default, and every rewrite is rejected unless the complete body is smaller
+/// in both estimated tokens and bytes.
 pub(crate) fn compress_request_body_with_prune(
     path: &str,
     body: &str,
@@ -76,12 +83,14 @@ pub(crate) fn compress_request_body_with_prune(
 
     let mut value: Value = serde_json::from_str(body).ok()?;
     let protected_messages = cache::gemini_boundary(&value, cache_config);
+    let deduped_reads = prune::dedup_gemini(&mut value, prune_config, protected_messages);
+    let pruned_results = prune::prune_gemini(&mut value, prune_config, protected_messages);
     let chars_per_token = prune_config.chars_per_token;
     let tool_outputs = compress_contents(&mut value, protected_messages, chars_per_token);
     let edits = Edits {
         tool_outputs,
-        pruned_results: 0,
-        deduped_reads: 0,
+        pruned_results,
+        deduped_reads,
         protected_messages,
     };
     compressed_json(body, &value, edits, chars_per_token)
@@ -141,6 +150,7 @@ mod tests {
     use serde_json::json;
 
     const CARGO: &str = include_str!("../../tests/fixtures/cargo_test_output.txt");
+    const READ: &str = include_str!("../../tests/fixtures/repeated_file_read.txt");
 
     fn gemini(body: Value) -> (Value, BodyCompression) {
         let original = body.to_string();
@@ -377,5 +387,209 @@ mod tests {
         assert_eq!(compressed.after_bytes, compressed.text.len());
         assert_eq!(compressed.tool_outputs, 1);
         assert!(compressed.text.len() < original.len());
+    }
+
+    fn layer2() -> PruneConfig {
+        PruneConfig {
+            enabled: true,
+            dedup_reads: true,
+            keep_recent_results: 1,
+            min_prune_bytes: 256,
+            min_dedup_bytes: 64,
+            ..PruneConfig::default()
+        }
+    }
+
+    fn compress_layer2(body: &Value, config: &PruneConfig, cache: &CacheConfig) -> BodyCompression {
+        compress_request_body_with_prune(
+            "/v1beta/models/gemini-test:generateContent",
+            &body.to_string(),
+            config,
+            cache,
+        )
+        .expect("Gemini body should shrink")
+    }
+
+    #[test]
+    fn layer2_prunes_old_responses_and_keeps_diagnostics() {
+        let input = json!({
+            "contents": [
+                {"role": "user", "parts": [{"text": "Run the tests twice."}]},
+                {"role": "user", "parts": [{
+                    "functionResponse": {
+                        "name": "shell",
+                        "response": {"result": CARGO, "exitCode": 101}
+                    }
+                }]},
+                {"role": "user", "parts": [{
+                    "functionResponse": {
+                        "name": "shell",
+                        "response": {"result": CARGO, "exitCode": 101}
+                    }
+                }]}
+            ]
+        });
+        let original = input.to_string();
+        let compressed = compress_layer2(&input, &layer2(), &CacheConfig::default());
+        let output: Value = serde_json::from_str(&compressed.text).expect("valid JSON");
+
+        let old = output["contents"][1]["parts"][0]["functionResponse"]["response"]["result"]
+            .as_str()
+            .expect("pruned result");
+        assert!(old.starts_with("[tokpress:"));
+        assert!(old.contains("error[E0425]"));
+        assert!(old.contains("test tests::test_div_zero ... FAILED"));
+        assert!(old.contains("test result: FAILED"));
+        assert!(old.contains("src/lib.rs:5:9"));
+        assert!(old.contains("attempt to divide by zero"));
+        assert!(!old.contains("Compiling proc-macro2"));
+
+        // Structure and unrelated fields survive; the newest result is only
+        // compressed by layer 1, never pruned.
+        assert_eq!(
+            output["contents"][0]["parts"][0]["text"],
+            "Run the tests twice."
+        );
+        assert_eq!(
+            output["contents"][1]["parts"][0]["functionResponse"]["response"]["exitCode"],
+            101
+        );
+        let recent = output["contents"][2]["parts"][0]["functionResponse"]["response"]["result"]
+            .as_str()
+            .expect("recent result");
+        assert!(
+            !recent.contains("output pruned"),
+            "the newest result is not pruned"
+        );
+        assert!(recent.contains("error[E0425]"));
+        assert!(recent.len() < CARGO.len());
+
+        assert_eq!(compressed.pruned_results, 1);
+        assert_eq!(compressed.deduped_reads, 0);
+        assert!(compressed.after_tokens < compressed.before_tokens);
+        assert!(compressed.after_bytes < compressed.before_bytes);
+        assert_eq!(compressed.before_bytes, original.len());
+        assert_eq!(compressed.after_bytes, compressed.text.len());
+    }
+
+    #[test]
+    fn layer2_dedups_repeated_reads_and_keeps_the_first_one() {
+        let input = json!({
+            "contents": [
+                {"role": "model", "parts": [{
+                    "functionCall": {"name": "read_file", "args": {"file_path": "src/lib.rs"}}
+                }]},
+                {"role": "user", "parts": [{
+                    "functionResponse": {"name": "read_file", "response": READ}
+                }]},
+                {"role": "model", "parts": [{"text": "Read it again."}]},
+                {"role": "model", "parts": [{
+                    "functionCall": {"name": "read_file", "args": {"file_path": "./src/lib.rs"}}
+                }]},
+                {"role": "user", "parts": [{
+                    "functionResponse": {"name": "read_file", "response": READ}
+                }]}
+            ]
+        });
+        let config = PruneConfig {
+            keep_recent_results: 10,
+            ..layer2()
+        };
+        let compressed = compress_layer2(&input, &config, &CacheConfig::default());
+        let output: Value = serde_json::from_str(&compressed.text).expect("valid JSON");
+
+        assert_eq!(
+            output["contents"][1]["parts"][0]["functionResponse"]["response"],
+            READ
+        );
+        let stub = output["contents"][4]["parts"][0]["functionResponse"]["response"]
+            .as_str()
+            .expect("dedup stub");
+        assert!(stub.contains("already read above at message 2"));
+        assert_eq!(output["contents"][2]["parts"][0]["text"], "Read it again.");
+        assert_eq!(compressed.deduped_reads, 1);
+        assert_eq!(compressed.pruned_results, 0);
+        assert!(compressed.after_tokens < compressed.before_tokens);
+    }
+
+    #[test]
+    fn layer2_is_off_by_default_and_respects_the_cache_boundary() {
+        let input = json!({
+            "contents": [
+                {"role": "user", "parts": [{
+                    "functionResponse": {"name": "shell", "response": {"result": CARGO}}
+                }]},
+                {"role": "user", "parts": [{
+                    "functionResponse": {"name": "shell", "response": {"result": CARGO}}
+                }]},
+                {"role": "user", "parts": [{
+                    "functionResponse": {"name": "shell", "response": {"result": CARGO}}
+                }]}
+            ]
+        });
+        let plain = compress_layer2(&input, &PruneConfig::default(), &CacheConfig::default());
+        assert_eq!(plain.pruned_results, 0);
+        assert_eq!(plain.deduped_reads, 0);
+        assert_eq!(plain.protected_messages, 0);
+
+        let cache = CacheConfig {
+            protect_prefix_messages: 1,
+            respect_cache_control: true,
+        };
+        let guarded = compress_layer2(&input, &layer2(), &cache);
+        let output: Value = serde_json::from_str(&guarded.text).expect("valid JSON");
+        assert_eq!(
+            output["contents"][0]["parts"][0]["functionResponse"]["response"]["result"], CARGO,
+            "the cached prefix must stay byte-identical"
+        );
+        assert_eq!(guarded.protected_messages, 1);
+        assert_eq!(guarded.pruned_results, 1);
+    }
+
+    #[test]
+    fn layer2_prune_and_dedup_measured_savings() {
+        // A short file read is worth deduplicating but too small to prune, so
+        // this body exercises one of each layer-2 rewrite.
+        let short_read = "const DATA: &str = \"alpha\";\n".repeat(6);
+        let input = json!({
+            "contents": [
+                {"role": "model", "parts": [{
+                    "functionCall": {"name": "read_file", "args": {"file_path": "src/lib.rs"}}
+                }]},
+                {"role": "user", "parts": [{
+                    "functionResponse": {"name": "read_file", "response": short_read}
+                }]},
+                {"role": "model", "parts": [{
+                    "functionCall": {"name": "read_file", "args": {"file_path": "src/lib.rs"}}
+                }]},
+                {"role": "user", "parts": [{
+                    "functionResponse": {"name": "read_file", "response": short_read}
+                }]},
+                {"role": "user", "parts": [{
+                    "functionResponse": {"name": "shell", "response": {"result": CARGO}}
+                }]},
+                {"role": "user", "parts": [{
+                    "functionResponse": {"name": "shell", "response": {"result": CARGO}}
+                }]}
+            ]
+        });
+        let original = input.to_string();
+        let compressed = compress_layer2(&input, &layer2(), &CacheConfig::default());
+        assert_eq!(compressed.pruned_results, 1);
+        assert_eq!(compressed.deduped_reads, 1);
+        let output: Value = serde_json::from_str(&compressed.text).expect("valid JSON");
+        let pruned = output["contents"][4]["parts"][0]["functionResponse"]["response"]["result"]
+            .as_str()
+            .expect("pruned diagnostic stub");
+        assert!(pruned.contains("error[E0425]"));
+        assert!(pruned.contains("test result: FAILED"));
+        assert!(pruned.contains("src/lib.rs:5:9"));
+        // Measured with the real pipeline on this project-written body:
+        // 1,169 -> 794 estimated tokens (-32.1%) and 4,676 -> 3,175 bytes
+        // (-32.1%). A floor keeps future regressions visible.
+        assert!(compressed.after_tokens * 10 <= compressed.before_tokens * 7);
+        assert!(compressed.after_tokens < compressed.before_tokens);
+        assert!(compressed.after_bytes < compressed.before_bytes);
+        assert_eq!(compressed.before_bytes, original.len());
     }
 }
