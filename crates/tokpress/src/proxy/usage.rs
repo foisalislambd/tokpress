@@ -16,6 +16,9 @@
 //! * Anthropic Messages: top-level `usage`, or `message.usage` in the
 //!   `message_start` event, with `input_tokens`, `output_tokens` and
 //!   `cache_read_input_tokens`.
+//! * Native Gemini `generateContent` / `streamGenerateContent`: top-level
+//!   `usageMetadata` with `promptTokenCount`, `candidatesTokenCount` and
+//!   `cachedContentTokenCount`.
 //!
 //! A response without a usage object simply records no usage. Nothing else is
 //! interpreted, logged or stored.
@@ -42,6 +45,8 @@ pub(crate) fn is_usage_endpoint(path: &str) -> bool {
     path.ends_with("/chat/completions")
         || path.ends_with("/responses")
         || path.ends_with("/messages")
+        || path.ends_with(":generateContent")
+        || path.ends_with(":streamGenerateContent")
 }
 
 /// A response-body tap. Feed it the exact bytes sent to the client; call
@@ -199,8 +204,14 @@ fn usage_from_json(body: &[u8]) -> Option<TokenUsage> {
 }
 
 fn usage_from_value(value: &Value) -> Option<TokenUsage> {
+    // A Gemini `streamGenerateContent` response without `alt=sse` can be a
+    // JSON array of chunks. The last chunk with usage wins.
+    if let Value::Array(items) = value {
+        return items.iter().rev().find_map(usage_from_value);
+    }
     let candidates = [
         value.get("usage"),
+        value.get("usageMetadata"),
         value
             .get("message")
             .and_then(|message| message.get("usage")),
@@ -217,11 +228,15 @@ fn usage_from_value(value: &Value) -> Option<TokenUsage> {
 }
 
 fn parse_usage_object(value: &Value) -> Option<TokenUsage> {
-    let input = integer(value.get("input_tokens")).or_else(|| integer(value.get("prompt_tokens")));
-    let output =
-        integer(value.get("output_tokens")).or_else(|| integer(value.get("completion_tokens")));
+    let input = integer(value.get("input_tokens"))
+        .or_else(|| integer(value.get("prompt_tokens")))
+        .or_else(|| integer(value.get("promptTokenCount")));
+    let output = integer(value.get("output_tokens"))
+        .or_else(|| integer(value.get("completion_tokens")))
+        .or_else(|| integer(value.get("candidatesTokenCount")));
     let cached = integer(value.get("cache_read_input_tokens"))
         .or_else(|| integer(value.get("cached_tokens")))
+        .or_else(|| integer(value.get("cachedContentTokenCount")))
         .or_else(|| nested_integer(value, "input_tokens_details", "cached_tokens"))
         .or_else(|| nested_integer(value, "prompt_tokens_details", "cached_tokens"));
     if input.is_none() && output.is_none() && cached.is_none() {
@@ -253,6 +268,8 @@ mod tests {
             "/openrouter/v1/chat/completions?trace=1",
             "/v1/responses",
             "/anthropic/v1/messages/",
+            "/v1beta/models/gemini-test:generateContent",
+            "/gemini/v1beta/models/gemini-test:streamGenerateContent?alt=sse",
         ] {
             assert!(is_usage_endpoint(path), "{path}");
         }
@@ -314,6 +331,29 @@ mod tests {
         );
         tap.feed(b"data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":70,\"output_tokens\":9}}}\n\n");
         assert_eq!(tap.finish(), Some(TokenUsage::new(70, 9, 0)));
+    }
+
+    #[test]
+    fn gemini_usage_metadata_is_read() {
+        let body = br#"{"candidates":[{"content":{"parts":[{"text":"ok"}]}}],"usageMetadata":{"promptTokenCount":321,"candidatesTokenCount":54,"cachedContentTokenCount":200,"totalTokenCount":375}}"#;
+        assert_eq!(usage_from_json(body), Some(TokenUsage::new(321, 54, 200)));
+    }
+
+    #[test]
+    fn gemini_streaming_usage_metadata_is_merged() {
+        let mut tap = ResponseTap::for_content_type(Some("text/event-stream"));
+        tap.feed(b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}\n\n");
+        // Deliberately split the JSON line across chunks.
+        tap.feed(b"data: {\"usageMetadata\":{\"promptTokenCount\":40,\"cand");
+        tap.feed(b"idatesTokenCount\":7}}\n\n");
+        tap.feed(b"data: {\"usageMetadata\":{\"promptTokenCount\":40,\"candidatesTokenCount\":9,\"cachedContentTokenCount\":12}}\n\n");
+        assert_eq!(tap.finish(), Some(TokenUsage::new(40, 9, 12)));
+    }
+
+    #[test]
+    fn gemini_json_array_stream_is_read_from_the_last_usage_chunk() {
+        let body = br#"[{"candidates":[]},{"usageMetadata":{"promptTokenCount":15,"candidatesTokenCount":4}},{"usageMetadata":{"promptTokenCount":15,"candidatesTokenCount":5}}]"#;
+        assert_eq!(usage_from_json(body), Some(TokenUsage::new(15, 5, 0)));
     }
 
     #[test]

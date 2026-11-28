@@ -2,10 +2,10 @@
 //!
 //! `tokpress serve` runs a local HTTP proxy. Requests are forwarded to a
 //! configurable upstream with headers (including API keys) untouched. For
-//! OpenAI-compatible chat/responses and Anthropic-compatible messages requests,
-//! tool result text is run through the same conservative compressors as
-//! `tokpress trim` before it goes upstream. Streaming responses are passed
-//! through chunk by chunk.
+//! OpenAI-compatible chat/responses, Anthropic-compatible messages and native
+//! Google Gemini `generateContent` requests, tool result text is run through the
+//! same conservative compressors as `tokpress trim` before it goes upstream.
+//! Streaming responses are passed through chunk by chunk.
 //!
 //! Safety rules:
 //!
@@ -17,6 +17,7 @@
 mod anthropic;
 mod body;
 mod cache;
+mod gemini;
 mod openai;
 mod prune;
 mod server;

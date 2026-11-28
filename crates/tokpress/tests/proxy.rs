@@ -19,6 +19,9 @@ const CARGO: &str = include_str!("fixtures/cargo_test_output.txt");
 const READ: &str = include_str!("fixtures/repeated_file_read.txt");
 const FAKE_KEY: &str = "sk-test-tokpress-not-real";
 const ANTHROPIC_FAKE_KEY: &str = "ant-test-tokpress-not-real";
+const GEMINI_FAKE_KEY: &str = "gem-test-tokpress-not-real";
+
+const GEMINI_RESPONSE: &[u8] = br#"{"candidates":[{"content":{"parts":[{"text":"The failing test is tests::test_div_zero."}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":123,"candidatesTokenCount":45,"cachedContentTokenCount":100,"totalTokenCount":168}}"#;
 
 const ANTHROPIC_FIRST_EVENT: &[u8] = br#"event: message_start
 data: {"type":"message_start","message":{"id":"msg_anthropic_test","type":"message","role":"assistant","model":"claude-test","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":1}}}
@@ -375,6 +378,28 @@ fn start_proxy_full(
         stats,
         stats_store,
         chars_per_token,
+        profiles: std::collections::BTreeMap::new(),
+        logger: None,
+    })
+}
+
+fn start_gemini_proxy(
+    upstream: String,
+    stats: bool,
+    stats_store: Option<StatsStore>,
+) -> RunningProxy {
+    start_proxy_config(ProxyConfig {
+        listen: "127.0.0.1:0".to_string(),
+        upstream: upstream.clone(),
+        routes: vec![Route::new("gemini", upstream)],
+        host_routes: Vec::new(),
+        compress: true,
+        prune: tokpress::proxy::PruneConfig::default(),
+        cache: tokpress::proxy::CacheConfig::default(),
+        max_body_bytes: 4 * 1024 * 1024,
+        stats,
+        stats_store,
+        chars_per_token: tokpress::tokens::DEFAULT_CHARS_PER_TOKEN,
         profiles: std::collections::BTreeMap::new(),
         logger: None,
     })
@@ -1001,6 +1026,229 @@ fn openai_stream_final_usage_chunk_is_recorded() {
     assert_eq!(outcome.summary.totals.usage_output_tokens, 8);
     proxy.finish();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn gemini_function_response_is_compressed_and_usage_is_recorded() {
+    let dir = std::env::temp_dir().join(format!("tokpress-proxy-gemini-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create stats dir");
+    let path = dir.join("stats.jsonl");
+
+    let (mock_address, mock) = spawn_mock(|request, mut stream| {
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.path, "/v1beta/models/gemini-test:generateContent");
+        assert_eq!(request.header("x-goog-api-key"), Some(GEMINI_FAKE_KEY));
+        let body: Value = serde_json::from_slice(&request.body).expect("forwarded JSON");
+        let result = body["contents"][2]["parts"][0]["functionResponse"]["response"]["result"]
+            .as_str()
+            .expect("function response result is a string");
+        assert!(result.len() < CARGO.len(), "tool output must be compressed");
+        assert!(!result.contains("Compiling proc-macro2"));
+        assert!(result.contains("error[E0425]"));
+        assert!(result.contains("test result: FAILED"));
+        assert!(result.contains("src/lib.rs:5:9"));
+        assert!(result.contains("attempt to divide by zero"));
+        assert_eq!(body["contents"][0]["parts"][0]["text"], "Run the tests.");
+        assert_eq!(
+            body["contents"][1]["parts"][0]["functionCall"]["args"]["command"],
+            "cargo test"
+        );
+        assert_eq!(
+            body["contents"][2]["parts"][0]["functionResponse"]["response"]["exitCode"],
+            101
+        );
+        assert_eq!(body["systemInstruction"]["parts"][0]["text"], "Be terse.");
+        assert_eq!(body["generationConfig"]["temperature"], 0);
+        respond(
+            &mut stream,
+            200,
+            "OK",
+            &[("Content-Type", "application/json")],
+            GEMINI_RESPONSE,
+        );
+    });
+
+    let proxy = start_gemini_proxy(
+        format!("http://{mock_address}"),
+        true,
+        Some(StatsStore::new(&path)),
+    );
+    let body = gemini_request();
+    let mut client = send_request(
+        proxy.address,
+        "POST",
+        "/gemini/v1beta/models/gemini-test:generateContent",
+        &[
+            ("Content-Type", "application/json"),
+            ("x-goog-api-key", GEMINI_FAKE_KEY),
+        ],
+        body.as_bytes(),
+    );
+    let raw = read_all(&mut client);
+    let (status, _, response_body) = parse_response(&raw);
+    assert_eq!(status, 200);
+    assert_eq!(
+        response_body, GEMINI_RESPONSE,
+        "Gemini responses must pass through byte for byte"
+    );
+
+    mock.join().expect("mock thread");
+    let outcome = wait_for_stats(&path, 1);
+    let summary = outcome.summary;
+    assert_eq!(summary.proxy.requests, 1);
+    assert_eq!(summary.totals.tool_outputs, 1);
+    assert!(summary.totals.before_tokens > summary.totals.after_tokens);
+    assert_eq!(summary.totals.usage_requests, 1);
+    assert_eq!(summary.totals.usage_input_tokens, 123);
+    assert_eq!(summary.totals.usage_output_tokens, 45);
+    assert_eq!(summary.totals.usage_cached_input_tokens, 100);
+    assert_eq!(
+        outcome.entries[0].usage,
+        Some(tokpress::stats::TokenUsage::new(123, 45, 100))
+    );
+    assert_eq!(outcome.entries[0].provider.as_deref(), Some("gemini"));
+    assert_eq!(outcome.entries[0].model.as_deref(), Some("gemini-test"));
+
+    let stored = std::fs::read_to_string(&path).expect("stored stats line");
+    assert!(!stored.contains(GEMINI_FAKE_KEY));
+    assert!(!stored.contains("Authorization"));
+    assert!(!stored.contains("error[E0425]"));
+    assert!(!stored.contains("Run the tests."));
+    assert!(stored.contains("\"provider\":\"gemini\""));
+    assert!(stored.contains("\"model\":\"gemini-test\""));
+
+    let logs = proxy.finish().join("\n");
+    assert!(!logs.contains(GEMINI_FAKE_KEY), "{logs}");
+    assert!(!logs.contains("error[E0425]"), "{logs}");
+    assert!(!logs.contains("Run the tests."), "{logs}");
+    assert!(
+        logs.contains("provider usage input 123 output 45 cached 100"),
+        "{logs}"
+    );
+    assert!(logs.contains("tool output"), "{logs}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn gemini_streaming_sse_is_forwarded_and_usage_is_recorded() {
+    const FIRST: &[u8] =
+        b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Done\"}]}}]}\n\n";
+    const USAGE: &[u8] = b"data: {\"candidates\":[],\"usageMetadata\":{\"promptTokenCount\":40,\"candidatesTokenCount\":9,\"cachedContentTokenCount\":12}}\n\n";
+
+    let dir =
+        std::env::temp_dir().join(format!("tokpress-proxy-gemini-sse-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create stats dir");
+    let path = dir.join("stats.jsonl");
+
+    let (mock_address, mock) = spawn_mock(|request, mut stream| {
+        assert_eq!(
+            request.path,
+            "/v1beta/models/gemini-test:streamGenerateContent?alt=sse"
+        );
+        assert_eq!(request.header("x-goog-api-key"), Some(GEMINI_FAKE_KEY));
+        let body: Value = serde_json::from_slice(&request.body).expect("forwarded JSON");
+        let result = body["contents"][2]["parts"][0]["functionResponse"]["response"]["result"]
+            .as_str()
+            .expect("function response result is a string");
+        assert!(result.contains("error[E0425]"));
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+        )
+        .expect("write SSE headers");
+        write_chunk(&mut stream, FIRST);
+        write_chunk(&mut stream, USAGE);
+        stream.write_all(b"0\r\n\r\n").expect("finish chunked body");
+        stream.flush().expect("flush SSE");
+    });
+
+    let proxy = start_gemini_proxy(
+        format!("http://{mock_address}"),
+        false,
+        Some(StatsStore::new(&path)),
+    );
+    let body = gemini_request();
+    let mut client = send_request(
+        proxy.address,
+        "POST",
+        "/gemini/v1beta/models/gemini-test:streamGenerateContent?alt=sse",
+        &[
+            ("Content-Type", "application/json"),
+            ("x-goog-api-key", GEMINI_FAKE_KEY),
+        ],
+        body.as_bytes(),
+    );
+    let raw = read_all(&mut client);
+    let (status, _, response_body) = parse_response(&raw);
+    assert_eq!(status, 200);
+    assert_eq!(
+        response_body,
+        [FIRST, USAGE].concat(),
+        "Gemini SSE bytes must pass through verbatim"
+    );
+
+    mock.join().expect("mock thread");
+    let outcome = wait_for_stats(&path, 1);
+    assert_eq!(outcome.summary.totals.usage_requests, 1);
+    assert_eq!(outcome.summary.totals.usage_input_tokens, 40);
+    assert_eq!(outcome.summary.totals.usage_output_tokens, 9);
+    assert_eq!(outcome.summary.totals.usage_cached_input_tokens, 12);
+    assert_eq!(outcome.entries[0].provider.as_deref(), Some("gemini"));
+    assert_eq!(outcome.entries[0].model.as_deref(), Some("gemini-test"));
+    proxy.finish();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn gemini_invalid_json_is_forwarded_byte_for_byte() {
+    let invalid = b"{not valid gemini json";
+    let (mock_address, mock) = spawn_mock(move |request, mut stream| {
+        assert_eq!(request.body, invalid);
+        respond(
+            &mut stream,
+            400,
+            "Bad Request",
+            &[("Content-Type", "application/json")],
+            br#"{"error":{"message":"bad request"}}"#,
+        );
+    });
+
+    let proxy = start_gemini_proxy(format!("http://{mock_address}"), false, None);
+    let mut client = send_request(
+        proxy.address,
+        "POST",
+        "/gemini/v1beta/models/gemini-test:generateContent",
+        &[("Content-Type", "application/json")],
+        invalid,
+    );
+    let raw = read_all(&mut client);
+    let (status, _, body) = parse_response(&raw);
+    assert_eq!(status, 400);
+    assert_eq!(body, br#"{"error":{"message":"bad request"}}"#);
+    mock.join().expect("mock thread");
+    proxy.finish();
+}
+
+fn gemini_request() -> String {
+    json!({
+        "contents": [
+            {"role": "user", "parts": [{"text": "Run the tests."}]},
+            {"role": "model", "parts": [{
+                "functionCall": {"name": "shell", "args": {"command": "cargo test"}}
+            }]},
+            {"role": "user", "parts": [{
+                "functionResponse": {
+                    "name": "shell",
+                    "response": {"result": CARGO, "exitCode": 101}
+                }
+            }]}
+        ],
+        "systemInstruction": {"parts": [{"text": "Be terse."}]},
+        "generationConfig": {"temperature": 0}
+    })
+    .to_string()
 }
 
 #[test]

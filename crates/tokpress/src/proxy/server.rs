@@ -17,7 +17,7 @@ use ureq::http::Method;
 use super::body::BodyCompression;
 use super::usage::{is_usage_endpoint, ResponseTap};
 use super::{
-    anthropic, normalized_upstream, openai, resolve_host_target, resolve_host_target_named,
+    anthropic, gemini, normalized_upstream, openai, resolve_host_target, resolve_host_target_named,
     resolve_target, resolve_target_named, ProxyConfig,
 };
 use crate::stats::{StatsEntry, TokenUsage};
@@ -269,6 +269,8 @@ fn request_identity(
                 .and_then(|model| model.as_str())
                 .map(str::to_string)
         })
+        // Native Gemini requests carry the model in the URL, not the body.
+        .or_else(|| gemini::model_from_path(url))
         .and_then(|model| tokens::sanitize_profile_label(&model));
     RequestIdentity { provider, model }
 }
@@ -295,6 +297,8 @@ fn endpoint_provider(url: &str) -> Option<String> {
     let path = url.split(['?', '#']).next().unwrap_or(url);
     if path.ends_with("/v1/messages") {
         Some("anthropic".to_string())
+    } else if gemini::is_generate_endpoint(path) {
+        Some("gemini".to_string())
     } else if path.ends_with("/v1/chat/completions") || path.ends_with("/v1/responses") {
         Some("openai".to_string())
     } else {
@@ -318,6 +322,7 @@ fn maybe_compress(
     prune.chars_per_token = divisor;
     openai::compress_request_body_with_prune(url, text, &prune, &config.cache)
         .or_else(|| anthropic::compress_request_body_with_prune(url, text, &prune, &config.cache))
+        .or_else(|| gemini::compress_request_body_with_prune(url, text, &prune, &config.cache))
 }
 
 #[allow(clippy::too_many_arguments)]

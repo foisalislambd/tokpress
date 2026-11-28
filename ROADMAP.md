@@ -26,6 +26,7 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 - [x] M15 Per-provider/model estimator profiles (`calibrate --by-profile`, `[estimate.profiles]`, proxy resolution and `stats` by-profile totals)
 - [x] M16 Optional exact token counting via a local tokenizer command (`tokpress count --tokenizer-command`, `[estimate] tokenizer_command`, `TOKPRESS_TOKENIZER_COMMAND`; timeout, output cap, secret-free failures, tests)
 - [x] M17 Optional Python SDK (`python/`, distribution `tokpress-sdk`, dependency-free wrapper around the binary and proxy; `trim`/`count`/`serve`/`attach`/`environment`, loopback integration tests with diagnostics survival)
+- [x] M18 Native Google Gemini API support (`generateContent`/`streamGenerateContent` `functionResponse` compression, Gemini usage accounting, model labels, streaming pass-through)
 
 ## Upcoming milestones (M7–M11)
 
@@ -421,6 +422,43 @@ Acceptance (all met):
   document the SDK; the Python README covers install, proxy sessions, trim/count, environment
   variables and security.
 
+### M18 — Native Google Gemini API support
+
+Follow-up to M7's `/gemini` route and M13's usage accounting: the route already
+forwarded native Gemini traffic, but only OpenAI/Anthropic bodies were compressed
+and only those providers reported usage. This milestone completes the advertised
+Gemini path without adding a new dependency or bundling model data.
+
+Acceptance (all met):
+
+- The proxy recognises native `/v1beta/models/<model>:generateContent` and
+  `:streamGenerateContent` paths, with or without a `/gemini` route prefix, query
+  strings such as `?alt=sse`, and trailing slashes.
+- Only string values inside `contents[].parts[].functionResponse.response` are
+  compressed with the same layer-1 pipeline as `trim` (including nested objects and
+  arrays, and a direct string response). User/model text, `functionCall.args`,
+  tools, `systemInstruction`, `generationConfig`, images and all other fields stay
+  semantically untouched. Invalid JSON, unsupported paths and non-shrinking bodies
+  are forwarded byte for byte.
+- The layer-3 prefix guard applies to Gemini `contents`; `--protect-prefix-messages`
+  and `cache_control` markers inside `parts` are honoured. Layer-2 pruning and
+  repeated-read dedup remain OpenAI/Anthropic-only and are documented as such.
+- Request labels: the provider is `gemini` (path route or endpoint shape) and the
+  model is taken from the URL `models/<name>` segment, sanitised and lower-cased;
+  prompts, headers and keys never become labels. This feeds `stats --by-profile`,
+  `calibrate --by-profile` and per-profile divisors.
+- Provider usage is read from `usageMetadata.promptTokenCount`,
+  `candidatesTokenCount` and `cachedContentTokenCount` for non-streaming JSON, SSE
+  events (including chunk-split events) and JSON-array streams. Response bytes,
+  status and headers are unchanged, and the existing stats/CSV/JSON reporting
+  exposes the same usage fields.
+- Tests use project-written fixtures and loopback mocks only: unit tests for path
+  detection, model extraction, nested/string function responses, diagnostics
+  survival, cache protection and never-grow; usage parser tests for JSON/SSE/array
+  shapes; and proxy integration tests proving compression, exact response bytes,
+  streaming SSE pass-through, `x-goog-api-key` forwarding, provider/model labels,
+  usage totals, and secret-free logs and stats.
+
 ## Owner review follow-ups (requested 2026-11-26, completed 2026-11-27)
 - [x] Auto-detection validates JSON before selecting JSON, keeps cargo/test output with embedded
   snapshot diffs on the cargo compressor, and only auto-selects diff for input that starts as a
@@ -444,6 +482,34 @@ Acceptance (all met):
   Entries retain their recorded Unix timestamp; exports contain only labels, sizes and counts.
 
 ## Log
+- 2026-11-28: **M18 complete — native Google Gemini API support.** The `/gemini` route
+  already forwarded native traffic, but only OpenAI/Anthropic request bodies were compressed and
+  only those providers reported usage. Native `/v1beta/models/<model>:generateContent` and
+  `:streamGenerateContent` paths (with or without the `/gemini` prefix, query strings and trailing
+  slashes) are now recognised. Only string values inside
+  `contents[].parts[].functionResponse.response` are rewritten with the existing layer-1 pipeline,
+  including nested objects/arrays and direct string responses; user/model text, `functionCall.args`,
+  tools, `systemInstruction`, `generationConfig`, images and all other fields stay semantically
+  untouched. Invalid JSON, unsupported paths and non-shrinking bodies are forwarded byte for byte.
+  The layer-3 prefix guard now covers Gemini `contents` (and `cache_control` markers inside
+  `parts`); layer-2 pruning/dedup remains OpenAI/Anthropic-only because Gemini function responses
+  have no tool-call IDs, and this is documented. Request labels use provider `gemini` and the URL
+  `models/<name>` segment (sanitised/lower-cased), so `stats --by-profile`,
+  `calibrate --by-profile` and per-profile divisors work without reading prompts or headers.
+  `usageMetadata.promptTokenCount` / `candidatesTokenCount` / `cachedContentTokenCount` is read from
+  non-streaming JSON, SSE events (including chunk-split events) and JSON-array streams, while
+  response bytes/status/headers stay verbatim. Added 11 unit tests (Gemini body rewriting, model
+  extraction, cache protection, usage parser) and 3 loopback proxy tests proving compression,
+  exact response/SSE pass-through, `x-goog-api-key` forwarding, provider/model labels, usage totals
+  and secret-free logs/stats. Measured on a project-written Gemini `functionResponse` body carrying
+  the cargo failure fixture: **495 → 386 estimated tokens (−22.0%)** and
+  **1,978 → 1,542 bytes (−22.0%)**, with `error[E0425]`, `test result: FAILED` and `src/lib.rs:5:9`
+  surviving. Existing corpus numbers are unchanged because no CLI compressor changed. Suite now
+  has **478 tests** (333 unit, 2 benchmark, 41 CLI, 20 packaging, 29 proxy, 11 release, 8 setup,
+  1 smoke, 5 transparent, 11 wrap, 1 doctest; plus 16 Python SDK tests). `cargo fmt --all`,
+  `cargo build --workspace`, `cargo test --workspace`, clippy with `-D warnings` and
+  `sh scripts/test-all.sh` are green; all tests use loopback mocks and fake keys, and no secrets
+  appear in output, logs or the stats store.
 - 2026-11-28: **M17 complete — optional Python SDK.** The roadmap's remaining named candidate is
   now implemented as a dependency-free Python 3.9+ package (`tokpress-sdk`, imported as
   `tokpress`) under `python/`. It is a thin wrapper around the installed binary, not a second
@@ -1036,10 +1102,11 @@ Acceptance (all met):
     `cargo clippy --workspace --all-targets -- -D warnings`.
 
 ## Next
-- All numbered milestones (M0–M17) and the requested layer-1 extensions (test runners, search
+- All numbered milestones (M0–M18) and the requested layer-1 extensions (test runners, search
   results, package installers, container logs, multi-language stack traces) are complete. Future
   work should be explicitly requested by the owner; do not start new unnumbered follow-up work
-  on your own.
+  on your own. A possible Gemini follow-up is layer-2 pruning/dedup for `functionResponse`
+  entries, but it needs explicit owner approval because it would rewrite conversation history.
 - The M1 exact-tokenizer candidate landed as M16: `tokpress count` can call a local exact-tokenizer
   command without bundling vocabularies. The optional Python SDK candidate landed as M17:
   `python/` (distribution `tokpress-sdk`) drives the same binary and proxy and is covered by 16
