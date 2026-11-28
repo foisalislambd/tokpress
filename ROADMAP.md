@@ -22,6 +22,7 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 - [x] M10 Optional transparent mode (local CA + DNS/hosts redirect for apps that ignore env vars; opt-in, per-host, skip pinned apps, secure CA key, clean rollback)
 - [x] M11 Deep audit and production readiness: fix any design/security/reliability issue, e2e test script, CI, README "Quick start for beginners" documenting every setup method with the easiest first, production-readiness checklist
 - [x] M13 Provider-reported usage accounting and estimator calibration for `stats` (OpenAI chat/Responses, Anthropic messages, streaming usage events; responses forwarded byte-identically)
+- [x] M14 Configurable estimator divisor + `tokpress calibrate` (CLI/env/config `chars_per_token`, weighted suggestion from provider usage, byte-preserving `--apply`)
 
 ## Upcoming milestones (M7–M11)
 
@@ -294,6 +295,35 @@ Acceptance (all met):
   usage-less responses, malformed/oversized bodies, old JSONL lines, CSV/JSON/CLI output, and
   prove response bytes and the fake credentials never change or leak.
 
+### M14 — Configurable estimator divisor and `tokpress calibrate`
+
+Follow-up to M13's calibration signal: make the ASCII divisor configurable everywhere and let a
+command turn recorded provider usage into a concrete, safely applied setting.
+
+Acceptance (all met):
+
+- `tokens::estimate_with` / `measure_with` take an ASCII `chars_per_token` divisor (default 4,
+  accepted range 1–16). A zero divisor from a library caller falls back to the default instead of
+  panicking; values read from storage are clamped. Non-ASCII code points still cost one token.
+- The divisor is selectable with `--chars-per-token <n>`, env `TOKPRESS_CHARS_PER_TOKEN` and
+  `[estimate] chars_per_token`, with the usual precedence (CLI > env > file > default). It is
+  threaded through `trim`, `count`, `serve`, proxy measurement, layer-1 never-grow checks and
+  layer-2 prune/dedup checks. `count --json` reports the divisor it used.
+- `StatsEntry` stores the divisor per entry (old lines read as 4; schema stays version 1; CSV
+  columns are unchanged). `Totals::suggested_chars_per_token()` computes the weighted divisor
+  `round(sum(divisor × estimate) / sum(provider input tokens))`, clamped to 1–16. `stats` text and
+  JSON expose the suggestion (`usage.suggested_chars_per_token`).
+- `tokpress calibrate [--json] [--apply] [--since <duration>] [--chars-per-token <n>]` reports
+  provider totals, the current divisor and the suggestion. Without provider usage it exits 1 with
+  a clear message (JSON uses `null`). `--apply` writes `[estimate] chars_per_token` with a
+  byte-preserving edit: comments, other tables and CRLF are kept, an existing key is replaced in
+  place, missing sections/files are created, the result is re-parsed before replacement, and a
+  second apply is a no-op.
+- Tests cover divisor math and validation, config parsing and byte-preserving writes, stats
+  aggregation with old and new lines, CLI flag/env/config precedence, count/trim/serve behavior,
+  calibrate text/JSON/apply/idempotency/no-usage, proxy recording, secret-free output, and prove
+  cargo errors, failing tests and `file:line` locations still survive at every divisor.
+
 ## Owner review follow-ups (requested 2026-11-26, completed 2026-11-27)
 - [x] Auto-detection validates JSON before selecting JSON, keeps cargo/test output with embedded
   snapshot diffs on the cargo compressor, and only auto-selects diff for input that starts as a
@@ -317,6 +347,22 @@ Acceptance (all met):
   Entries retain their recorded Unix timestamp; exports contain only labels, sizes and counts.
 
 ## Log
+- 2026-11-28: **M14 configurable estimator divisor + `tokpress calibrate`.** The ASCII divisor is
+  now a first-class setting (`--chars-per-token`, `TOKPRESS_CHARS_PER_TOKEN`, `[estimate]
+  chars_per_token`, default 4, range 1–16) used by `trim`, `count`, `serve`, proxy measurement and
+  the never-grow/prune safety checks. `count --json` reports the divisor, and each stats entry
+  records it (old lines read as 4; JSONL stays version 1; CSV columns unchanged). `stats` now also
+  prints a suggested divisor, and the new `tokpress calibrate [--json] [--apply] [--since]`
+  computes `round(sum(divisor × estimate) / sum(provider input))` from provider-reported usage.
+  `--apply` performs a validated, byte-preserving config edit that keeps comments, other tables
+  and CRLF, replaces the key in place, creates missing sections/files, and is idempotent; malformed
+  configs are never overwritten. Without usage the command exits 1 (JSON `null`). Measured with the
+  real binary on the 1,820-byte cargo fixture: 910 estimated tokens at divisor 2, 455 at 4 and 228
+  at 8, while `error[E0425]`, `test result: FAILED` and `src/lib.rs:5:9` still survive every
+  setting. Tests add divisor math/config/apply/stats/CLI/proxy coverage, including calibrate
+  text/JSON/apply/idempotency/no-usage and secret-free output. Suite: 428 tests. `cargo fmt --all`,
+  `cargo build --workspace`, `cargo test --workspace` and
+  `cargo clippy --workspace --all-targets -- -D warnings` are green.
 - 2026-11-28: **M13 provider-reported usage accounting and estimator calibration.** `stats` can now
   show the provider's real token counts next to tokpress's own estimate. The proxy taps response
   bodies read-only: non-streaming JSON is buffered up to 4 MiB and parsed after forwarding, while
@@ -813,13 +859,13 @@ Acceptance (all met):
     `cargo clippy --workspace --all-targets -- -D warnings`.
 
 ## Next
-- All numbered milestones (M0–M13) and the requested layer-1 extensions (test runners, search
+- All numbered milestones (M0–M14) and the requested layer-1 extensions (test runners, search
   results, package installers, container logs, multi-language stack traces) are complete. Future
   work should be explicitly requested by the owner; do not start new unnumbered follow-up work
   on your own.
 - Candidates if the owner asks for more (in rough order of value): exact tokenizer support behind
-  the existing estimator, calibrating the estimator's divisor from the recorded
-  `actual_to_estimate_ratio`, and an optional Python SDK built on the HTTP API. None is started.
+  the existing estimator, per-provider/model divisor profiles learned by `calibrate`, and an
+  optional Python SDK built on the HTTP API. None is started.
 - For a release, bump `VERSION.md`, the workspace crate version, the npm packages and
   `Formula/tokpress.rb` together, push to `main`, and let the workflow build the six targets,
   tag `vX.Y.Z`, attach archives/checksums, and publish npm/crates.io only when the optional

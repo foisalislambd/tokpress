@@ -994,3 +994,207 @@ fn broken_config_files_fail_loudly() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn chars_per_token_flag_env_and_config_change_the_estimate() {
+    // Four ASCII characters cost one token per character at divisor 1.
+    let one = run(&["count", "--chars-per-token", "1"], b"abcd");
+    assert!(one.status.success());
+    assert_eq!(stdout(&one), "4\n");
+
+    let two = run(&["count", "--chars-per-token=2"], b"abcd");
+    assert_eq!(stdout(&two), "2\n");
+
+    let json = run(&["count", "--json", "--chars-per-token", "8"], b"abcd");
+    assert!(json.status.success());
+    let text = stdout(&json);
+    assert!(text.contains("\"tokens\":1"), "{text}");
+    assert!(text.contains("\"chars_per_token\":8"), "{text}");
+
+    // Non-ASCII code points still cost one token each at every divisor.
+    let mixed = run(
+        &["count", "--chars-per-token", "16"],
+        "日本語abcd".as_bytes(),
+    );
+    assert_eq!(stdout(&mixed), "4\n");
+
+    let env = run_with(&["count"], b"abcd", &[("TOKPRESS_CHARS_PER_TOKEN", "2")]);
+    assert_eq!(stdout(&env), "2\n");
+
+    let dir = temp_dir("estimate-config");
+    let config = dir.join("config.toml");
+    fs::write(&config, "[estimate]\nchars_per_token = 1\n").expect("write config");
+    let config_text = config.display().to_string();
+
+    let from_config = run(&["count", "--config", config_text.as_str()], b"abcd");
+    assert_eq!(stdout(&from_config), "4\n");
+
+    // Environment beats the file; the CLI beats both.
+    let from_env = run_with(
+        &["count", "--config", config_text.as_str()],
+        b"abcd",
+        &[("TOKPRESS_CHARS_PER_TOKEN", "2")],
+    );
+    assert_eq!(stdout(&from_env), "2\n");
+    let from_cli = run_with(
+        &[
+            "count",
+            "--config",
+            config_text.as_str(),
+            "--chars-per-token",
+            "4",
+        ],
+        b"abcd",
+        &[("TOKPRESS_CHARS_PER_TOKEN", "2")],
+    );
+    assert_eq!(stdout(&from_cli), "1\n");
+
+    // The safety guarantee is independent of the divisor: diagnostics survive.
+    let trim = run(&["trim", "--chars-per-token", "16"], CARGO.as_bytes());
+    assert!(trim.status.success());
+    let trimmed = stdout(&trim);
+    assert!(trimmed.contains("error[E0425]"), "{trimmed}");
+    assert!(trimmed.contains("test result: FAILED"), "{trimmed}");
+    assert!(trimmed.contains("src/lib.rs:5:9"), "{trimmed}");
+
+    // An invalid value is a clear usage error, not a silent fallback.
+    for value in ["0", "17", "x"] {
+        let bad = run(&["count", "--chars-per-token", value], b"abcd");
+        assert_eq!(bad.status.code(), Some(2), "{value}");
+        assert!(stderr(&bad).contains("chars/token"), "{}", stderr(&bad));
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn calibrate_suggests_and_applies_a_divisor_from_provider_usage() {
+    use tokpress::stats::{Source, StatsEntry, StatsStore, TokenUsage};
+
+    let dir = temp_dir("calibrate");
+    let store = dir.join("stats.jsonl");
+    let store_text = store.display().to_string();
+    let config = dir.join("config.toml");
+    let config_text = config.display().to_string();
+    fs::write(&config, "# keep me\n[trim]\nkind = \"auto\"\n").expect("write config");
+
+    let stats_store = StatsStore::new(&store);
+    for _ in 0..2 {
+        stats_store
+            .record(
+                &StatsEntry::new(Source::Proxy, "/v1/chat/completions", 200, 100, 800, 400)
+                    .with_divisor(4)
+                    .with_usage(Some(TokenUsage::new(80, 20, 0))),
+            )
+            .expect("record usage");
+    }
+
+    let report = run_with(
+        &["calibrate", "--config", config_text.as_str()],
+        b"",
+        &[("TOKPRESS_STATS_PATH", store_text.as_str())],
+    );
+    assert!(report.status.success(), "{}", stderr(&report));
+    let text = stdout(&report);
+    assert!(text.contains("provider usage: 2 request(s)"), "{text}");
+    assert!(text.contains("input 160 tokens"), "{text}");
+    assert!(text.contains("current: 4 chars/token"), "{text}");
+    assert!(text.contains("suggested: 5 chars/token"), "{text}");
+    assert!(
+        !text.contains("sk-"),
+        "calibration must stay secret-free: {text}"
+    );
+
+    let json = run_with(
+        &["calibrate", "--json"],
+        b"",
+        &[("TOKPRESS_STATS_PATH", store_text.as_str())],
+    );
+    assert!(json.status.success());
+    let value: serde_json::Value = serde_json::from_slice(&json.stdout).expect("calibrate JSON");
+    assert_eq!(value["suggested_chars_per_token"], 5);
+    assert_eq!(value["current_chars_per_token"], 4);
+    assert_eq!(value["applied"], false);
+
+    // The stats report exposes the same suggestion.
+    let stats = run_with(
+        &["stats"],
+        b"",
+        &[("TOKPRESS_STATS_PATH", store_text.as_str())],
+    );
+    assert!(stats.status.success());
+    assert!(stdout(&stats).contains("suggested chars/token: 5 (currently 4)"));
+    let stats_json = run_with(
+        &["stats", "--json"],
+        b"",
+        &[("TOKPRESS_STATS_PATH", store_text.as_str())],
+    );
+    let value: serde_json::Value = serde_json::from_slice(&stats_json.stdout).expect("stats JSON");
+    assert_eq!(value["usage"]["suggested_chars_per_token"], 5);
+
+    // --apply updates only the estimate key and preserves the comment.
+    let applied = run_with(
+        &["calibrate", "--apply", "--config", config_text.as_str()],
+        b"",
+        &[("TOKPRESS_STATS_PATH", store_text.as_str())],
+    );
+    assert!(applied.status.success(), "{}", stderr(&applied));
+    assert!(stdout(&applied).contains("wrote [estimate] chars_per_token = 5"));
+    let written = fs::read_to_string(&config).expect("read config");
+    assert!(
+        written.starts_with("# keep me\n[trim]\nkind = \"auto\"\n"),
+        "{written}"
+    );
+    assert!(
+        written.contains("[estimate]\nchars_per_token = 5"),
+        "{written}"
+    );
+
+    let again = run_with(
+        &["calibrate", "--apply", "--config", config_text.as_str()],
+        b"",
+        &[("TOKPRESS_STATS_PATH", store_text.as_str())],
+    );
+    assert!(again.status.success());
+    assert!(stdout(&again).contains("config already matches (5 chars/token)"));
+    assert_eq!(fs::read_to_string(&config).unwrap(), written);
+
+    // No provider usage: a clear error, and JSON still reports null.
+    let empty_store = dir.join("empty.jsonl");
+    let empty_text = empty_store.display().to_string();
+    let empty = run_with(
+        &["calibrate"],
+        b"",
+        &[("TOKPRESS_STATS_PATH", empty_text.as_str())],
+    );
+    assert_eq!(empty.status.code(), Some(1));
+    assert!(stderr(&empty).contains("no provider-reported usage"));
+    let empty_json = run_with(
+        &["calibrate", "--json"],
+        b"",
+        &[("TOKPRESS_STATS_PATH", empty_text.as_str())],
+    );
+    assert_eq!(empty_json.status.code(), Some(1));
+    let value: serde_json::Value =
+        serde_json::from_slice(&empty_json.stdout).expect("empty calibrate JSON");
+    assert_eq!(value["suggested_chars_per_token"], serde_json::Value::Null);
+
+    // --apply can create a missing config file at an explicit path.
+    let fresh = dir.join("fresh.toml");
+    let created = run_with(
+        &[
+            "calibrate",
+            "--apply",
+            "--config",
+            fresh.display().to_string().as_str(),
+        ],
+        b"",
+        &[("TOKPRESS_STATS_PATH", store_text.as_str())],
+    );
+    assert!(created.status.success(), "{}", stderr(&created));
+    assert!(fs::read_to_string(&fresh)
+        .unwrap()
+        .contains("[estimate]\nchars_per_token = 5"));
+
+    let _ = fs::remove_dir_all(&dir);
+}

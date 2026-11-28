@@ -37,10 +37,8 @@ struct MatchLine<'a> {
 
 /// Compress search results using the selected lossy filters.
 pub fn compress_with_options(text: &str, options: &Options) -> String {
-    // `options` is currently unused: regrouping is information-preserving and
-    // has no independent lossy switch. Keep the signature uniform so future
-    // options (for example a match cap) can be added without changing callers.
-    let _ = options;
+    // Regrouping is information-preserving and has no independent lossy
+    // switch. The estimator divisor still affects the never-grow check.
     let normalized = util::normalize_carriage_returns(text);
     let lines = util::lines(&normalized);
     let mut out: Vec<String> = Vec::with_capacity(lines.len());
@@ -62,7 +60,7 @@ pub fn compress_with_options(text: &str, options: &Options) -> String {
             }
         }
 
-        emit_group(&mut out, path, &lines[start..i]);
+        emit_group(&mut out, path, &lines[start..i], options.chars_per_token);
     }
 
     out.join("\n")
@@ -193,7 +191,7 @@ fn is_windows_drive_path(path: &str) -> bool {
 /// Diagnostic lines inside the run are emitted verbatim (with their full
 /// `path:line:` prefix) and split the run, so error locations are never
 /// reformatted. Each ordinary sub-run is regrouped only if that is smaller.
-fn emit_group(out: &mut Vec<String>, path: &str, group: &[String]) {
+fn emit_group(out: &mut Vec<String>, path: &str, group: &[String], chars_per_token: usize) {
     let mut run_start = 0usize;
     for index in 0..=group.len() {
         let boundary = index == group.len() || util::must_keep(&group[index]);
@@ -201,7 +199,7 @@ fn emit_group(out: &mut Vec<String>, path: &str, group: &[String]) {
             continue;
         }
         if run_start < index {
-            emit_run(out, path, &group[run_start..index]);
+            emit_run(out, path, &group[run_start..index], chars_per_token);
         }
         if index < group.len() {
             out.push(group[index].clone());
@@ -210,7 +208,7 @@ fn emit_group(out: &mut Vec<String>, path: &str, group: &[String]) {
     }
 }
 
-fn emit_run(out: &mut Vec<String>, path: &str, run: &[String]) {
+fn emit_run(out: &mut Vec<String>, path: &str, run: &[String], chars_per_token: usize) {
     if run.len() < 2 {
         out.extend(run.iter().cloned());
         return;
@@ -231,7 +229,8 @@ fn emit_run(out: &mut Vec<String>, path: &str, run: &[String]) {
     }
     let candidate = candidate_lines.join("\n");
 
-    if tokens::estimate(&candidate) < tokens::estimate(&original)
+    if tokens::estimate_with(&candidate, chars_per_token)
+        < tokens::estimate_with(&original, chars_per_token)
         && candidate.len() < original.len()
     {
         out.extend(candidate_lines);

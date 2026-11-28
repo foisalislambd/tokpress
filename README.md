@@ -334,6 +334,7 @@ curl -s localhost:8080/api | tokpress trim --kind json
 # Count estimated tokens.
 cat prompt.txt | tokpress count
 cat prompt.txt | tokpress count --json
+cat prompt.txt | tokpress count --chars-per-token 3
 
 # See what was saved (stderr only, stdout stays pipeable).
 cargo test 2>&1 | tokpress trim --stats > test.txt
@@ -449,8 +450,11 @@ blocks. Tests assert byte-identical serialised message prefixes across turns for
 OpenAI Responses and Anthropic messages requests. Layer 3 is about cache stability, not additional
 token savings, so no new savings are claimed for it.
 
-Token estimates use a documented heuristic (ASCII ≈ 4 characters/token, non-ASCII one token
-per code point); an exact tokenizer may be added later.
+Token estimates use a documented heuristic: one token per `chars_per_token` ASCII characters
+(default 4, range 1–16) plus one token per non-ASCII code point. Set the divisor with
+`--chars-per-token <n>`, env `TOKPRESS_CHARS_PER_TOKEN`, or `[estimate] chars_per_token`; it also
+drives the never-grow safety checks. `tokpress calibrate` can suggest a better value from the
+provider's own usage counts (see below). An exact tokenizer may be added later.
 
 ## Measuring savings
 
@@ -515,10 +519,32 @@ calibration: estimate 100 vs actual input 150 tokens (1.50x actual/estimate)
 ```
 
 The `usage` object in `--json` reports has the same totals per group (`requests`, `input_tokens`,
-`output_tokens`, `cached_input_tokens`, `estimated_input_tokens` and
-`actual_to_estimate_ratio`), while `trim` entries always report zero usage. This is a calibration
-signal, not a replacement for the estimator: provider input counts include protocol overhead,
-tool definitions and system text, so a ratio above 1.0 is normal.
+`output_tokens`, `cached_input_tokens`, `estimated_input_tokens`,
+`actual_to_estimate_ratio` and `suggested_chars_per_token`), while `trim` entries always report
+zero usage. This is a calibration signal, not a replacement for the estimator: provider input
+counts include protocol overhead, tool definitions and system text, so a ratio above 1.0 is
+normal.
+
+### Calibrating the estimator
+
+Each proxy entry records the divisor that produced its estimate. `tokpress calibrate` combines
+those with provider input counts and suggests the divisor that would have matched them best:
+
+```sh
+tokpress calibrate
+tokpress calibrate --json
+tokpress calibrate --since 7d
+tokpress calibrate --apply
+```
+
+The text report shows the provider totals, the current divisor and the suggestion. `--apply`
+writes `[estimate] chars_per_token` into the config file as a minimal byte-preserving edit:
+comments, other tables and line endings are kept, an existing key is replaced in place, and the
+edit is validated before the file is replaced. Running it again with the same suggestion changes
+nothing. A malformed config is never overwritten, and `--apply` can create a missing config file.
+Without provider usage the command exits 1 with a clear message (JSON reports
+`"suggested_chars_per_token": null`). The suggestion is a heuristic: it uses recorded estimates,
+not an exact tokenizer.
 
 `stats --source trim|proxy`, `--kind <kind>` and `--since <duration>` filter entries before
 aggregation; a kind is an exact compressor kind (`cargo`, `test`, `search`, `install`, `diff`, `json`,
@@ -560,6 +586,9 @@ dedup_reads = true
 [serve.cache]
 protect_prefix_messages = 2
 
+[estimate]
+chars_per_token = 4
+
 [stats]
 record = true
 # path = "~/.local/share/tokpress/stats.jsonl"
@@ -571,6 +600,7 @@ Environment variables mirror the flags:
 | --- | --- |
 | Config | `TOKPRESS_CONFIG` |
 | `trim` | `TOKPRESS_KIND`, `TOKPRESS_STRIP_ANSI`, `TOKPRESS_DROP_PASSING_TESTS`, `TOKPRESS_ELIDE_DIFF_CONTEXT`, `TOKPRESS_DROP_STD_FRAMES`, `TOKPRESS_COLLAPSE_REPEATS` |
+| Estimate | `TOKPRESS_CHARS_PER_TOKEN` |
 | `serve` | `TOKPRESS_LISTEN`, `TOKPRESS_UPSTREAM`, `TOKPRESS_COMPRESS`, `TOKPRESS_MAX_BODY_BYTES`, `TOKPRESS_STATS` |
 | Pruning | `TOKPRESS_PRUNE`, `TOKPRESS_DEDUP_READS`, `TOKPRESS_KEEP_RECENT`, `TOKPRESS_PRUNE_MIN_BYTES`, `TOKPRESS_DEDUP_MIN_BYTES`, `TOKPRESS_MAX_KEPT_LINES` |
 | Cache | `TOKPRESS_PROTECT_PREFIX_MESSAGES`, `TOKPRESS_RESPECT_CACHE_CONTROL` |

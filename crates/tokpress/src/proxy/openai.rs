@@ -74,9 +74,10 @@ pub(crate) fn compress_request_body_with_prune(
         }
         Endpoint::Other => (0, 0, 0),
     };
+    let chars_per_token = prune_config.chars_per_token;
     let tool_outputs = match endpoint {
-        Endpoint::Chat => compress_chat(&mut value, protected_messages),
-        Endpoint::Responses => compress_responses(&mut value, protected_messages),
+        Endpoint::Chat => compress_chat(&mut value, protected_messages, chars_per_token),
+        Endpoint::Responses => compress_responses(&mut value, protected_messages, chars_per_token),
         Endpoint::Other => 0,
     };
     let edits = Edits {
@@ -85,10 +86,10 @@ pub(crate) fn compress_request_body_with_prune(
         deduped_reads,
         protected_messages,
     };
-    compressed_json(body, &value, edits)
+    compressed_json(body, &value, edits, chars_per_token)
 }
 
-fn compress_chat(root: &mut Value, protected: usize) -> usize {
+fn compress_chat(root: &mut Value, protected: usize, chars_per_token: usize) -> usize {
     let Some(messages) = root.get_mut("messages").and_then(Value::as_array_mut) else {
         return 0;
     };
@@ -103,7 +104,7 @@ fn compress_chat(root: &mut Value, protected: usize) -> usize {
         let role = object.get("role").and_then(Value::as_str).unwrap_or("");
         if role == "tool" || role == "function" {
             if let Some(content) = object.get_mut("content") {
-                count += compress_content(content);
+                count += compress_content(content, chars_per_token);
             }
         }
     }
@@ -119,7 +120,7 @@ const RESPONSES_OUTPUT_TYPES: [&str; 5] = [
     "mcp_call_output",
 ];
 
-fn compress_responses(root: &mut Value, protected: usize) -> usize {
+fn compress_responses(root: &mut Value, protected: usize, chars_per_token: usize) -> usize {
     let Some(input) = root.get_mut("input").and_then(Value::as_array_mut) else {
         return 0;
     };
@@ -134,7 +135,7 @@ fn compress_responses(root: &mut Value, protected: usize) -> usize {
         let kind = object.get("type").and_then(Value::as_str).unwrap_or("");
         if RESPONSES_OUTPUT_TYPES.contains(&kind) {
             if let Some(output) = object.get_mut("output") {
-                count += compress_content(output);
+                count += compress_content(output, chars_per_token);
             }
         }
     }
@@ -143,23 +144,23 @@ fn compress_responses(root: &mut Value, protected: usize) -> usize {
 
 /// Compress a tool `content`/`output` value: a string, an array of text parts,
 /// or (for safety) a bare text part object.
-fn compress_content(value: &mut Value) -> usize {
+fn compress_content(value: &mut Value, chars_per_token: usize) -> usize {
     match value {
-        Value::String(text) => compress_text(text) as usize,
+        Value::String(text) => compress_text(text, chars_per_token) as usize,
         Value::Array(parts) => parts
             .iter_mut()
             .map(|part| match part {
-                Value::String(text) => compress_text(text) as usize,
-                Value::Object(object) => compress_part(object),
+                Value::String(text) => compress_text(text, chars_per_token) as usize,
+                Value::Object(object) => compress_part(object, chars_per_token),
                 _ => 0,
             })
             .sum(),
-        Value::Object(object) => compress_part(object),
+        Value::Object(object) => compress_part(object, chars_per_token),
         _ => 0,
     }
 }
 
-fn compress_part(object: &mut Map<String, Value>) -> usize {
+fn compress_part(object: &mut Map<String, Value>, chars_per_token: usize) -> usize {
     let is_text = object
         .get("type")
         .and_then(Value::as_str)
@@ -169,7 +170,7 @@ fn compress_part(object: &mut Map<String, Value>) -> usize {
         return 0;
     }
     match object.get_mut("text") {
-        Some(Value::String(text)) => compress_text(text) as usize,
+        Some(Value::String(text)) => compress_text(text, chars_per_token) as usize,
         _ => 0,
     }
 }

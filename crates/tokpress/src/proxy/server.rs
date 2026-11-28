@@ -196,9 +196,10 @@ fn maybe_compress(
         return None;
     }
     let text = std::str::from_utf8(body).ok()?;
-    openai::compress_request_body_with_prune(url, text, &config.prune, &config.cache).or_else(
-        || anthropic::compress_request_body_with_prune(url, text, &config.prune, &config.cache),
-    )
+    let mut prune = config.prune;
+    prune.chars_per_token = config.chars_per_token;
+    openai::compress_request_body_with_prune(url, text, &prune, &config.cache)
+        .or_else(|| anthropic::compress_request_body_with_prune(url, text, &prune, &config.cache))
 }
 
 fn measured_entry(
@@ -224,20 +225,23 @@ fn measured_entry(
         entry.tool_outputs = compression.tool_outputs;
         entry.pruned_results = compression.pruned_results;
         entry.deduped_reads = compression.deduped_reads;
+        entry.divisor = config.chars_per_token;
         return Some(entry);
     }
     // Unchanged JSON requests are still measured so the totals show how many
     // requests were forwarded without a saving.
     let text = std::str::from_utf8(body).ok()?;
-    let estimate = tokens::estimate(text);
-    Some(StatsEntry::new(
+    let estimate = tokens::estimate_with(text, config.chars_per_token);
+    let mut entry = StatsEntry::new(
         crate::stats::Source::Proxy,
         path,
         estimate,
         estimate,
         body.len(),
         body.len(),
-    ))
+    );
+    entry.divisor = config.chars_per_token;
+    Some(entry)
 }
 
 fn looks_like_json(headers: &[(String, String)]) -> bool {

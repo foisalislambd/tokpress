@@ -4,6 +4,7 @@
 //! generic readers/writers, which keeps it testable without spawning a process.
 
 use std::io::{self, Read, Write};
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::compress::{self, Kind, Options};
@@ -30,15 +31,20 @@ USAGE:
                  [--no-start-proxy] [-- <tool args...>]
   tokpress unwrap <tool>
   tokpress trim [--kind <kind>] [--no-ansi] [--stats] [--record|--no-record]
-  tokpress count [--json]
+                [--chars-per-token <n>]
+  tokpress count [--json] [--chars-per-token <n>]
   tokpress serve [--listen <addr>] [--upstream <url>] [--no-compress]
                  [--max-body-bytes <n>] [--stats] [--record|--no-record]
                  [--prune|--no-prune] [--keep-recent <n>] [--prune-min-bytes <n>]
                  [--max-kept-lines <n>] [--dedup-reads|--no-dedup-reads]
                  [--dedup-min-bytes <n>]
                  [--protect-prefix-messages <n>] [--no-respect-cache-control]
+                 [--chars-per-token <n>]
   tokpress stats [--json] [--csv] [--export <path>] [--source <trim|proxy>]
                  [--kind <kind>] [--since <duration>] [--path]
+                 [--chars-per-token <n>]
+  tokpress calibrate [--json] [--apply] [--since <duration>]
+                 [--chars-per-token <n>]
   tokpress transparent enable [--host <host>]... [--pin <host>]...
                  [--port <n>] [--proxy <addr>] [--no-commands]
   tokpress transparent disable [--no-commands]
@@ -71,6 +77,9 @@ COMMANDS:
   serve   Run the local OpenAI/Anthropic-compatible HTTP proxy in the
           foreground (the service runs this for you).
   stats   Show cumulative token/byte savings from the local store.
+  calibrate
+          Compare tokpress estimates with provider-reported usage and suggest
+          an ASCII chars/token divisor. `--apply` writes it to [estimate].
   transparent
           Optional transparent mode: redirect only the listed AI API hosts to a
           local TLS listener, so unmodified apps keep their https base URLs.
@@ -126,9 +135,16 @@ TRIM OPTIONS:
   --record / --no-record
                   Write measurements to the local stats store (default: off;
                   env TOKPRESS_RECORD_STATS; config [stats] record).
+  --chars-per-token <n>
+                  ASCII characters per estimated token (default: 4; range
+                  1-16; env TOKPRESS_CHARS_PER_TOKEN; config [estimate]).
+                  This also drives the never-grow safety check.
 
 COUNT OPTIONS:
   --json          Print {\"tokens\":N,\"chars\":N,\"bytes\":N,\"lines\":N}.
+  --chars-per-token <n>
+                  ASCII characters per estimated token (default: 4; range
+                  1-16). The JSON form reports the divisor it used.
 
 STDIN LIMIT:
   trim and count reject input larger than 16777216 bytes (16 MiB).
@@ -183,10 +199,27 @@ STATS OPTIONS:
   --export <path> Write the same CSV to a private (0600) file instead.
   --json, --csv and --export cannot be combined.
   --path          Print the store path and exit.
+  --chars-per-token <n>
+                  Show this as the current divisor in the calibration line.
   The store path is TOKPRESS_STATS_PATH, then [stats] path, then
   TOKPRESS_DATA_DIR/stats.jsonl, then $XDG_DATA_HOME/tokpress/stats.jsonl,
   then $HOME/.local/share/tokpress/stats.jsonl. CSV rows contain only
   timestamps, sources, kinds and sizes — never bodies, keys or headers.
+
+CALIBRATE OPTIONS:
+  --json          Print one JSON object instead of a text report.
+  --apply         Write the suggested [estimate] chars_per_token into the
+                  config file. The edit preserves comments and other tables and
+                  is idempotent; a malformed config is never overwritten.
+  --since <duration>
+                  Only use requests recorded in the last duration (same syntax
+                  as `stats --since`).
+  --chars-per-token <n>
+                  Treat this as the current divisor in the report.
+  Calibration uses only provider-reported input counts recorded by the proxy.
+  Run `tokpress serve --record` and route requests through it first. The
+  suggested value is a heuristic based on recorded estimates; it is not an
+  exact tokenizer.
 
 TRANSPARENT OPTIONS:
   --host <host>    Allow-list host to redirect (repeatable). When omitted, the
@@ -210,15 +243,19 @@ TRANSPARENT OPTIONS:
   restores the trust certificate, and deletes the generated keys.
 
 CONFIG FILE:
-  TOML sections [trim], [serve], [serve.prune], [serve.cache] and [stats].
-  Default path: $TOKPRESS_CONFIG, else $XDG_CONFIG_HOME/tokpress/config.toml,
-  else $HOME/.config/tokpress/config.toml. Precedence: CLI > env > file >
+  TOML sections [trim], [serve], [serve.prune], [serve.cache], [estimate] and
+  [stats]. Default path: $TOKPRESS_CONFIG, else
+  $XDG_CONFIG_HOME/tokpress/config.toml, else
+  $HOME/.config/tokpress/config.toml. Precedence: CLI > env > file >
   built-in defaults.
 
 TOKEN ESTIMATE:
-  ASCII text is estimated at about one token per four characters; each
-  non-ASCII code point counts as one token. Approximate, deterministic, and
-  good for comparing before/after sizes.
+  ASCII text is estimated at one token per [estimate] chars_per_token
+  characters (default 4, range 1-16); each non-ASCII code point counts as one
+  token. Override with --chars-per-token or TOKPRESS_CHARS_PER_TOKEN.
+  `tokpress calibrate` compares recorded estimates with provider usage and can
+  suggest a better divisor; `--apply` writes it to the config. The estimate is
+  still a documented heuristic, not an exact model tokenizer.
 ";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -233,6 +270,7 @@ enum Command {
     Count(CountArgs),
     Serve(ServeArgs),
     Stats(StatsArgs),
+    Calibrate(CalibrateArgs),
     Transparent(TransparentArgs),
     Help,
     Version,
@@ -253,11 +291,22 @@ struct TrimOverrides {
     elide_diff_context: Option<bool>,
     drop_std_frames: Option<bool>,
     collapse_repeats: Option<bool>,
+    chars_per_token: Option<usize>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 struct CountArgs {
     json: bool,
+    chars_per_token: Option<usize>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct CalibrateArgs {
+    json: bool,
+    apply: bool,
+    since: Option<u64>,
+    since_text: Option<String>,
+    chars_per_token: Option<usize>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -272,6 +321,7 @@ struct StatsArgs {
     /// Original `--since` spelling, kept for human-readable reports.
     since_text: Option<String>,
     path_only: bool,
+    chars_per_token: Option<usize>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -300,6 +350,7 @@ struct ServeArgs {
     max_body_bytes: Option<usize>,
     stats: Option<bool>,
     record: Option<bool>,
+    chars_per_token: Option<usize>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -388,6 +439,7 @@ struct Env {
     elide_diff_context: Option<bool>,
     drop_std_frames: Option<bool>,
     collapse_repeats: Option<bool>,
+    chars_per_token: Option<usize>,
 }
 
 impl Env {
@@ -416,6 +468,7 @@ impl Env {
             elide_diff_context: env_flag("TOKPRESS_ELIDE_DIFF_CONTEXT")?,
             drop_std_frames: env_flag("TOKPRESS_DROP_STD_FRAMES")?,
             collapse_repeats: env_flag("TOKPRESS_COLLAPSE_REPEATS")?,
+            chars_per_token: env_chars_per_token()?,
         })
     }
 }
@@ -438,6 +491,7 @@ struct ServeSettings {
     max_body_bytes: usize,
     stats: bool,
     record: bool,
+    chars_per_token: usize,
 }
 
 /// Entry point used by `main`.
@@ -461,14 +515,14 @@ pub fn run<R: Read, W: Write, E: Write>(
     stdout: &mut W,
     stderr: &mut E,
 ) -> i32 {
-    let (config, args) = match config_for(args) {
+    let (config, command_args) = match config_for(args) {
         Ok(result) => result,
         Err(message) => {
             let _ = writeln!(stderr, "error: {message}");
             return 2;
         }
     };
-    match parse(&args) {
+    match parse(&command_args) {
         Ok(Command::Help) => write_text(stdout, &help_text()),
         Ok(Command::Version) => write_text(stdout, &format!("tokpress {VERSION}\n")),
         Ok(Command::Setup(args)) => run_setup(&args, &config, stdout, stderr),
@@ -478,9 +532,12 @@ pub fn run<R: Read, W: Write, E: Write>(
         Ok(Command::Wrap(args)) => run_wrap(&args, &config, stdout, stderr),
         Ok(Command::Unwrap(args)) => run_unwrap(&args, stdout, stderr),
         Ok(Command::Trim(args)) => run_trim(&args, &config, stdin, stdout, stderr),
-        Ok(Command::Count(args)) => run_count(&args, stdin, stdout, stderr),
+        Ok(Command::Count(args)) => run_count(&args, &config, stdin, stdout, stderr),
         Ok(Command::Serve(args)) => run_serve(&args, &config, stderr),
         Ok(Command::Stats(args)) => run_stats(&args, &config, stdout, stderr),
+        Ok(Command::Calibrate(calibrate)) => {
+            run_calibrate(&calibrate, &config, args, stdout, stderr)
+        }
         Ok(Command::Transparent(args)) => run_transparent(&args, stdout, stderr),
         Err(message) => {
             let _ = writeln!(stderr, "error: {message}");
@@ -507,7 +564,19 @@ fn config_for(args: &[String]) -> Result<(Config, Vec<String>), String> {
 
     let path = path.or_else(|| env_string("TOKPRESS_CONFIG"));
     let config = if let Some(path) = path {
-        config::load(&config::expand_tilde(&path))?
+        let path = config::expand_tilde(&path);
+        if path.is_file() {
+            config::load(&path)?
+        } else if is_calibrate_apply(&rest) {
+            // `calibrate --apply` may create a new config file at an explicit
+            // path; every other command still reports a missing file loudly.
+            Config::default()
+        } else {
+            return Err(format!(
+                "cannot read config {}: file not found",
+                path.display()
+            ));
+        }
     } else if let Some(path) = config::default_path() {
         if path.is_file() {
             config::load(&path)?
@@ -518,6 +587,10 @@ fn config_for(args: &[String]) -> Result<(Config, Vec<String>), String> {
         Config::default()
     };
     Ok((config, rest))
+}
+
+fn is_calibrate_apply(args: &[String]) -> bool {
+    args.first().is_some_and(|arg| arg == "calibrate") && args.iter().any(|arg| arg == "--apply")
 }
 
 fn extract_config_arg(args: &[String]) -> Result<(Option<String>, bool, Vec<String>), String> {
@@ -1053,8 +1126,9 @@ fn run_trim<R: Read, W: Write, E: Write>(
         return 1;
     }
 
-    let before = tokens::measure(input);
-    let after = tokens::measure(&outcome.text);
+    let divisor = settings.options.chars_per_token;
+    let before = tokens::measure_with(input, divisor);
+    let after = tokens::measure_with(&outcome.text, divisor);
     if settings.stats {
         let _ = writeln!(
             stderr,
@@ -1075,7 +1149,8 @@ fn run_trim<R: Read, W: Write, E: Write>(
             after.tokens,
             before.bytes,
             after.bytes,
-        );
+        )
+        .with_divisor(divisor);
         record_entry(config, entry, stderr);
     }
     0
@@ -1098,10 +1173,15 @@ fn record_entry<E: Write>(config: &Config, entry: StatsEntry, stderr: &mut E) {
 
 fn run_count<R: Read, W: Write, E: Write>(
     args: &CountArgs,
+    config: &Config,
     stdin: &mut R,
     stdout: &mut W,
     stderr: &mut E,
 ) -> i32 {
+    let divisor = match resolve_chars_per_token(args.chars_per_token, config, stderr) {
+        Some(value) => value,
+        None => return 2,
+    };
     let raw = match read_all(stdin) {
         Ok(bytes) => bytes,
         Err(error) => {
@@ -1114,12 +1194,12 @@ fn run_count<R: Read, W: Write, E: Write>(
         return 1;
     };
 
-    let estimate = tokens::measure(text);
+    let estimate = tokens::measure_with(text, divisor);
     let result = if args.json {
         writeln!(
             stdout,
-            "{{\"tokens\":{},\"chars\":{},\"bytes\":{},\"lines\":{}}}",
-            estimate.tokens, estimate.chars, estimate.bytes, estimate.lines
+            "{{\"tokens\":{},\"chars\":{},\"bytes\":{},\"lines\":{},\"chars_per_token\":{}}}",
+            estimate.tokens, estimate.chars, estimate.bytes, estimate.lines, divisor
         )
     } else {
         writeln!(stdout, "{}", estimate.tokens)
@@ -1164,6 +1244,7 @@ fn run_serve<E: Write>(args: &ServeArgs, config: &Config, stderr: &mut E) -> i32
         prune: settings.prune,
         cache: settings.cache,
         max_body_bytes: settings.max_body_bytes,
+        chars_per_token: settings.chars_per_token,
         stats: settings.stats,
         stats_store: store.clone(),
         logger: None,
@@ -1181,7 +1262,7 @@ fn run_serve<E: Write>(args: &ServeArgs, config: &Config, stderr: &mut E) -> i32
     let _ = writeln!(stderr, "tokpress {VERSION}: listening on http://{address}");
     let _ = writeln!(
         stderr,
-        "tokpress: upstream {} (compression {}, pruning {}, read dedup {}, cache prefix {}, cache_control {})",
+        "tokpress: upstream {} (compression {}, pruning {}, read dedup {}, cache prefix {}, cache_control {}, estimate {} chars/token)",
         proxy::display_url(&settings.upstream),
         if settings.compress { "on" } else { "off" },
         if settings.prune.enabled { "on" } else { "off" },
@@ -1191,7 +1272,8 @@ fn run_serve<E: Write>(args: &ServeArgs, config: &Config, stderr: &mut E) -> i32
             "respected"
         } else {
             "ignored"
-        }
+        },
+        settings.chars_per_token
     );
     let _ = writeln!(
         stderr,
@@ -1241,6 +1323,10 @@ fn run_stats<W: Write, E: Write>(
     stdout: &mut W,
     stderr: &mut E,
 ) -> i32 {
+    let current_divisor = match resolve_chars_per_token(args.chars_per_token, config, stderr) {
+        Some(value) => value,
+        None => return 2,
+    };
     let Some(path) = stats::resolve_path(config.stats.path.as_deref()) else {
         let _ = writeln!(
             stderr,
@@ -1343,6 +1429,12 @@ fn run_stats<W: Write, E: Write>(
                     summary.totals.usage_input_tokens,
                     summary.totals.actual_to_estimate_ratio()
                 ));
+                if let Some(suggested) = summary.totals.suggested_chars_per_token() {
+                    report.push_str(&format!(
+                        "suggested chars/token: {} (currently {}); run `tokpress calibrate --apply` to use it\n",
+                        suggested, current_divisor
+                    ));
+                }
             }
         }
         if summary.totals.tool_outputs > 0
@@ -1380,6 +1472,185 @@ fn run_stats<W: Write, E: Write>(
         report.push_str(&format!("skipped: {} malformed line(s)\n", summary.skipped));
     }
     write_text(stdout, &report)
+}
+
+fn run_calibrate<W: Write, E: Write>(
+    args: &CalibrateArgs,
+    config: &Config,
+    raw_args: &[String],
+    stdout: &mut W,
+    stderr: &mut E,
+) -> i32 {
+    let current = match resolve_chars_per_token(args.chars_per_token, config, stderr) {
+        Some(value) => value,
+        None => return 2,
+    };
+    let Some(store_path) = stats::resolve_path(config.stats.path.as_deref()) else {
+        let _ = writeln!(
+            stderr,
+            "error: cannot determine a stats path (set TOKPRESS_STATS_PATH or [stats] path)"
+        );
+        return 1;
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    let filter = StatsFilter {
+        source: None,
+        kind: None,
+        since: args.since.map(|window| stats::cutoff(now, window)),
+    };
+    let outcome = match StatsStore::new(&store_path).read_filtered(&filter) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            let _ = writeln!(
+                stderr,
+                "error: failed to read {}: {error}",
+                store_path.display()
+            );
+            return 1;
+        }
+    };
+    let totals = &outcome.summary.totals;
+    let suggested = totals.suggested_chars_per_token();
+
+    let Some(suggested) = suggested else {
+        if args.json {
+            let value = serde_json::json!({
+                "path": store_path.display().to_string(),
+                "requests": totals.usage_requests,
+                "input_tokens": totals.usage_input_tokens,
+                "estimated_input_tokens": totals.usage_estimated_tokens,
+                "actual_to_estimate_ratio": totals.actual_to_estimate_ratio(),
+                "current_chars_per_token": current,
+                "suggested_chars_per_token": serde_json::Value::Null,
+                "applied": false,
+                "changed": false,
+                "config_path": serde_json::Value::Null,
+            });
+            let _ = writeln!(stdout, "{value}");
+        } else {
+            let _ = writeln!(
+                stderr,
+                "error: no provider-reported usage recorded; run `tokpress serve --record` and route requests through the proxy first"
+            );
+        }
+        return 1;
+    };
+
+    let mut changed = false;
+    let mut config_path = None;
+    if args.apply {
+        let path = match resolve_config_write_path(raw_args) {
+            Ok(path) => path,
+            Err(message) => {
+                let _ = writeln!(stderr, "error: {message}");
+                return 1;
+            }
+        };
+        match config::write_chars_per_token(&path, suggested) {
+            Ok(was_changed) => {
+                changed = was_changed;
+                config_path = Some(path);
+            }
+            Err(message) => {
+                let _ = writeln!(stderr, "error: {message}");
+                return 1;
+            }
+        }
+    }
+
+    if args.json {
+        let value = serde_json::json!({
+            "path": store_path.display().to_string(),
+            "requests": totals.usage_requests,
+            "input_tokens": totals.usage_input_tokens,
+            "estimated_input_tokens": totals.usage_estimated_tokens,
+            "actual_to_estimate_ratio": totals.actual_to_estimate_ratio(),
+            "current_chars_per_token": current,
+            "suggested_chars_per_token": suggested,
+            "applied": args.apply,
+            "changed": changed,
+            "config_path": config_path.as_ref().map(|path| path.display().to_string()),
+        });
+        return write_text(stdout, &format!("{value}\n"));
+    }
+
+    let mut report = String::new();
+    report.push_str("tokpress calibrate\n");
+    report.push_str(&format!("store: {}\n", store_path.display()));
+    if let Some(window) = &args.since_text {
+        report.push_str(&format!("since: {window}\n"));
+    }
+    report.push_str(&format!(
+        "provider usage: {} request(s), input {} tokens, estimate {}\n",
+        totals.usage_requests, totals.usage_input_tokens, totals.usage_estimated_tokens
+    ));
+    report.push_str(&format!(
+        "ratio: {:.2}x actual/estimate\n",
+        totals.actual_to_estimate_ratio()
+    ));
+    report.push_str(&format!("current: {current} chars/token\n"));
+    report.push_str(&format!("suggested: {suggested} chars/token\n"));
+    if args.apply {
+        let path = config_path
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default();
+        if changed {
+            report.push_str(&format!(
+                "wrote [estimate] chars_per_token = {suggested} to {path}\n"
+            ));
+        } else {
+            report.push_str(&format!(
+                "config already matches ({suggested} chars/token) at {path}\n"
+            ));
+        }
+    } else {
+        report.push_str("apply with: tokpress calibrate --apply\n");
+    }
+    if outcome.filtered > 0 {
+        report.push_str(&format!(
+            "filtered: {} line(s) excluded\n",
+            outcome.filtered
+        ));
+    }
+    write_text(stdout, &report)
+}
+
+fn resolve_config_write_path(args: &[String]) -> Result<PathBuf, String> {
+    let (path, disabled, _) = extract_config_arg(args)?;
+    if disabled {
+        return Err("--apply cannot be used with --no-config".to_string());
+    }
+    let path = path.or_else(|| env_string("TOKPRESS_CONFIG"));
+    match path {
+        Some(path) => Ok(config::expand_tilde(&path)),
+        None => config::default_path().ok_or_else(|| {
+            "cannot determine a config path (set TOKPRESS_CONFIG or HOME)".to_string()
+        }),
+    }
+}
+
+/// Resolve the estimator divisor from CLI, env and config, printing a clear
+/// error and returning `None` when the value is invalid.
+fn resolve_chars_per_token<E: Write>(
+    cli: Option<usize>,
+    config: &Config,
+    stderr: &mut E,
+) -> Option<usize> {
+    if let Some(value) = cli {
+        return Some(value);
+    }
+    match env_chars_per_token() {
+        Ok(Some(value)) => Some(value),
+        Ok(None) => Some(config.estimate.chars_per_token),
+        Err(message) => {
+            let _ = writeln!(stderr, "error: {message}");
+            None
+        }
+    }
 }
 
 fn csv_text(entries: &[StatsEntry]) -> String {
@@ -1449,6 +1720,10 @@ fn resolve_trim(args: &TrimArgs, config: &Config, env: &Env) -> TrimSettings {
             .collapse_repeats
             .or(env.collapse_repeats)
             .unwrap_or(defaults.collapse_repeats),
+        chars_per_token: overrides
+            .chars_per_token
+            .or(env.chars_per_token)
+            .unwrap_or(config.estimate.chars_per_token),
     };
     let stats = args.stats;
     let record = args
@@ -1484,6 +1759,10 @@ fn resolve_serve(args: &ServeArgs, config: &Config, env: &Env) -> ServeSettings 
         .record
         .or(env.record)
         .unwrap_or(config.stats.record.unwrap_or(false));
+    let chars_per_token = args
+        .chars_per_token
+        .or(env.chars_per_token)
+        .unwrap_or(config.estimate.chars_per_token);
     let prune = PruneConfig {
         enabled: args
             .prune
@@ -1515,6 +1794,7 @@ fn resolve_serve(args: &ServeArgs, config: &Config, env: &Env) -> ServeSettings 
             .max_kept_lines
             .or(env.max_kept_lines)
             .unwrap_or(defaults.prune.max_kept_lines),
+        chars_per_token,
     };
     let cache = CacheConfig {
         protect_prefix_messages: args
@@ -1538,6 +1818,7 @@ fn resolve_serve(args: &ServeArgs, config: &Config, env: &Env) -> ServeSettings 
         max_body_bytes,
         stats,
         record,
+        chars_per_token,
     }
 }
 
@@ -1552,6 +1833,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
         "count" => parse_count(&args[1..]),
         "serve" => parse_serve(&args[1..]),
         "stats" => parse_stats(&args[1..]),
+        "calibrate" => parse_calibrate(&args[1..]),
         "setup" => parse_setup(&args[1..]),
         "uninstall" | "remove" => parse_uninstall(&args[1..]),
         "doctor" => parse_doctor(&args[1..]),
@@ -1594,6 +1876,19 @@ fn parse_trim(args: &[String]) -> Result<Command, String> {
             arg if arg.starts_with("--kind=") => {
                 overrides.kind = Some(parse_kind(&arg["--kind=".len()..])?);
             }
+            "--chars-per-token" => {
+                i += 1;
+                overrides.chars_per_token = Some(tokens::parse_chars_per_token(option_value(
+                    args,
+                    i,
+                    "--chars-per-token",
+                )?)?);
+            }
+            arg if arg.starts_with("--chars-per-token=") => {
+                overrides.chars_per_token = Some(tokens::parse_chars_per_token(
+                    &arg["--chars-per-token=".len()..],
+                )?);
+            }
             other => return Err(format!("unknown option `{other}` for trim")),
         }
         i += 1;
@@ -1607,14 +1902,34 @@ fn parse_trim(args: &[String]) -> Result<Command, String> {
 
 fn parse_count(args: &[String]) -> Result<Command, String> {
     let mut json = false;
-    for arg in args {
-        match arg.as_str() {
+    let mut chars_per_token = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
             "-h" | "--help" => return Ok(Command::Help),
             "--json" => json = true,
+            "--chars-per-token" => {
+                i += 1;
+                chars_per_token = Some(tokens::parse_chars_per_token(option_value(
+                    args,
+                    i,
+                    "--chars-per-token",
+                )?)?);
+            }
+            _ if arg.starts_with("--chars-per-token=") => {
+                chars_per_token = Some(tokens::parse_chars_per_token(
+                    &arg["--chars-per-token=".len()..],
+                )?);
+            }
             other => return Err(format!("unknown option `{other}` for count")),
         }
+        i += 1;
     }
-    Ok(Command::Count(CountArgs { json }))
+    Ok(Command::Count(CountArgs {
+        json,
+        chars_per_token,
+    }))
 }
 
 fn parse_stats(args: &[String]) -> Result<Command, String> {
@@ -1645,6 +1960,14 @@ fn parse_stats(args: &[String]) -> Result<Command, String> {
                 i += 1;
                 report.export = Some(option_value(args, i, "--export")?.to_string());
             }
+            "--chars-per-token" => {
+                i += 1;
+                report.chars_per_token = Some(tokens::parse_chars_per_token(option_value(
+                    args,
+                    i,
+                    "--chars-per-token",
+                )?)?);
+            }
             _ if arg.starts_with("--source=") => {
                 report.source = Some(parse_source(&arg["--source=".len()..])?);
             }
@@ -1659,6 +1982,11 @@ fn parse_stats(args: &[String]) -> Result<Command, String> {
             _ if arg.starts_with("--export=") => {
                 report.export = Some(arg["--export=".len()..].to_string());
             }
+            _ if arg.starts_with("--chars-per-token=") => {
+                report.chars_per_token = Some(tokens::parse_chars_per_token(
+                    &arg["--chars-per-token=".len()..],
+                )?);
+            }
             other => return Err(format!("unknown option `{other}` for stats")),
         }
         i += 1;
@@ -1670,6 +1998,46 @@ fn parse_stats(args: &[String]) -> Result<Command, String> {
         return Err("--export cannot be combined with --json or --csv".to_string());
     }
     Ok(Command::Stats(report))
+}
+
+fn parse_calibrate(args: &[String]) -> Result<Command, String> {
+    let mut parsed = CalibrateArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--json" => parsed.json = true,
+            "--apply" => parsed.apply = true,
+            "--since" => {
+                i += 1;
+                let value = option_value(args, i, "--since")?;
+                parsed.since = Some(stats::parse_duration(value)?);
+                parsed.since_text = Some(value.to_string());
+            }
+            "--chars-per-token" => {
+                i += 1;
+                parsed.chars_per_token = Some(tokens::parse_chars_per_token(option_value(
+                    args,
+                    i,
+                    "--chars-per-token",
+                )?)?);
+            }
+            _ if arg.starts_with("--since=") => {
+                let value = &arg["--since=".len()..];
+                parsed.since = Some(stats::parse_duration(value)?);
+                parsed.since_text = Some(value.to_string());
+            }
+            _ if arg.starts_with("--chars-per-token=") => {
+                parsed.chars_per_token = Some(tokens::parse_chars_per_token(
+                    &arg["--chars-per-token=".len()..],
+                )?);
+            }
+            other => return Err(format!("unknown option `{other}` for calibrate")),
+        }
+        i += 1;
+    }
+    Ok(Command::Calibrate(parsed))
 }
 
 fn parse_source(value: &str) -> Result<Source, String> {
@@ -1970,6 +2338,7 @@ fn parse_serve(args: &[String]) -> Result<Command, String> {
     let mut max_body_bytes = None;
     let mut stats = None;
     let mut record = None;
+    let mut chars_per_token = None;
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
@@ -2034,6 +2403,14 @@ fn parse_serve(args: &[String]) -> Result<Command, String> {
                     "--protect-prefix-messages",
                 )?);
             }
+            "--chars-per-token" => {
+                i += 1;
+                chars_per_token = Some(tokens::parse_chars_per_token(option_value(
+                    args,
+                    i,
+                    "--chars-per-token",
+                )?)?);
+            }
             _ if arg.starts_with("--listen=") => {
                 listen = Some(arg["--listen=".len()..].to_string());
             }
@@ -2073,6 +2450,11 @@ fn parse_serve(args: &[String]) -> Result<Command, String> {
                     "--protect-prefix-messages",
                 )?);
             }
+            _ if arg.starts_with("--chars-per-token=") => {
+                chars_per_token = Some(tokens::parse_chars_per_token(
+                    &arg["--chars-per-token=".len()..],
+                )?);
+            }
             other => return Err(format!("unknown option `{other}` for serve")),
         }
         i += 1;
@@ -2086,6 +2468,7 @@ fn parse_serve(args: &[String]) -> Result<Command, String> {
         max_body_bytes,
         stats,
         record,
+        chars_per_token,
     }))
 }
 
@@ -2151,6 +2534,15 @@ fn env_positive_count(name: &str) -> Result<Option<usize>, String> {
     match env_count(name)? {
         Some(0) => Err(format!("invalid {name} (expected a positive integer)")),
         value => Ok(value),
+    }
+}
+
+fn env_chars_per_token() -> Result<Option<usize>, String> {
+    match env_string("TOKPRESS_CHARS_PER_TOKEN") {
+        Some(value) => tokens::parse_chars_per_token(&value)
+            .map(Some)
+            .map_err(|error| format!("invalid TOKPRESS_CHARS_PER_TOKEN `{value}`: {error}")),
+        None => Ok(None),
     }
 }
 
@@ -2231,6 +2623,87 @@ mod tests {
                 record: None,
             }))
         );
+    }
+
+    #[test]
+    fn parses_the_chars_per_token_option_in_both_forms() {
+        let trim = Ok(Command::Trim(TrimArgs {
+            overrides: TrimOverrides {
+                chars_per_token: Some(8),
+                ..TrimOverrides::default()
+            },
+            stats: false,
+            record: None,
+        }));
+        assert_eq!(parse(&args(&["trim", "--chars-per-token", "8"])), trim);
+        assert_eq!(parse(&args(&["trim", "--chars-per-token=8"])), trim);
+        assert!(parse(&args(&["trim", "--chars-per-token", "0"])).is_err());
+        assert!(parse(&args(&["trim", "--chars-per-token", "17"])).is_err());
+        assert!(parse(&args(&["trim", "--chars-per-token", "x"])).is_err());
+        assert!(parse(&args(&["trim", "--chars-per-token"])).is_err());
+
+        let count = Ok(Command::Count(CountArgs {
+            json: true,
+            chars_per_token: Some(2),
+        }));
+        assert_eq!(
+            parse(&args(&["count", "--json", "--chars-per-token", "2"])),
+            count
+        );
+        assert_eq!(
+            parse(&args(&["count", "--json", "--chars-per-token=2"])),
+            count
+        );
+
+        let stats = Ok(Command::Stats(StatsArgs {
+            chars_per_token: Some(3),
+            ..StatsArgs::default()
+        }));
+        assert_eq!(parse(&args(&["stats", "--chars-per-token", "3"])), stats);
+        assert_eq!(parse(&args(&["stats", "--chars-per-token=3"])), stats);
+
+        let serve = Ok(Command::Serve(ServeArgs {
+            chars_per_token: Some(6),
+            ..ServeArgs::default()
+        }));
+        assert_eq!(parse(&args(&["serve", "--chars-per-token", "6"])), serve);
+        assert_eq!(parse(&args(&["serve", "--chars-per-token=6"])), serve);
+    }
+
+    #[test]
+    fn parses_calibrate_options_in_both_forms() {
+        let expected = Ok(Command::Calibrate(CalibrateArgs {
+            json: true,
+            apply: true,
+            since: Some(3600),
+            since_text: Some("1h".to_string()),
+            chars_per_token: Some(5),
+        }));
+        assert_eq!(
+            parse(&args(&[
+                "calibrate",
+                "--json",
+                "--apply",
+                "--since",
+                "1h",
+                "--chars-per-token",
+                "5",
+            ])),
+            expected
+        );
+        assert_eq!(
+            parse(&args(&[
+                "calibrate",
+                "--json",
+                "--apply",
+                "--since=1h",
+                "--chars-per-token=5",
+            ])),
+            expected
+        );
+        assert!(parse(&args(&["calibrate", "--since", "1x"])).is_err());
+        assert!(parse(&args(&["calibrate", "--chars-per-token", "99"])).is_err());
+        assert!(parse(&args(&["calibrate", "--unknown"])).is_err());
     }
 
     #[test]
@@ -2478,6 +2951,7 @@ mod tests {
             max_body_bytes: Some(1024),
             stats: Some(true),
             record: None,
+            chars_per_token: None,
         }));
         assert_eq!(
             parse(&args(&[

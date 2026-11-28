@@ -173,6 +173,9 @@ pub struct ProxyConfig {
     pub cache: CacheConfig,
     /// Largest accepted request body in bytes. Larger requests get a `413`.
     pub max_body_bytes: usize,
+    /// ASCII characters per estimated token used for compression safety checks
+    /// and measurement (default: 4). See `tokpress calibrate`.
+    pub chars_per_token: usize,
     /// Log a safe, secret-free measurement line per request.
     pub stats: bool,
     /// Optional cumulative-savings store. When set, every measured request is
@@ -194,6 +197,7 @@ impl Default for ProxyConfig {
             prune: PruneConfig::default(),
             cache: CacheConfig::default(),
             max_body_bytes: 16 * 1024 * 1024,
+            chars_per_token: crate::tokens::DEFAULT_CHARS_PER_TOKEN,
             stats: false,
             stats_store: None,
             logger: None,
