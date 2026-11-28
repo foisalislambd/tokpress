@@ -8,7 +8,7 @@ repository.workspace = true
 authors = ["tokpress contributors"]
 documentation = "https://docs.rs/tokpress"
 readme = "README.md"
-rust-version = "1.82"
+rust-version = "1.88"
 keywords = ["llm", "tokens", "prompt", "compression", "proxy"]
 categories = [
     "command-line-utilities",

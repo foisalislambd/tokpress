@@ -10,6 +10,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and package all targets but do not tag or publish anything"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -71,7 +76,7 @@ jobs:
   build:
     name: build ${{ matrix.target }}
     needs: [version, check]
-    if: needs.version.outputs.release == 'true'
+    if: needs.version.outputs.release == 'true' || inputs.dry_run
     strategy:
       fail-fast: false
       matrix:
@@ -104,6 +109,18 @@ jobs:
         shell: bash
         run: cargo build --release --locked --package tokpress --target "${{ matrix.target }}"
 
+      - name: Smoke-test the binary (natively runnable targets)
+        if: matrix.target != 'aarch64-pc-windows-msvc' || runner.arch == 'ARM64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${{ matrix.target }}" in
+            *windows*) bin="target/${{ matrix.target }}/release/tokpress.exe" ;;
+            *) bin="target/${{ matrix.target }}/release/tokpress" ;;
+          esac
+          "$bin" --version
+          printf 'running 2 tests\ntest a ... ok\ntest b ... ok\ntest result: ok. 2 passed; 0 failed\n' | "$bin" trim --stats
+
       - name: Package archive and checksum
         shell: bash
         run: |
@@ -129,10 +146,15 @@ jobs:
   release:
     name: tag and publish v${{ needs.version.outputs.version }}
     needs: [version, check, build]
-    if: needs.version.outputs.release == 'true'
+    if: needs.version.outputs.release == 'true' && !inputs.dry_run
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      # `secrets` is not available in step-level `if:`, so presence is decided
+      # here. Only a boolean is exposed; token values are never printed.
+      HAS_CARGO_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN != '' }}
+      HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -192,14 +214,14 @@ jobs:
           fi
 
       - name: Publish the crate to crates.io when a token is available
-        if: ${{ secrets.CARGO_REGISTRY_TOKEN != '' }}
+        if: env.HAS_CARGO_TOKEN == 'true'
         shell: bash
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: cargo publish --locked --package tokpress
 
       - name: Publish the npm packages when a token is available
-        if: ${{ secrets.NPM_TOKEN != '' }}
+        if: env.HAS_NPM_TOKEN == 'true'
         shell: bash
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

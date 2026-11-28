@@ -1,0 +1,53 @@
+name: ci
+
+# Runs format, clippy, tests, the Python SDK tests and the end-to-end script on
+# every pull request and every push to a non-main branch. Pushes to `main` are
+# covered by the `check` job in release.yml.
+
+on:
+  pull_request:
+  push:
+    branches-ignore: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: format, clippy, tests and e2e
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format, clippy, tests, Python SDK and end-to-end checks
+        run: sh scripts/test-all.sh
+
+      - name: npm launcher tests
+        run: node --test npm/tokpress/test/platform.test.js
+
+  msrv:
+    name: build on the minimum supported Rust (1.88)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.88
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --workspace

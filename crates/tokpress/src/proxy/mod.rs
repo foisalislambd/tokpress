@@ -177,6 +177,9 @@ fn normalize_route_host(raw: &str) -> Option<String> {
 }
 
 /// A log sink. Lines passed here never contain headers, bodies or credentials.
+/// Default cap on simultaneously handled requests (`ProxyConfig::max_concurrent_requests`).
+pub const DEFAULT_MAX_CONCURRENT_REQUESTS: usize = 256;
+
 pub type Logger = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Configuration for the local proxy.
@@ -205,6 +208,10 @@ pub struct ProxyConfig {
     pub cache: CacheConfig,
     /// Largest accepted request body in bytes. Larger requests get a `413`.
     pub max_body_bytes: usize,
+    /// Largest number of requests handled at the same time. Further requests
+    /// get an immediate `503` with `Retry-After` instead of spawning unbounded
+    /// threads. `0` means unlimited.
+    pub max_concurrent_requests: usize,
     /// ASCII characters per estimated token used for compression safety checks
     /// and measurement (default: 4). See `tokpress calibrate`.
     pub chars_per_token: usize,
@@ -232,6 +239,7 @@ impl Default for ProxyConfig {
             prune: PruneConfig::default(),
             cache: CacheConfig::default(),
             max_body_bytes: 16 * 1024 * 1024,
+            max_concurrent_requests: DEFAULT_MAX_CONCURRENT_REQUESTS,
             chars_per_token: crate::tokens::DEFAULT_CHARS_PER_TOKEN,
             profiles: std::collections::BTreeMap::new(),
             stats: false,

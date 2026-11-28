@@ -24,6 +24,15 @@ Use this list before deploying tokpress or cutting a release:
   printed by `doctor`. The stats store contains only timestamps, labels, sizes
   and counts and is created as a private `0600` file on Unix. Tests use fake keys
   only and assert that no output contains them.
+- **Resource limits and failure handling.** The proxy caps request bodies (16 MiB by
+  default, `413` beyond it), caps simultaneous requests at 256 (extra requests get an
+  immediate `503` with `Retry-After: 1`), uses a 10 s connect and 300 s response-header
+  timeout upstream, passes upstream error statuses and bodies through unchanged, answers
+  `502` when the upstream is unreachable, and contains a panic in one request handler so
+  the proxy keeps serving. `trim` and `count` cap stdin at 16 MiB. Malformed config files,
+  flags and environment values exit with a clear error (exit code 2) instead of panicking.
+- **Safe defaults.** The proxy listens on `127.0.0.1:8787`. Binding a non-loopback address
+  prints a warning at startup because the proxy has no authentication.
 - **Rollback.** `tokpress uninstall` / `tokpress setup --undo` stop and remove only
   the service tokpress installed, remove the managed env file and profile block,
   and restore every changed tool config byte for byte. `tokpress unwrap <tool>` (or
@@ -32,7 +41,7 @@ Use this list before deploying tokpress or cutting a release:
   is a harmless `nothing to remove`.
 - **Supported platforms.** Linux, macOS and Windows on x64 and arm64 (prebuilt,
   npm, Cargo, Homebrew from source). `setup` uses a systemd user unit on Linux, a
-  launchd agent on macOS and a Startup entry on Windows. Rust 1.82 or newer is
+  launchd agent on macOS and a Startup entry on Windows. Rust 1.88 or newer is
   required to build from source. Transparent mode is an advanced opt-in path and
   normally needs administrator rights.
 - **Known limits.** Cursor and GitHub Copilot subscription traffic often goes to
