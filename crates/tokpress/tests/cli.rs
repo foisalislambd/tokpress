@@ -35,6 +35,9 @@ const GRADLE_FAILURE: &str = include_str!("fixtures/gradle_build_failure.txt");
 const MAVEN_BUILD: &str = include_str!("fixtures/maven_build_output.txt");
 const MAVEN_FAILURE: &str = include_str!("fixtures/maven_build_failure.txt");
 const SBT_BUILD: &str = include_str!("fixtures/sbt_build_output.txt");
+const TERRAFORM_PLAN: &str = include_str!("fixtures/terraform_plan_output.txt");
+const TERRAFORM_FAILURE: &str = include_str!("fixtures/terraform_plan_failure.txt");
+const TERRAFORM_APPLY: &str = include_str!("fixtures/terraform_apply_output.txt");
 const TSC: &str = include_str!("fixtures/tsc_output.txt");
 const RUFF: &str = include_str!("fixtures/ruff_output.txt");
 const ESLINT: &str = include_str!("fixtures/eslint_output.txt");
@@ -661,6 +664,136 @@ fn build_kind_can_be_forced_and_unknown_text_passes_through() {
     let log = run(&["trim"], generic);
     assert!(log.status.success());
     assert_eq!(log.stdout, generic);
+}
+
+#[test]
+fn terraform_logs_are_compressed_and_keep_failures_and_summaries() {
+    for (name, fixture) in [
+        ("plan", TERRAFORM_PLAN),
+        ("failure", TERRAFORM_FAILURE),
+        ("apply", TERRAFORM_APPLY),
+    ] {
+        let out = run(&["trim", "--stats"], fixture.as_bytes());
+        assert!(out.status.success(), "{name}");
+        let text = stdout(&out);
+        assert!(
+            stderr(&out).contains("kind=terraform"),
+            "{name}: {}",
+            stderr(&out)
+        );
+        assert!(
+            text.contains("terraform progress line(s) omitted"),
+            "{name}"
+        );
+        assert!(text.len() < fixture.len(), "{name} must be smaller");
+    }
+
+    let plan = run(&["trim", "--stats"], TERRAFORM_PLAN.as_bytes());
+    let text = stdout(&plan);
+    assert!(!text.contains("data.aws_caller_identity.current: Reading..."));
+    assert!(!text.contains("aws_instance.web: Refreshing state..."));
+    assert!(text.contains("Terraform will perform the following actions:"));
+    assert!(text.contains("~ instance_type = \"t3.micro\" -> \"t3.small\" # forces replacement"));
+    assert!(text.contains("# aws_s3_bucket.assets will be created"));
+    assert!(text.contains("Plan: 1 to add, 1 to change, 0 to destroy."));
+
+    let failure = run(&["trim", "--stats"], TERRAFORM_FAILURE.as_bytes());
+    let text = stdout(&failure);
+    assert!(text.contains("│ Error: Invalid value for variable"));
+    assert!(text.contains("│   on variables.tf line 7, in variable \"instance_type\":"));
+    assert!(text.contains("│    7:   default = \"t3.micro\""));
+    assert!(text.contains("Error: Failed to query available provider packages"));
+    assert!(text.contains("  on main.tf line 12, in terraform {"));
+    assert!(text.contains("  12:   required_providers {"));
+    assert!(text.contains("Plan: 1 to add, 0 to change, 1 to destroy."));
+
+    let apply = run(&["trim", "--stats"], TERRAFORM_APPLY.as_bytes());
+    let text = stdout(&apply);
+    assert!(!text.contains("Still creating..."));
+    assert!(!text.contains("Creation complete after"));
+    assert!(text.contains("Apply complete! Resources: 3 added, 0 changed, 0 destroyed."));
+    assert!(text.contains("Outputs:"));
+    assert!(text.contains("instance_ip = \"203.0.113.10\""));
+}
+
+#[test]
+fn terraform_kind_can_be_forced_and_progress_can_be_kept() {
+    let forced = run(&["trim", "--kind", "terraform"], TERRAFORM_APPLY.as_bytes());
+    assert!(forced.status.success());
+    assert!(stdout(&forced).contains("Apply complete! Resources: 3 added"));
+    assert!(!stdout(&forced).contains("Still creating..."));
+
+    let kept = run(
+        &[
+            "trim",
+            "--kind",
+            "terraform",
+            "--no-drop-terraform-progress",
+        ],
+        TERRAFORM_APPLY.as_bytes(),
+    );
+    assert!(kept.status.success());
+    assert_eq!(stdout(&kept), TERRAFORM_APPLY);
+
+    let env_kept = run_with(
+        &["trim", "--kind", "terraform"],
+        TERRAFORM_APPLY.as_bytes(),
+        &[("TOKPRESS_DROP_TERRAFORM_PROGRESS", "false")],
+    );
+    assert!(env_kept.status.success());
+    assert_eq!(stdout(&env_kept), TERRAFORM_APPLY);
+
+    // CLI wins over the environment.
+    let cli_wins = run_with(
+        &["trim", "--kind", "terraform", "--drop-terraform-progress"],
+        TERRAFORM_APPLY.as_bytes(),
+        &[("TOKPRESS_DROP_TERRAFORM_PROGRESS", "false")],
+    );
+    assert!(cli_wins.status.success());
+    assert!(stdout(&cli_wins).contains("terraform progress line(s) omitted"));
+
+    let unknown = run(&["trim", "--kind", "terraform"], b"just a plain line\n");
+    assert!(unknown.status.success());
+    assert_eq!(stdout(&unknown), "just a plain line\n");
+
+    // An application log that merely mentions terraform stays a generic log.
+    let app = b"INFO deploying with terraform\nINFO terraform plan finished\nINFO server started\n";
+    let log = run(&["trim"], app);
+    assert!(log.status.success());
+    assert_eq!(log.stdout, app);
+}
+
+#[test]
+fn terraform_progress_switch_honours_config_file() {
+    let dir = temp_dir("terraform-config");
+    let config = dir.join("config.toml");
+    fs::write(
+        &config,
+        "[trim]\nkind = \"terraform\"\ndrop_terraform_progress = false\n",
+    )
+    .expect("write config");
+    let path = config.display().to_string();
+
+    let from_config = run(
+        &["trim", "--config", path.as_str()],
+        TERRAFORM_APPLY.as_bytes(),
+    );
+    assert!(from_config.status.success());
+    assert_eq!(stdout(&from_config), TERRAFORM_APPLY);
+
+    let cli_wins = run(
+        &[
+            "trim",
+            "--config",
+            path.as_str(),
+            "--drop-terraform-progress",
+        ],
+        TERRAFORM_APPLY.as_bytes(),
+    );
+    assert!(cli_wins.status.success());
+    assert!(stdout(&cli_wins).contains("terraform progress line(s) omitted"));
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

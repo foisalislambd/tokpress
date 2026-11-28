@@ -30,6 +30,7 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 - [x] M19 Native Gemini layer-2 pruning and read dedup for `functionResponse` entries (opt-in, diagnostics preserved, unambiguous read paths only)
 - [x] M20 Layer 1 extension: TypeScript/ESLint/Ruff/mypy diagnostics via `--kind diagnostics` (source-excerpt removal, diagnostics preserved)
 - [x] M21 Layer 1 extension: Gradle/Maven/sbt build logs via `--kind build` (transient progress removed, compiler/test diagnostics and summaries preserved)
+- [x] M22 Layer 1 extension: Terraform/OpenTofu init, plan and apply logs via `--kind terraform` (transient progress removed, plan/errors/summaries preserved)
 
 ## Upcoming milestones (M7–M11)
 
@@ -565,6 +566,40 @@ Acceptance (all met):
   sbt **419 → 254 (−39.4%)** and **1,676 → 1,013 bytes (−39.6%)**. The expanded 32-fixture corpus
   measures **10,399 → 6,552 estimated tokens (−37.0%)** and **41,414 → 26,150 bytes (−36.9%)**.
 
+### M22 — Layer 1 extension: Terraform and OpenTofu logs
+
+Follow-up to M1's generic log compressor and M12/M21's tool-specific layers. `terraform plan` and
+`apply` print a refresh and wait line per resource; a cold run can be mostly progress even when the
+plan fails. This milestone removes only that progress.
+
+Acceptance (all met):
+
+- `tokpress trim` auto-detects Terraform and OpenTofu `init`, `plan` and `apply` output, and
+  `--kind terraform` forces the compressor (also accepted in `[trim] kind`, `TOKPRESS_KIND` and
+  `stats --kind` filters). Detection needs a real Terraform/OpenTofu marker plus at least two
+  removable progress lines, so an application log that merely mentions Terraform stays generic.
+- Only transient progress is removed: provider discovery/install/checksum lines, lock-file
+  paragraph, `Reading...`, `Refreshing state...`, `Creating...`, `Still ...` wait timers and
+  `* complete after ...` rows. Removed lines become one counted
+  `[tokpress: N terraform progress line(s) omitted]` marker at the top.
+- Everything explaining the result survives verbatim: the full plan (resource comments,
+  `+ create`/`~ update in-place`, attribute changes and `# forces replacement`), every
+  `Error:`/`Warning:` block with `on file.tf line N:` locations and source excerpts, box-drawing
+  diagnostic context, and `Plan:`, `Apply complete!`, `Destroy complete!`, `No changes.` and
+  `Outputs:` summaries. A provider panic inside an apply gets the existing stack-frame cleanup.
+- The lossy step is configurable and on by default: `--no-drop-terraform-progress`,
+  `TOKPRESS_DROP_TERRAFORM_PROGRESS=false` and `[trim] drop_terraform_progress = false` keep every
+  progress line byte for byte. CLI > env > config > default precedence is tested. The never-grow
+  guard applies in both modes.
+- Unit, CLI, proxy and benchmark tests use project-written fixtures
+  (`terraform_init_output.txt`, `terraform_plan_output.txt`, `terraform_plan_failure.txt`,
+  `terraform_apply_output.txt`) and prove error blocks, `file:line` locations, failing changes,
+  resource changes and summaries survive. Measured with the real pipeline: init **269 → 184
+  estimated tokens (−31.6%)** and **1,073 → 736 bytes (−31.4%)**; plan **287 → 214 (−25.4%)** and
+  **1,146 → 854 bytes (−25.5%)**; failure **222 → 206 (−7.2%)** and **876 → 814 bytes (−7.1%)**;
+  apply **142 → 37 (−73.9%)** and **565 → 146 bytes (−74.2%)**. The expanded 36-fixture corpus
+  measures **11,319 → 7,193 estimated tokens (−36.5%)** and **45,074 → 28,700 bytes (−36.3%)**.
+
 ## Owner review follow-ups (requested 2026-11-26, completed 2026-11-27)
 - [x] Auto-detection validates JSON before selecting JSON, keeps cargo/test output with embedded
   snapshot diffs on the cargo compressor, and only auto-selects diff for input that starts as a
@@ -588,6 +623,35 @@ Acceptance (all met):
   Entries retain their recorded Unix timestamp; exports contain only labels, sizes and counts.
 
 ## Log
+- 2026-11-28: **M22 complete — Terraform/OpenTofu init, plan and apply logs.** All numbered
+  milestones were already ticked, so this is the next coherent layer-1 chunk: a cold
+  `terraform plan`/`apply` is mostly refresh and wait progress even when the change is unsafe.
+  Added the `terraform` compressor and `--kind terraform` (also `[trim] kind`, `TOKPRESS_KIND`
+  and `stats --kind`). Only provider discovery/install/checksum lines, the lock-file paragraph,
+  `Reading...` / `Refreshing state...` rows, resource create/destroy/modify starts and
+  `Still ...` / `... complete after ...` timers are counted and removed with one marker at the
+  top. Kept verbatim: the full plan (resource comments, `+ create`, `~ update in-place`,
+  attribute changes and `# forces replacement`), every `Error:`/`Warning:` block with
+  `on file.tf line N:` locations, source excerpts and box-drawing context, the provider-resolution
+  failure, and `Plan:`, `Apply complete!`, `Destroy complete!`, `No changes.` and `Outputs:`
+  summaries; a provider panic in an apply gets the existing stack-frame cleanup. Detection needs
+  a real Terraform/OpenTofu marker plus two removable progress lines, so an application log that
+  merely mentions Terraform is not reclassified. The step is on by default and independently
+  configurable with `--no-drop-terraform-progress`, `TOKPRESS_DROP_TERRAFORM_PROGRESS` and
+  `[trim] drop_terraform_progress = false`; the never-grow guard still applies. Added four
+  project-written fixtures, 10 unit tests, 1 detection test, 1 CLI parse test, 1 config test,
+  3 CLI integration tests, 1 loopback proxy test and 4 benchmark cases. Measured with the real
+  pipeline: init **269 → 184 estimated tokens (−31.6%)** and **1,073 → 736 bytes (−31.4%)**; plan
+  **287 → 214 (−25.4%)** and **1,146 → 854 bytes (−25.5%)**; failure **222 → 206 (−7.2%)** and
+  **876 → 814 bytes (−7.1%)**; apply **142 → 37 (−73.9%)** and **565 → 146 bytes (−74.2%)**.
+  The expanded 36-fixture corpus measures **11,319 → 7,193 estimated tokens (−36.5%)** and
+  **45,074 → 28,700 bytes (−36.3%)**. README, `config.example.toml`, help and env docs are in
+  sync. Suite now has **524 Rust tests** (384 unit, 2 benchmark, 48 CLI, 20 packaging, 33 proxy,
+  11 release, 8 setup, 1 smoke, 5 transparent, 11 wrap, 1 doctest) plus 16 Python SDK tests.
+  `cargo fmt --all`, `cargo build --workspace`, `cargo test --workspace`,
+  `cargo clippy --workspace --all-targets -- -D warnings` and `sh scripts/test-all.sh` are green;
+  tests use project-written fixtures, loopback mocks and fake keys only. Next: no numbered
+  milestone remains open; further work needs explicit owner approval.
 - 2026-11-28: **M21 complete — Gradle, Maven and sbt build logs.** All numbered milestones were
   already ticked, so this is the next coherent layer-1 chunk: JVM build output is common in agent
   tool results (Android, Kotlin, Java, Scala, Spring), and a cold build is mostly transient
