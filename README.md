@@ -8,7 +8,7 @@ included). You only change the base URL. It also works as a **CLI filter**
 (`cargo test 2>&1 | tokpress trim`).
 
 Layers:
-1. Tool output trimming (build/test logs, package-manager install logs, container build/pull logs, TypeScript/ESLint/Ruff/mypy diagnostics, grep results, git diffs, stack traces, JSON, repeated lines, ANSI noise), keeping errors intact.
+1. Tool output trimming (build/test logs, package-manager install logs, container build/pull logs, JVM build-tool logs, TypeScript/ESLint/Ruff/mypy diagnostics, grep results, git diffs, stack traces, JSON, repeated lines, ANSI noise), keeping errors intact.
 2. Conversation pruning (old large tool results become short stubs; repeated file reads are deduplicated).
 3. Cache-friendly ordering (stable prompt prefixes stay byte-identical so provider prompt caching hits).
 4. Measurement (tokens before/after per request, `tokpress stats`).
@@ -200,6 +200,8 @@ configuration at all:
 
 ```sh
 cargo test 2>&1 | tokpress trim
+./gradlew build 2>&1 | tokpress trim
+mvn test 2>&1 | tokpress trim
 git diff | tokpress trim --kind diff
 rg -n "fetch_user" src | tokpress trim --kind search
 ```
@@ -336,14 +338,16 @@ steps. See [packaging/README.md](packaging/README.md#release-workflow).
 ```sh
 # Compress whatever a tool printed. Auto-detects cargo output, pytest / go test /
 # Jest reports, npm / pip / Yarn / pnpm install logs, Docker/BuildKit/Podman
-# build and image-transfer logs, TypeScript / ESLint / Ruff / mypy diagnostics,
-# grep/ripgrep results, diffs, JSON, Rust/Python/Go/JVM/Node.js/.NET stack
-# traces, and generic logs.
+# build and image-transfer logs, Gradle / Maven / sbt build logs, TypeScript /
+# ESLint / Ruff / mypy diagnostics, grep/ripgrep results, diffs, JSON,
+# Rust/Python/Go/JVM/Node.js/.NET stack traces, and generic logs.
 cargo test 2>&1 | tokpress trim
 pytest 2>&1 | tokpress trim --kind test
 npm install 2>&1 | tokpress trim
 pip install -r requirements.txt 2>&1 | tokpress trim --kind install
 docker build . 2>&1 | tokpress trim --kind container
+./gradlew build 2>&1 | tokpress trim
+mvn test 2>&1 | tokpress trim
 tsc --noEmit 2>&1 | tokpress trim
 ruff check . 2>&1 | tokpress trim
 npx eslint . 2>&1 | tokpress trim
@@ -368,7 +372,8 @@ tokpress trim --kind log --no-collapse-repeats < repeated.log
 ```
 
 By default, `trim` strips ANSI escapes, drops passing test lines (cargo, pytest, `go test`,
-Jest/Vitest), elides long unchanged diff context, drops library stack frames from Rust, Python,
+Jest/Vitest, Maven surefire test-class starts and sbt ScalaTest rows), elides long unchanged diff
+context, drops library stack frames from Rust, Python,
 Go, JVM, Node.js and .NET traces (only when an application frame remains), removes source
 excerpts from TypeScript/ESLint/Ruff/mypy diagnostics, and collapses consecutive repeated lines. Each lossy category has an independent opt-out flag shown
 above; error and diagnostic retention checks remain active in every configuration. Stack traces
@@ -389,6 +394,14 @@ failed registry fetch with an HTTP 4xx/5xx status is retained as diagnostic cont
 build/pull logs keep every Dockerfile step, BuildKit command output, warning or compiler
 diagnostic, failing instruction and final image tag/digest; only layer meters, cache banners,
 internal loading, export-layer progress and intermediate IDs are counted and removed.
+JVM build logs (Gradle, Maven, sbt) keep every Kotlin `e:`/`w:` line, Java compiler error with
+its source excerpt and caret, `[ERROR]`/`[WARNING]` row, stack trace and `file:line` location,
+failing task/test line, `* What went wrong:`/`* Try:` hint, `BUILD FAILURE`/`BUILD FAILED`,
+`[INFO] BUILD FAILURE`, `[error] Failed: Total ...` summary and the final `Total time` line;
+only wrapper/daemon startup, dependency downloads, artifact transforms, configuration-cache
+bookkeeping, per-task execution, compiler/resource-copy progress and passing test rows are
+counted and removed. A failed Gradle/Maven build can still contain a Java/Scala traceback, which
+follows the stack-frame rules above.
 TypeScript/ESLint/Ruff/mypy diagnostics keep every header, error/warning message, note, help
 line, `file:line:column` location and summary; only the repeated source excerpt (the numbered
 code line and its caret underline, or Ruff's gutter) is replaced by one counted marker.
@@ -639,8 +652,8 @@ pruning/dedup decisions, and records the divisor it used with each entry. Profil
 provider-reported usage are not invented; the command reports only what the store measured.
 
 `stats --source trim|proxy`, `--kind <kind>` and `--since <duration>` filter entries before
-aggregation; a kind is an exact compressor kind (`cargo`, `test`, `search`, `install`, `diff`, `json`,
-`diagnostics`, `stacktrace`, `log`, `auto`) or request route (`/v1/chat/completions`, `/v1/responses`,
+aggregation; a kind is an exact compressor kind (`cargo`, `test`, `search`, `install`, `container`,
+`build`, `diff`, `json`, `diagnostics`, `stacktrace`, `log`, `auto`) or request route (`/v1/chat/completions`, `/v1/responses`,
 `/v1/messages`). A duration is a
 non-negative number of seconds with an optional `s`/`m`/`h`/`d`/`w` suffix (`90s`, `2h`, `7d`),
 meaning "recorded at or after now minus that window". Filters can be combined, apply to the text,
@@ -843,6 +856,11 @@ includes four inputs that layer 1 deliberately cannot shrink, so the total is no
 | `docker_build_output.txt` | container | 354 → 275 | 22.3% | 1413 → 1100 | 22.2% |
 | `docker_build_success.txt` | container | 456 → 253 | 44.5% | 1824 → 1009 | 44.7% |
 | `docker_pull_output.txt` | container | 248 → 54 | 78.2% | 991 → 214 | 78.4% |
+| `gradle_build_output.txt` | build | 410 → 201 | 51.0% | 1637 → 801 | 51.1% |
+| `gradle_build_failure.txt` | build | 328 → 278 | 15.2% | 1310 → 1110 | 15.3% |
+| `maven_build_output.txt` | build | 646 → 384 | 40.6% | 2584 → 1535 | 40.6% |
+| `maven_build_failure.txt` | build | 1178 → 501 | 57.5% | 4710 → 2004 | 57.5% |
+| `sbt_build_output.txt` | build | 419 → 254 | 39.4% | 1676 → 1013 | 39.6% |
 | `tsc_output.txt` | diagnostics | 136 → 93 | 31.6% | 541 → 372 | 31.2% |
 | `ruff_output.txt` | diagnostics | 162 → 119 | 26.5% | 646 → 474 | 26.6% |
 | `eslint_output.txt` | diagnostics (unchanged) | 96 → 96 | 0.0% | 381 → 381 | 0.0% |
@@ -859,7 +877,7 @@ includes four inputs that layer 1 deliberately cannot shrink, so the total is no
 | `pretty.json` | json | 59 → 44 | 25.4% | 233 → 175 | 24.9% |
 | `invalid.json` | log (unchanged) | 15 → 15 | 0.0% | 60 → 60 | 0.0% |
 | `repeated_file_read.txt` | log (unchanged) | 479 → 479 | 0.0% | 1913 → 1913 | 0.0% |
-| **Total** | | **7418 → 4934** | **33.5%** | **29497 → 19687** | **33.3%** |
+| **Total** | | **10399 → 6552** | **37.0%** | **41414 → 26150** | **36.9%** |
 
 Layer-2 pruning and repeated-read deduplication are measured separately in the M4 notes in
 [ROADMAP.md](ROADMAP.md); layer 3 intentionally claims no token savings, only byte-identical
@@ -920,11 +938,13 @@ M10 (optional transparent mode), M11 (deep audit and production readiness), M12
 (container build/pull/push logs), M13 (provider usage accounting), M14 (configurable divisor and
 `calibrate`), M15 (per-provider/model profiles), M16 (optional exact tokenizer command), M17
 (optional Python SDK), M18 (native Google Gemini API support), M19 (Gemini layer-2
-pruning and read dedup) and M20 (TypeScript/ESLint/Ruff/mypy diagnostics) complete. Layer 1
+pruning and read dedup), M20 (TypeScript/ESLint/Ruff/mypy diagnostics) and M21
+(Gradle/Maven/sbt build logs) complete. Layer 1
 additionally handles pytest, `go test`,
 Jest/Vitest reports (the `test` compressor), grep/ripgrep result lists (the `search`
 compressor), npm/pip/Yarn/pnpm install logs (the `install` compressor),
-Docker/BuildKit/Compose/Podman build and image-transfer logs (the `container` compressor)
+Docker/BuildKit/Compose/Podman build and image-transfer logs (the `container` compressor),
+Gradle/Maven/sbt build logs (the `build` compressor)
 and TypeScript/ESLint/Ruff/mypy diagnostics (the `diagnostics` compressor),
 with the savings measured in the table above.
 

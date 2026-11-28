@@ -16,6 +16,7 @@ use tokpress::proxy::{Proxy, ProxyConfig, Route};
 use tokpress::stats::StatsStore;
 
 const CARGO: &str = include_str!("fixtures/cargo_test_output.txt");
+const GRADLE_FAILURE: &str = include_str!("fixtures/gradle_build_failure.txt");
 const READ: &str = include_str!("fixtures/repeated_file_read.txt");
 const FAKE_KEY: &str = "sk-test-tokpress-not-real";
 const ANTHROPIC_FAKE_KEY: &str = "ant-test-tokpress-not-real";
@@ -727,6 +728,78 @@ fn proxy_records_secret_free_stats_to_the_store() {
     assert!(stored.contains("\"source\":\"proxy\""));
     assert!(stored.contains("\"kind\":\"/v1/chat/completions\""));
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn gradle_tool_output_is_compressed_and_keeps_failures_secret_free() {
+    let dir = std::env::temp_dir().join(format!("tokpress-proxy-gradle-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create stats dir");
+    let path = dir.join("stats.jsonl");
+
+    let (mock_address, mock) = spawn_mock(|request, mut stream| {
+        let body: Value = serde_json::from_slice(&request.body).expect("forwarded JSON");
+        let content = body["messages"][2]["content"]
+            .as_str()
+            .expect("tool content is a string");
+        assert!(
+            content.len() < GRADLE_FAILURE.len(),
+            "Gradle output must be compressed"
+        );
+        assert!(!content.contains("Reusing configuration cache."));
+        assert!(content.contains("BUILD FAILED in 3s"));
+        assert!(content.contains("Execution failed for task ':app:compileKotlin'."));
+        assert!(content.contains(
+            "e: file:///home/dev/app/src/main/kotlin/com/example/App.kt:12:5 Unresolved reference: missing"
+        ));
+        respond(
+            &mut stream,
+            200,
+            "OK",
+            &[("Content-Type", "application/json")],
+            br#"{"id":"chatcmpl-gradle","choices":[]}"#,
+        );
+    });
+
+    let proxy = start_proxy_with_store(
+        format!("http://{mock_address}"),
+        true,
+        true,
+        StatsStore::new(&path),
+    );
+    let body = chat_request(GRADLE_FAILURE, false);
+    let mut client = send_request(
+        proxy.address,
+        "POST",
+        "/v1/chat/completions",
+        &[
+            ("Authorization", "Bearer sk-test-tokpress-not-real"),
+            ("Content-Type", "application/json"),
+        ],
+        body.as_bytes(),
+    );
+    let raw = read_all(&mut client);
+    let (status, _, _) = parse_response(&raw);
+    assert_eq!(status, 200);
+
+    mock.join().expect("mock thread");
+    let logs = proxy.finish();
+    let joined = logs.join("\n");
+    assert!(joined.contains("tool output"), "{joined}");
+    assert!(!joined.contains(FAKE_KEY), "{joined}");
+    assert!(!joined.contains("Unresolved reference"), "{joined}");
+
+    let outcome = wait_for_stats(&path, 1);
+    assert_eq!(outcome.summary.totals.requests, 1);
+    assert_eq!(outcome.summary.totals.tool_outputs, 1);
+    assert!(outcome.summary.totals.before_tokens > outcome.summary.totals.after_tokens);
+    assert!(outcome.summary.totals.saved_bytes() > 0);
+
+    let stored = std::fs::read_to_string(&path).expect("stored stats line");
+    assert!(!stored.contains(FAKE_KEY));
+    assert!(!stored.contains("Unresolved reference"));
+    assert!(!stored.contains("compileKotlin"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

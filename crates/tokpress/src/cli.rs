@@ -122,7 +122,7 @@ WRAP OPTIONS:
 
 TRIM OPTIONS:
   --kind <kind>   Force a compressor: auto, cargo, test, search, install,
-                  container, diagnostics, diff, json, stacktrace, log
+                  container, build, diagnostics, diff, json, stacktrace, log
                   (default: auto).
   --strip-ansi / --no-ansi
                   Strip ANSI escapes (default: strip).
@@ -2823,7 +2823,7 @@ fn env_chars_per_token() -> Result<Option<usize>, String> {
 fn parse_kind(value: &str) -> Result<Kind, String> {
     Kind::parse(value).ok_or_else(|| {
         format!(
-            "unknown kind `{value}` (expected auto, cargo, test, search, install, container, diagnostics, diff, json, stacktrace or log)"
+            "unknown kind `{value}` (expected auto, cargo, test, search, install, container, build, diagnostics, diff, json, stacktrace or log)"
         )
     })
 }
@@ -3128,6 +3128,25 @@ mod tests {
         assert_eq!(
             parse(&args(&["trim", "--kind=container"])),
             parse(&args(&["trim", "--kind", "container"]))
+        );
+    }
+
+    #[test]
+    fn parses_the_build_kind() {
+        assert_eq!(
+            parse(&args(&["trim", "--kind", "build"])),
+            Ok(Command::Trim(TrimArgs {
+                overrides: TrimOverrides {
+                    kind: Some(Kind::Build),
+                    ..TrimOverrides::default()
+                },
+                stats: false,
+                record: None,
+            }))
+        );
+        assert_eq!(
+            parse(&args(&["trim", "--kind=build"])),
+            parse(&args(&["trim", "--kind", "build"]))
         );
     }
 

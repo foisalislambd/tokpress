@@ -30,6 +30,11 @@ const NPM_INSTALL: &str = include_str!("fixtures/npm_install_output.txt");
 const PIP_INSTALL: &str = include_str!("fixtures/pip_install_output.txt");
 const DOCKER_BUILD: &str = include_str!("fixtures/docker_build_output.txt");
 const DOCKER_PULL: &str = include_str!("fixtures/docker_pull_output.txt");
+const GRADLE_BUILD: &str = include_str!("fixtures/gradle_build_output.txt");
+const GRADLE_FAILURE: &str = include_str!("fixtures/gradle_build_failure.txt");
+const MAVEN_BUILD: &str = include_str!("fixtures/maven_build_output.txt");
+const MAVEN_FAILURE: &str = include_str!("fixtures/maven_build_failure.txt");
+const SBT_BUILD: &str = include_str!("fixtures/sbt_build_output.txt");
 const TSC: &str = include_str!("fixtures/tsc_output.txt");
 const RUFF: &str = include_str!("fixtures/ruff_output.txt");
 const ESLINT: &str = include_str!("fixtures/eslint_output.txt");
@@ -566,6 +571,96 @@ fn container_kind_can_be_forced_and_unknown_text_passes_through() {
     let log = run(&["trim"], app);
     assert!(log.status.success());
     assert_eq!(log.stdout, app);
+}
+
+#[test]
+fn jvm_build_logs_are_compressed_and_keep_failures_and_locations() {
+    let gradle = run(&["trim", "--stats"], GRADLE_FAILURE.as_bytes());
+    assert!(gradle.status.success());
+    let text = stdout(&gradle);
+    assert!(
+        stderr(&gradle).contains("kind=build"),
+        "{}",
+        stderr(&gradle)
+    );
+    assert!(text.contains("build progress line(s) omitted"));
+    assert!(text.contains("BUILD FAILED in 3s"));
+    assert!(text.contains("FAILURE: Build failed with an exception."));
+    assert!(text.contains("* What went wrong:"));
+    assert!(text.contains("Execution failed for task ':app:compileKotlin'."));
+    assert!(text.contains("* Try:"));
+    assert!(text.contains(
+        "e: file:///home/dev/app/src/main/kotlin/com/example/App.kt:12:5 Unresolved reference: missing"
+    ));
+    assert!(text.contains(
+        "e: file:///home/dev/app/src/main/kotlin/com/example/App.kt:24:13 Type mismatch: inferred type is String but Int was expected"
+    ));
+    assert!(text.contains("> Task :app:compileKotlin FAILED"));
+    assert!(!text.contains("> Task :app:processResources"));
+    assert!(!text.contains("Reusing configuration cache."));
+    assert!(text.len() < GRADLE_FAILURE.len(), "output must be smaller");
+
+    let maven_success = run(&["trim", "--stats"], MAVEN_BUILD.as_bytes());
+    assert!(maven_success.status.success());
+    let text = stdout(&maven_success);
+    assert!(
+        stderr(&maven_success).contains("kind=build"),
+        "{}",
+        stderr(&maven_success)
+    );
+    assert!(text.contains("[INFO] BUILD SUCCESS"));
+    assert!(text.contains("[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0"));
+    assert!(!text.contains("[INFO] Downloading from central:"));
+    assert!(!text.contains("[INFO] Compiling 42 source files"));
+    assert!(text.len() < MAVEN_BUILD.len(), "output must be smaller");
+
+    let maven = run(&["trim", "--stats"], MAVEN_FAILURE.as_bytes());
+    assert!(maven.status.success());
+    let text = stdout(&maven);
+    assert!(stderr(&maven).contains("kind=build"), "{}", stderr(&maven));
+    assert!(text.contains("[INFO] BUILD FAILURE"));
+    assert!(text.contains("[ERROR] Failed to execute goal"));
+    assert!(text.contains("[ERROR] Tests run: 4, Failures: 1, Errors: 0, Skipped: 0"));
+    assert!(text.contains("org.opentest4j.AssertionFailedError: expected: <4> but was: <5>"));
+    assert!(text.contains("at com.example.AppTest.addsNumbers(AppTest.java:15)"));
+    assert!(!text.contains("[INFO] Downloading from central:"));
+    assert!(text.len() < MAVEN_FAILURE.len(), "output must be smaller");
+
+    let sbt = run(&["trim", "--stats"], SBT_BUILD.as_bytes());
+    assert!(sbt.status.success());
+    let text = stdout(&sbt);
+    assert!(stderr(&sbt).contains("kind=build"), "{}", stderr(&sbt));
+    assert!(text.contains("[info] - handles missing values *** FAILED ***"));
+    assert!(text.contains("java.lang.AssertionError: expected 4 but got 5 (AppSpec.scala:14)"));
+    assert!(text.contains("[error] Failed: Total 4, Failed 1, Errors 0, Passed 3"));
+    assert!(text.contains("[error] Total time:"));
+    assert!(!text.contains("[info] welcome to sbt"));
+    assert!(!text.contains("[info] loading settings for project"));
+    assert!(!text.contains("[info] - adds numbers"));
+    assert!(text.len() < SBT_BUILD.len(), "output must be smaller");
+}
+
+#[test]
+fn build_kind_can_be_forced_and_unknown_text_passes_through() {
+    let forced = run(&["trim", "--kind", "build"], GRADLE_BUILD.as_bytes());
+    assert!(forced.status.success());
+    let text = stdout(&forced);
+    assert!(text.contains("BUILD SUCCESSFUL in 12s"));
+    assert!(text.contains("7 actionable tasks: 7 executed"));
+    assert!(!text.contains("> Task :app:compileJava"));
+    assert!(text.len() < GRADLE_BUILD.len());
+
+    let unknown = run(&["trim", "--kind", "build"], b"just a plain line\n");
+    assert!(unknown.status.success());
+    assert_eq!(stdout(&unknown), "just a plain line\n");
+
+    // Without a Gradle/Maven/sbt marker, an application log that mentions a
+    // build tool or prints `[INFO]` rows is left to the log compressor.
+    let generic =
+        b"[INFO] Downloading from cache\n[INFO] Downloaded from cache\n[INFO] server started\n";
+    let log = run(&["trim"], generic);
+    assert!(log.status.success());
+    assert_eq!(log.stdout, generic);
 }
 
 #[test]

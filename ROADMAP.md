@@ -29,6 +29,7 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 - [x] M18 Native Google Gemini API support (`generateContent`/`streamGenerateContent` `functionResponse` compression, Gemini usage accounting, model labels, streaming pass-through)
 - [x] M19 Native Gemini layer-2 pruning and read dedup for `functionResponse` entries (opt-in, diagnostics preserved, unambiguous read paths only)
 - [x] M20 Layer 1 extension: TypeScript/ESLint/Ruff/mypy diagnostics via `--kind diagnostics` (source-excerpt removal, diagnostics preserved)
+- [x] M21 Layer 1 extension: Gradle/Maven/sbt build logs via `--kind build` (transient progress removed, compiler/test diagnostics and summaries preserved)
 
 ## Upcoming milestones (M7–M11)
 
@@ -523,6 +524,47 @@ Acceptance (all met):
   and **29,497 → 19,687 bytes (−33.3%)**; the ESLint and mypy fixtures are
   deliberately reported as 0.0% because they have no excerpt to remove.
 
+### M21 — Layer 1 extension: Gradle, Maven and sbt build logs
+
+Follow-up to M1's generic log compressor and M12's container logs. JVM build output is common in
+agent tool results (Android, Kotlin, Java, Scala, Spring), and a cold build prints mostly
+transient progress even when it fails. This milestone removes only that progress and keeps the
+diagnostics that explain the result.
+
+Acceptance (all met):
+
+- `tokpress trim` auto-detects and compresses Gradle, Maven and sbt output, and
+  `--kind build` forces the compressor (also accepted in `[trim] kind`, `TOKPRESS_KIND` and
+  `stats --kind` filters).
+- Only transient progress is removed: wrapper/daemon startup, dependency downloads, artifact
+  transforms, configuration-cache bookkeeping, `> Task` execution, Maven plugin scan/download/
+  compiler/resource-copy progress, surefire passing test-class starts, sbt launcher/loading/
+  resolution/compilation progress and passing ScalaTest rows. Removed lines become one counted
+  `[tokpress: N build progress line(s) omitted]` marker at the top.
+- Every diagnostic and result survives: Kotlin `e:`/`w:` lines, Java compiler errors with source
+  excerpt and caret, `[ERROR]`/`[WARNING]` rows, `* What went wrong:`, `Execution failed for
+  task`, `Could not resolve/download/find`, `* Try:` and stack-trace hints, failing
+  `> Task ... FAILED` lines, surefire `Tests run:` details, sbt `*** FAILED ***` rows,
+  `BUILD SUCCESSFUL`/`BUILD FAILED`, `[INFO] BUILD SUCCESS`/`BUILD FAILURE`, reactor summaries,
+  `[success] Total time:` and `[error] Failed: Total ...` summaries. A failed build that contains
+  a JVM traceback gets the same stack-frame cleanup as `--kind stacktrace`; application frames
+  and `file:line` locations are kept.
+- Detection is conservative: a real Gradle/Maven/sbt marker plus at least two removable progress
+  lines, so an application log that merely mentions Gradle, Maven or `[INFO] Downloading` stays
+  with the generic log compressor.
+- The never-grow guard still applies in both modes, and `--no-drop-passing-tests` keeps passing
+  Maven test-class starts and sbt ScalaTest rows. Gradle task lines are build progress (like
+  cargo's `Compiling` lines) and stay removed.
+- Unit, CLI, proxy and benchmark tests use project-written fixtures (`gradle_build_output.txt`,
+  `gradle_build_failure.txt`, `maven_build_output.txt`, `maven_build_failure.txt`,
+  `sbt_build_output.txt`) and prove error codes, failing test names, messages, locations and
+  summaries survive. Measured with the real pipeline: Gradle success **410 → 201 estimated tokens
+  (−51.0%)** and **1,637 → 801 bytes (−51.1%)**; Gradle failure **328 → 278 (−15.2%)** and
+  **1,310 → 1,110 bytes (−15.3%)**; Maven success **646 → 384 (−40.6%)** and **2,584 → 1,535
+  bytes (−40.6%)**; Maven failure **1,178 → 501 (−57.5%)** and **4,710 → 2,004 bytes (−57.5%)**;
+  sbt **419 → 254 (−39.4%)** and **1,676 → 1,013 bytes (−39.6%)**. The expanded 32-fixture corpus
+  measures **10,399 → 6,552 estimated tokens (−37.0%)** and **41,414 → 26,150 bytes (−36.9%)**.
+
 ## Owner review follow-ups (requested 2026-11-26, completed 2026-11-27)
 - [x] Auto-detection validates JSON before selecting JSON, keeps cargo/test output with embedded
   snapshot diffs on the cargo compressor, and only auto-selects diff for input that starts as a
@@ -546,6 +588,38 @@ Acceptance (all met):
   Entries retain their recorded Unix timestamp; exports contain only labels, sizes and counts.
 
 ## Log
+- 2026-11-28: **M21 complete — Gradle, Maven and sbt build logs.** All numbered milestones were
+  already ticked, so this is the next coherent layer-1 chunk: JVM build output is common in agent
+  tool results (Android, Kotlin, Java, Scala, Spring), and a cold build is mostly transient
+  progress even when it fails. Added the `build` compressor and `--kind build` (also `[trim] kind`,
+  `TOKPRESS_KIND` and `stats --kind`). Only wrapper/daemon startup, dependency downloads, artifact
+  transforms, configuration-cache bookkeeping, `> Task` execution, Maven scan/download/compiler/
+  resource-copy progress, surefire passing test-class starts, sbt launcher/loading/resolution/
+  compilation progress and passing ScalaTest rows are removed, reported by one counted marker at
+  the top. Kept verbatim: Kotlin `e:`/`w:` lines, Java compiler errors with source excerpt and
+  caret, `[ERROR]`/`[WARNING]` rows, `* What went wrong:`, `Execution failed for task`,
+  `Could not resolve/download/find`, `* Try:` and stack-trace hints, failing `> Task ... FAILED`
+  lines, surefire `Tests run:` details, sbt `*** FAILED ***` rows, `BUILD SUCCESSFUL`/
+  `BUILD FAILED`, `[INFO] BUILD SUCCESS`/`BUILD FAILURE`, reactor summaries, `[success] Total
+  time:` and `[error] Failed: Total ...` summaries. A failed build containing a JVM traceback gets
+  the existing std-frame cleanup, keeping application frames and `file:line` locations. Detection
+  requires a real Gradle/Maven/sbt marker plus two removable progress lines, so an application log
+  that merely mentions a build tool or prints `[INFO] Downloading` is not reclassified. Added five
+  project-written fixtures (`gradle_build_output.txt`, `gradle_build_failure.txt`,
+  `maven_build_output.txt`, `maven_build_failure.txt`, `sbt_build_output.txt`), 15 unit tests, 2
+  CLI tests, a CLI parse test, a config test, an auto-detection test, a loopback proxy test and 5
+  benchmark cases. Measured with the real pipeline: Gradle success **410 → 201 estimated tokens
+  (−51.0%)** and **1,637 → 801 bytes (−51.1%)**; Gradle failure **328 → 278 (−15.2%)** and
+  **1,310 → 1,110 bytes (−15.3%)**; Maven success **646 → 384 (−40.6%)** and **2,584 → 1,535
+  bytes (−40.6%)**; Maven failure **1,178 → 501 (−57.5%)** and **4,710 → 2,004 bytes (−57.5%)**;
+  sbt **419 → 254 (−39.4%)** and **1,676 → 1,013 bytes (−39.6%)**. The expanded 32-fixture corpus
+  measures **10,399 → 6,552 estimated tokens (−37.0%)** and **41,414 → 26,150 bytes (−36.9%)**.
+  Suite now has **507 Rust tests** (371 unit, 2 benchmark, 45 CLI, 20 packaging, 32 proxy, 11
+  release, 8 setup, 1 smoke, 5 transparent, 11 wrap, 1 doctest) plus 16 Python SDK tests.
+  `cargo fmt --all`, `cargo build --workspace`, `cargo test --workspace`,
+  `cargo clippy --workspace --all-targets -- -D warnings` and `sh scripts/test-all.sh` are green;
+  tests use project-written fixtures, loopback mocks and fake keys only. Next: no numbered
+  milestone remains open; further work needs explicit owner approval.
 - 2026-11-28: **M20 complete — TypeScript/ESLint/Ruff/mypy diagnostics.** All numbered
   milestones were already ticked, so this is the next coherent layer-1 chunk: compiler and
   linter reports are common tool output, and their source excerpts repeat the location already

@@ -8,14 +8,16 @@
 //!    where they could be part of a string value).
 //! 2. A compressor is chosen: explicit [`Kind`] or auto-detection. Cargo,
 //!    other test runners (pytest, `go test`, Jest), grep/ripgrep result lists,
-//!    package-manager install logs, container build/pull logs, TypeScript /
-//!    ESLint / Ruff / mypy diagnostics and stack traces from Rust, Python, Go,
-//!    the JVM, Node.js and .NET are recognised.
+//!    package-manager install logs, container build/pull logs, JVM build-tool
+//!    logs (Gradle, Maven, sbt), TypeScript / ESLint / Ruff / mypy diagnostics
+//!    and stack traces from Rust, Python, Go, the JVM, Node.js and .NET are
+//!    recognised.
 //! 3. If the result is not smaller (by both estimated tokens and bytes) than
 //!    the input, the original text is returned unchanged. Compression must
 //!    never grow a request.
 
 mod ansi;
+mod build;
 mod cargo;
 mod container;
 mod diagnostics;
@@ -54,6 +56,8 @@ pub enum Kind {
     Install,
     /// Container build, pull and push logs (Docker, BuildKit, Compose, Podman).
     Container,
+    /// JVM build-tool logs (Gradle, Maven, sbt).
+    Build,
     /// TypeScript, ESLint, Ruff and mypy diagnostics.
     Diagnostics,
     /// Anything else: generic log cleanup.
@@ -73,6 +77,7 @@ impl Kind {
             "search" => Some(Self::Search),
             "install" => Some(Self::Install),
             "container" => Some(Self::Container),
+            "build" => Some(Self::Build),
             "diagnostics" => Some(Self::Diagnostics),
             "log" => Some(Self::Log),
             _ => None,
@@ -91,6 +96,7 @@ impl Kind {
             Self::Search => "search",
             Self::Install => "install",
             Self::Container => "container",
+            Self::Build => "build",
             Self::Diagnostics => "diagnostics",
             Self::Log => "log",
         }
@@ -171,6 +177,7 @@ pub fn compress(input: &str, options: &Options) -> Outcome {
         Kind::Search => search::compress_with_options(&prepared, options),
         Kind::Install => install::compress_with_options(&prepared, options),
         Kind::Container => container::compress_with_options(&prepared, options),
+        Kind::Build => build::compress_with_options(&prepared, options),
         Kind::Diagnostics => diagnostics::compress_with_options(&prepared, options),
         Kind::Log => log::compress_with_options(&prepared, options),
         Kind::Auto => unreachable!("auto detection always resolves to a concrete kind"),
@@ -213,6 +220,12 @@ pub fn detect(input: &str) -> Kind {
         // a build step can contain cargo, npm or test-runner output, but the
         // layer progress around it is what should be removed.
         Kind::Container
+    } else if build::looks_like(input) {
+        // JVM builds are checked before the language/test/stack-trace
+        // compressors: a failed Gradle/Maven/sbt run can contain compiler
+        // diagnostics and a traceback, but the task/download progress around
+        // them is what should be removed first.
+        Kind::Build
     } else if cargo::looks_like(input) {
         Kind::Cargo
     } else if test::looks_like(input) {
@@ -246,6 +259,7 @@ mod tests {
             "search",
             "install",
             "container",
+            "build",
             "diagnostics",
             "log",
         ] {
@@ -372,6 +386,23 @@ mod tests {
     }
 
     #[test]
+    fn jvm_build_logs_are_detected_before_generic_logs_and_traces() {
+        for fixture in [
+            include_str!("../../tests/fixtures/gradle_build_output.txt"),
+            include_str!("../../tests/fixtures/gradle_build_failure.txt"),
+            include_str!("../../tests/fixtures/maven_build_output.txt"),
+            include_str!("../../tests/fixtures/maven_build_failure.txt"),
+            include_str!("../../tests/fixtures/sbt_build_output.txt"),
+        ] {
+            assert_eq!(detect(fixture), Kind::Build);
+        }
+        assert_eq!(
+            detect("INFO downloading updates\nINFO downloading models\n"),
+            Kind::Log
+        );
+    }
+
+    #[test]
     fn cargo_output_with_an_embedded_diff_stays_cargo() {
         let input = "\
 running 1 test
@@ -425,6 +456,14 @@ diff --git a/results.txt b/results.txt
             (
                 Kind::Stacktrace,
                 include_str!("../../tests/fixtures/python_traceback.txt"),
+            ),
+            (
+                Kind::Container,
+                include_str!("../../tests/fixtures/docker_build_output.txt"),
+            ),
+            (
+                Kind::Build,
+                include_str!("../../tests/fixtures/gradle_build_failure.txt"),
             ),
             (
                 Kind::Diagnostics,

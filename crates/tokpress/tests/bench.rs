@@ -72,6 +72,31 @@ const CASES: &[Case] = &[
         min_saved_permille: 600,
     },
     Case {
+        name: "gradle_build_output.txt",
+        text: include_str!("fixtures/gradle_build_output.txt"),
+        min_saved_permille: 450,
+    },
+    Case {
+        name: "gradle_build_failure.txt",
+        text: include_str!("fixtures/gradle_build_failure.txt"),
+        min_saved_permille: 140,
+    },
+    Case {
+        name: "maven_build_output.txt",
+        text: include_str!("fixtures/maven_build_output.txt"),
+        min_saved_permille: 380,
+    },
+    Case {
+        name: "maven_build_failure.txt",
+        text: include_str!("fixtures/maven_build_failure.txt"),
+        min_saved_permille: 550,
+    },
+    Case {
+        name: "sbt_build_output.txt",
+        text: include_str!("fixtures/sbt_build_output.txt"),
+        min_saved_permille: 370,
+    },
+    Case {
         name: "tsc_output.txt",
         text: include_str!("fixtures/tsc_output.txt"),
         min_saved_permille: 150,
@@ -216,7 +241,7 @@ fn fixture_corpus_measures_real_savings_without_growing() {
         .checked_div(total_before_tokens)
         .unwrap_or(0);
     assert!(
-        total_saved_permille >= 300,
+        total_saved_permille >= 350,
         "corpus saved {}.{}% tokens, expected at least 30.0%",
         total_saved_permille / 10,
         total_saved_permille % 10
