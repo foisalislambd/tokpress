@@ -57,6 +57,16 @@ respect_cache_control = true
 # from provider-reported usage; `--apply` writes it here.
 chars_per_token = 4
 
+[estimate.profiles]
+# Optional per-provider/model divisors, used by the proxy when measuring a
+# request and when applying the never-grow/pruning safety checks. Precedence is
+# exact `provider/model` > `provider/*` > `*/model` > `chars_per_token`.
+# Keys are lower-cased; model ids may contain `/` (e.g. OpenRouter names).
+# `tokpress calibrate --by-profile --apply` fills these in from real usage.
+# openai/gpt-4o = 4
+# anthropic/* = 3
+# */gemini-2.5-pro = 4
+
 [stats]
 # Record measurements in the local JSONL store. CLI --record/--no-record and
 # TOKPRESS_RECORD_STATS override this.

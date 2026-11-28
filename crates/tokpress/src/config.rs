@@ -10,6 +10,7 @@
 //! Unknown tables and keys are rejected so typos fail loudly instead of being
 //! silently ignored.
 
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -33,17 +34,28 @@ pub struct Config {
 }
 
 /// Token-estimator settings.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EstimateConfig {
     /// ASCII characters per estimated token (default: 4, range 1–16).
     pub chars_per_token: usize,
+    /// Per-provider/model divisor overrides, keyed by `provider/model`,
+    /// `provider/*` or `*/model` (all lower-case).
+    pub profiles: BTreeMap<String, usize>,
 }
 
 impl Default for EstimateConfig {
     fn default() -> Self {
         Self {
             chars_per_token: tokens::DEFAULT_CHARS_PER_TOKEN,
+            profiles: BTreeMap::new(),
         }
+    }
+}
+
+impl EstimateConfig {
+    /// Divisor for one request, using the most specific profile.
+    pub fn divisor_for(&self, provider: Option<&str>, model: Option<&str>) -> usize {
+        tokens::resolve_profile_divisor(&self.profiles, self.chars_per_token, provider, model)
     }
 }
 
@@ -164,6 +176,7 @@ pub fn parse(text: &str) -> Result<Config, String> {
                     | "serve.cache"
                     | "serve.routes"
                     | "estimate"
+                    | "estimate.profiles"
                     | "stats"
             ) {
                 return Err(format!("line {line_number}: unknown table `[{name}]`"));
@@ -317,6 +330,19 @@ fn apply(
             let value = usize_value(raw, line)?;
             config.estimate.chars_per_token = tokens::validate_chars_per_token(value)
                 .map_err(|error| format!("line {line}: estimate.chars_per_token {error}"))?;
+        }
+
+        ("estimate.profiles", key) => {
+            let (provider, model) =
+                tokens::parse_profile_key(key).map_err(|error| format!("line {line}: {error}"))?;
+            let value = usize_value(raw, line)?;
+            let value = tokens::validate_chars_per_token(value).map_err(|error| {
+                format!("line {line}: estimate.profiles.{provider}/{model} {error}")
+            })?;
+            config
+                .estimate
+                .profiles
+                .insert(format!("{provider}/{model}"), value);
         }
 
         ("stats", "record") => config.stats.record = Some(bool_value(raw, line)?),
@@ -521,6 +547,189 @@ pub fn apply_chars_per_token(text: &str, value: usize) -> String {
         "[estimate]{newline}chars_per_token = {value}{newline}"
     ));
     output
+}
+
+/// Return `text` with the given `[estimate.profiles]` entries set.
+///
+/// This is the byte-preserving edit used by `tokpress calibrate --by-profile
+/// --apply`: comments, other tables, key order and CRLF line endings are kept.
+/// Existing keys are replaced in place and missing keys are added to the
+/// section (or a new section is appended). An empty map leaves the text
+/// untouched.
+pub fn apply_profile_divisors(text: &str, profiles: &BTreeMap<String, usize>) -> String {
+    if profiles.is_empty() {
+        return text.to_string();
+    }
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines: Vec<String> = text.split_inclusive('\n').map(str::to_string).collect();
+    let mut section = String::new();
+    let mut header_index = None;
+    let mut last_key_index = None;
+    let mut replaced = BTreeMap::new();
+
+    for (index, line) in lines.iter_mut().enumerate() {
+        let content = line.trim_end_matches(['\r', '\n']).to_string();
+        let header_text = content.split('#').next().unwrap_or(&content).trim();
+        if let Some(rest) = header_text.strip_prefix('[') {
+            if let Some(name) = rest.strip_suffix(']') {
+                section = name.trim().to_string();
+                if section == "estimate.profiles" && header_index.is_none() {
+                    header_index = Some(index);
+                    last_key_index = Some(index);
+                }
+            }
+            continue;
+        }
+        if section != "estimate.profiles" {
+            continue;
+        }
+        let Some(equals) = content.find('=') else {
+            continue;
+        };
+        let key = &content[..equals];
+        let Ok((provider, model)) = tokens::parse_profile_key(key.trim()) else {
+            continue;
+        };
+        let canonical = format!("{provider}/{model}");
+        let Some(value) = profiles.get(&canonical) else {
+            continue;
+        };
+        let value = tokens::sanitize_chars_per_token(*value);
+        let leading = &key[..key.len() - key.trim_start().len()];
+        let after = &content[equals + 1..];
+        let comment = after.find('#').map(|position| {
+            let spacing_start = after[..position].trim_end().len();
+            after[spacing_start..].trim_end()
+        });
+        let ending = &line[content.len()..];
+        let mut replacement = format!("{leading}{} = {value}", key.trim());
+        if let Some(comment) = comment {
+            if !comment.starts_with([' ', '\t']) {
+                replacement.push(' ');
+            }
+            replacement.push_str(comment);
+        }
+        replacement.push_str(ending);
+        *line = replacement;
+        replaced.insert(canonical, value);
+        last_key_index = Some(index);
+    }
+
+    let missing: Vec<(String, usize)> = profiles
+        .iter()
+        .filter(|(key, _)| !replaced.contains_key(*key))
+        .map(|(key, value)| (key.clone(), tokens::sanitize_chars_per_token(*value)))
+        .collect();
+    if missing.is_empty() {
+        return lines.concat();
+    }
+
+    if let (Some(_), Some(index)) = (header_index, last_key_index) {
+        if !lines[index].ends_with('\n') {
+            lines[index].push_str(newline);
+        }
+        let additions: Vec<String> = missing
+            .iter()
+            .map(|(key, value)| format!("{key} = {value}{newline}"))
+            .collect();
+        for (offset, addition) in additions.into_iter().enumerate() {
+            lines.insert(index + 1 + offset, addition);
+        }
+        return lines.concat();
+    }
+
+    let mut output = lines.concat();
+    if !output.is_empty() && !output.ends_with('\n') {
+        output.push_str(newline);
+    }
+    if !output.is_empty() {
+        output.push_str(newline);
+    }
+    output.push_str(&format!("[estimate.profiles]{newline}"));
+    for (key, value) in missing {
+        output.push_str(&format!("{key} = {value}{newline}"));
+    }
+    output
+}
+
+/// Write `[estimate.profiles]` entries into the config at `path`.
+///
+/// Returns `Ok(true)` when the file changed and `Ok(false)` when it already
+/// held every requested value. The existing file is only replaced after the
+/// new text parses, so a malformed edit can never clobber a user's config.
+pub fn write_profile_divisors(
+    path: &Path,
+    profiles: &BTreeMap<String, usize>,
+) -> Result<bool, String> {
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+
+    let original = match fs::read_to_string(path) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            return Err(format!("cannot read config {}: {error}", path.display()));
+        }
+    };
+    let text = apply_profile_divisors(original.as_deref().unwrap_or(""), profiles);
+    let parsed = parse(&text).map_err(|error| {
+        format!(
+            "refusing to write invalid config {}: {error}",
+            path.display()
+        )
+    })?;
+    for (key, value) in profiles {
+        if parsed.estimate.profiles.get(key) != Some(value) {
+            return Err(format!(
+                "refusing to write invalid config {}: profile `{key}` did not round-trip",
+                path.display()
+            ));
+        }
+    }
+    if original.as_deref() == Some(text.as_str()) {
+        return Ok(false);
+    }
+
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+        }
+    }
+
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("config.toml");
+    let temp = path.with_file_name(format!(
+        ".{file_name}.tmp-{}-{}",
+        std::process::id(),
+        NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+    ));
+    if let Err(error) = fs::write(&temp, text.as_bytes()) {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("cannot write {}: {error}", temp.display()));
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(path)
+            .map(|metadata| metadata.permissions().mode() & 0o777)
+            .unwrap_or(0o600);
+        if let Err(error) = fs::set_permissions(&temp, fs::Permissions::from_mode(mode)) {
+            let _ = fs::remove_file(&temp);
+            return Err(format!(
+                "cannot set permissions on {}: {error}",
+                temp.display()
+            ));
+        }
+    }
+
+    if let Err(error) = fs::rename(&temp, path) {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("cannot replace {}: {error}", path.display()));
+    }
+    Ok(true)
 }
 
 /// Write `[estimate] chars_per_token` into the config at `path`.
@@ -896,6 +1105,172 @@ kind = \"log\"   # keep this
         assert_eq!(
             parse(&fs::read_to_string(&nested).unwrap()).unwrap(),
             Config::default()
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn estimate_profiles_parse_validate_and_resolve() {
+        let config = parse(
+            r#"
+[estimate]
+chars_per_token = 4
+
+[estimate.profiles]
+openai/gpt-4o = 5
+OpenAI/* = 6
+*/claude-3.5-sonnet = 7
+openrouter/anthropic/claude-3 = 8
+"#,
+        )
+        .unwrap();
+        assert_eq!(config.estimate.profiles.get("openai/gpt-4o"), Some(&5));
+        assert_eq!(config.estimate.profiles.get("openai/*"), Some(&6));
+        assert_eq!(
+            config.estimate.profiles.get("*/claude-3.5-sonnet"),
+            Some(&7)
+        );
+        assert_eq!(
+            config
+                .estimate
+                .profiles
+                .get("openrouter/anthropic/claude-3"),
+            Some(&8)
+        );
+        assert_eq!(
+            config.estimate.divisor_for(Some("openai"), Some("gpt-4o")),
+            5
+        );
+        assert_eq!(
+            config
+                .estimate
+                .divisor_for(Some("openai"), Some("gpt-4o-mini")),
+            6
+        );
+        assert_eq!(
+            config
+                .estimate
+                .divisor_for(Some("anthropic"), Some("claude-3.5-sonnet")),
+            7
+        );
+        assert_eq!(
+            config
+                .estimate
+                .divisor_for(Some("openrouter"), Some("anthropic/claude-3")),
+            8
+        );
+        assert_eq!(config.estimate.divisor_for(Some("gemini"), None), 4);
+
+        for bad_key in ["openai", "openai/", "/gpt-4o", "*/*", "bad key/x"] {
+            assert!(
+                parse(&format!("[estimate.profiles]\n{bad_key} = 4\n")).is_err(),
+                "{bad_key}"
+            );
+        }
+        for bad_value in ["0", "17", "-1", "x"] {
+            assert!(
+                parse(&format!(
+                    "[estimate.profiles]\nopenai/gpt-4o = {bad_value}\n"
+                ))
+                .is_err(),
+                "{bad_value}"
+            );
+        }
+    }
+
+    #[test]
+    fn apply_profile_divisors_appends_a_section_and_is_idempotent() {
+        let mut profiles = BTreeMap::new();
+        profiles.insert("openai/gpt-4o".to_string(), 5);
+        profiles.insert("anthropic/*".to_string(), 6);
+
+        assert_eq!(apply_profile_divisors("", &BTreeMap::new()), "");
+        let appended = apply_profile_divisors("", &profiles);
+        assert_eq!(
+            appended,
+            "[estimate.profiles]\nanthropic/* = 6\nopenai/gpt-4o = 5\n"
+        );
+        assert_eq!(apply_profile_divisors(&appended, &profiles), appended);
+        assert_eq!(
+            parse(&appended).unwrap().estimate.profiles,
+            profiles.clone()
+        );
+
+        let with_table = apply_profile_divisors(
+            "[trim]\nkind = \"auto\"\n\n[estimate]\nchars_per_token = 4\n",
+            &profiles,
+        );
+        assert!(with_table.contains("[estimate]\nchars_per_token = 4"));
+        assert!(with_table.contains("[estimate.profiles]\nanthropic/* = 6"));
+        assert_eq!(parse(&with_table).unwrap().estimate.chars_per_token, 4);
+    }
+
+    #[test]
+    fn apply_profile_divisors_replaces_in_place_and_keeps_comments_and_crlf() {
+        let mut profiles = BTreeMap::new();
+        profiles.insert("openai/gpt-4o".to_string(), 3);
+        profiles.insert("openai/gpt-4o-mini".to_string(), 5);
+
+        let original = "\
+# my settings\r
+[estimate]\r
+chars_per_token = 4\r
+\r
+[estimate.profiles]\r
+  openai/gpt-4o = 4  # calibrated\r
+# keep this comment\r
+openai/* = 6\r
+";
+        let updated = apply_profile_divisors(original, &profiles);
+        assert!(updated.contains("  openai/gpt-4o = 3  # calibrated\r\n"));
+        assert!(updated.contains("openai/gpt-4o-mini = 5\r\n"));
+        assert!(updated.contains("# keep this comment\r\n"));
+        assert!(updated.contains("openai/* = 6\r\n"));
+        assert_eq!(apply_profile_divisors(&updated, &profiles), updated);
+        let parsed = parse(&updated).unwrap();
+        assert_eq!(parsed.estimate.profiles.get("openai/gpt-4o"), Some(&3));
+        assert_eq!(parsed.estimate.profiles.get("openai/gpt-4o-mini"), Some(&5));
+        assert_eq!(parsed.estimate.profiles.get("openai/*"), Some(&6));
+    }
+
+    #[test]
+    fn write_profile_divisors_is_atomic_and_refuses_to_break_a_config() {
+        let dir = std::env::temp_dir().join(format!(
+            "tokpress-profile-write-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(&path, "# keep\n[trim]\nkind = \"log\"\n").unwrap();
+        let mut profiles = BTreeMap::new();
+        profiles.insert("openai/gpt-4o".to_string(), 3);
+
+        assert!(write_profile_divisors(&path, &profiles).unwrap());
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("# keep\n[trim]\nkind = \"log\"\n"));
+        assert!(text.contains("[estimate.profiles]\nopenai/gpt-4o = 3\n"));
+        assert!(!write_profile_divisors(&path, &profiles).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+
+        let broken = dir.join("broken.toml");
+        fs::write(&broken, "[estimate\nchars_per_token = 4\n").unwrap();
+        let before = fs::read_to_string(&broken).unwrap();
+        assert!(write_profile_divisors(&broken, &profiles).is_err());
+        assert_eq!(fs::read_to_string(&broken).unwrap(), before);
+
+        let nested = dir.join("a").join("b").join("config.toml");
+        assert!(write_profile_divisors(&nested, &profiles).unwrap());
+        assert_eq!(
+            parse(&fs::read_to_string(&nested).unwrap())
+                .unwrap()
+                .estimate
+                .profiles,
+            profiles
         );
 
         let _ = fs::remove_dir_all(&dir);

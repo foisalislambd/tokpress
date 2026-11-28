@@ -453,8 +453,12 @@ token savings, so no new savings are claimed for it.
 Token estimates use a documented heuristic: one token per `chars_per_token` ASCII characters
 (default 4, range 1–16) plus one token per non-ASCII code point. Set the divisor with
 `--chars-per-token <n>`, env `TOKPRESS_CHARS_PER_TOKEN`, or `[estimate] chars_per_token`; it also
-drives the never-grow safety checks. `tokpress calibrate` can suggest a better value from the
-provider's own usage counts (see below). An exact tokenizer may be added later.
+drives the never-grow safety checks. Different providers and models tokenize differently, so the
+proxy can also use per-provider/model overrides from `[estimate.profiles]`
+(`provider/model`, `provider/*` or `*/model`; exact beats provider-wide, then model-wide, then the
+global divisor). `tokpress calibrate` suggests a global value and
+`tokpress calibrate --by-profile` suggests one per profile from the provider's own usage counts
+(see below). An exact tokenizer may be added later.
 
 ## Measuring savings
 
@@ -521,9 +525,11 @@ calibration: estimate 100 vs actual input 150 tokens (1.50x actual/estimate)
 The `usage` object in `--json` reports has the same totals per group (`requests`, `input_tokens`,
 `output_tokens`, `cached_input_tokens`, `estimated_input_tokens`,
 `actual_to_estimate_ratio` and `suggested_chars_per_token`), while `trim` entries always report
-zero usage. This is a calibration signal, not a replacement for the estimator: provider input
-counts include protocol overhead, tool definitions and system text, so a ratio above 1.0 is
-normal.
+zero usage. Proxy entries also carry short, lower-cased `provider` and `model` labels derived from
+the matched route and the request's `model` field (never from prompts or headers), and `--json`
+adds a `by_profile` array with the same totals per `provider/model`. This is a calibration signal,
+not a replacement for the estimator: provider input counts include protocol overhead, tool
+definitions and system text, so a ratio above 1.0 is normal.
 
 ### Calibrating the estimator
 
@@ -535,6 +541,11 @@ tokpress calibrate
 tokpress calibrate --json
 tokpress calibrate --since 7d
 tokpress calibrate --apply
+
+# One suggestion per provider/model, optionally written to [estimate.profiles].
+tokpress calibrate --by-profile
+tokpress calibrate --by-profile --json
+tokpress calibrate --by-profile --apply
 ```
 
 The text report shows the provider totals, the current divisor and the suggestion. `--apply`
@@ -546,6 +557,22 @@ Without provider usage the command exits 1 with a clear message (JSON reports
 `"suggested_chars_per_token": null`). The suggestion is a heuristic: it uses recorded estimates,
 not an exact tokenizer.
 
+`--by-profile` groups the same usage by `provider/model` and suggests a divisor for each. With
+`--apply` it writes `[estimate.profiles]` entries instead of the global key, using the same
+byte-preserving, idempotent edit and refusing to write an invalid config:
+
+```toml
+[estimate.profiles]
+openai/gpt-4o = 4
+anthropic/* = 3
+```
+
+Keys are lower-cased. `provider/model` is exact, `provider/*` applies to every model of a
+provider, and `*/model` applies to that model at any provider. The proxy resolves them in that
+order (exact, provider-wide, model-wide, global) for measurement, never-grow checks and
+pruning/dedup decisions, and records the divisor it used with each entry. Profiles with no
+provider-reported usage are not invented; the command reports only what the store measured.
+
 `stats --source trim|proxy`, `--kind <kind>` and `--since <duration>` filter entries before
 aggregation; a kind is an exact compressor kind (`cargo`, `test`, `search`, `install`, `diff`, `json`,
 `stacktrace`, `log`, `auto`) or request route (`/v1/chat/completions`, `/v1/responses`,
@@ -556,9 +583,10 @@ JSON and CSV reports, and are echoed in JSON under `filters` alongside `filtered
 lines remain counted separately under `skipped_lines`.
 
 `--csv` prints one row per matching entry with columns
-`timestamp,source,kind,before_tokens,after_tokens,before_bytes,after_bytes,tool_outputs,pruned_results,deduped_reads,usage_input_tokens,usage_output_tokens,usage_cached_input_tokens`
+`timestamp,source,kind,before_tokens,after_tokens,before_bytes,after_bytes,tool_outputs,pruned_results,deduped_reads,usage_input_tokens,usage_output_tokens,usage_cached_input_tokens,provider,model`
 (timestamp is Unix seconds; kinds containing commas or quotes are CSV-escaped; the three usage
-columns are empty when the provider reported none). `--export <path>` writes the same CSV to a file
+columns are empty when the provider reported none, and the two profile columns are empty for
+`trim` entries and older records). `--export <path>` writes the same CSV to a file
 created with mode `0600` on Unix. Neither contains bodies, prompts, headers or credentials.
 `--json`, `--csv` and `--export` are mutually exclusive; `--path` still wins and prints only the
 store path.
@@ -588,6 +616,10 @@ protect_prefix_messages = 2
 
 [estimate]
 chars_per_token = 4
+
+[estimate.profiles]
+openai/gpt-4o = 4
+anthropic/* = 3
 
 [stats]
 record = true

@@ -23,6 +23,7 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 - [x] M11 Deep audit and production readiness: fix any design/security/reliability issue, e2e test script, CI, README "Quick start for beginners" documenting every setup method with the easiest first, production-readiness checklist
 - [x] M13 Provider-reported usage accounting and estimator calibration for `stats` (OpenAI chat/Responses, Anthropic messages, streaming usage events; responses forwarded byte-identically)
 - [x] M14 Configurable estimator divisor + `tokpress calibrate` (CLI/env/config `chars_per_token`, weighted suggestion from provider usage, byte-preserving `--apply`)
+- [x] M15 Per-provider/model estimator profiles (`calibrate --by-profile`, `[estimate.profiles]`, proxy resolution and `stats` by-profile totals)
 
 ## Upcoming milestones (M7–M11)
 
@@ -324,6 +325,36 @@ Acceptance (all met):
   calibrate text/JSON/apply/idempotency/no-usage, proxy recording, secret-free output, and prove
   cargo errors, failing tests and `file:line` locations still survive at every divisor.
 
+### M15 — Per-provider/model estimator profiles
+
+Follow-up to M14's single global divisor: providers and models tokenize differently, so the
+recorded usage signal should be usable per profile instead of only globally.
+
+Acceptance (all met):
+
+- Proxy measurements carry optional, lower-cased `provider` and `model` labels. The provider comes
+  from the matched path/host route or the endpoint shape; the model comes from the request JSON
+  `model` field. Labels are sanitised and length-capped, never taken from prompts, headers or
+  credentials. Trim entries and pre-M15 records simply have no profile. The JSONL store stays
+  schema version 1, and CSV exports gain trailing `provider,model` columns (empty when absent).
+- `stats` text and JSON expose `by_profile` totals (`provider/model`, request counts, token/byte
+  savings and provider-usage calibration with `suggested_chars_per_token`), without changing the
+  existing totals or `by_kind` groups.
+- `[estimate.profiles]` accepts `provider/model` (exact), `provider/*` (provider-wide) and
+  `*/model` (model-wide) keys with divisors 1–16. Resolution is exact > provider-wide >
+  model-wide > global `chars_per_token`, and the resolved divisor is used for proxy measurement,
+  layer-1 never-grow checks and layer-2 prune/dedup decisions.
+- `tokpress calibrate --by-profile` reports one suggestion per profile from provider usage;
+  `--json` exposes the same array. `--apply` writes `[estimate.profiles]` with the same
+  byte-preserving, validated, idempotent edit as the global key (comments, other tables and CRLF
+  kept; malformed configs never overwritten). Profiles without usage are not invented; without
+  any provider usage the command exits 1 (JSON has an empty `profiles` array).
+- Tests cover label sanitising, profile-key validation, config precedence, JSONL round-trip and
+  old lines, stats text/JSON/CSV grouping, calibrate text/JSON/apply/idempotency/no-usage, and a
+  loopback proxy proving provider/model recording plus exact/provider-wide divisor use while fake
+  keys and bodies stay out of the store and logs. Existing cargo error/failing-test diagnostics
+  still survive compression at every divisor.
+
 ## Owner review follow-ups (requested 2026-11-26, completed 2026-11-27)
 - [x] Auto-detection validates JSON before selecting JSON, keeps cargo/test output with embedded
   snapshot diffs on the cargo compressor, and only auto-selects diff for input that starts as a
@@ -347,6 +378,29 @@ Acceptance (all met):
   Entries retain their recorded Unix timestamp; exports contain only labels, sizes and counts.
 
 ## Log
+- 2026-11-28: **M15 per-provider/model estimator profiles.** M14 calibrated one global divisor;
+  M15 lets the proxy and `calibrate` learn per-profile values without shipping tokenizer data.
+  Proxy entries now carry optional lower-cased `provider` and `model` labels derived from the
+  matched route/host or endpoint shape and the request's `model` field, sanitised to a safe
+  character set and length-capped; prompts, headers, bodies and credentials are never stored.
+  The JSONL schema stays version 1 (old lines read without a profile) and CSV exports append
+  `provider,model` columns. `stats` text gains a `by profile:` section and `--json` gains a
+  `by_profile` array with the same totals plus provider-usage calibration and
+  `suggested_chars_per_token`. New `[estimate.profiles]` keys (`provider/model`, `provider/*`,
+  `*/model`, divisors 1–16) resolve exact > provider-wide > model-wide > global, and the resolved
+  divisor drives measurement, never-grow checks and prune/dedup. `tokpress calibrate
+  --by-profile [--json] [--apply]` reports one suggestion per profile; `--apply` writes
+  `[estimate.profiles]` with the same byte-preserving, validated, idempotent edit as the global
+  key (comments, other tables and CRLF kept, malformed configs untouched). Without usage it exits
+  1 and JSON has an empty `profiles` array. While stabilising the new loopback tests, the existing
+  `Proxy::shutdown` race was fixed: it now waits for in-flight handlers, so stats lines and log
+  output are complete when a test (or caller) finishes. Measured corpus is unchanged because no
+  compressor changed: **6,944 → 4,546 estimated tokens (−34.5%)** and
+  **27,612 → 18,143 bytes (−34.3%)**. Suite now has **438 tests** (315 unit, 2 benchmark, 38 CLI,
+  20 packaging, 26 proxy, 11 release, 8 setup, 1 smoke, 5 transparent, 11 wrap, 1 doctest).
+  `cargo fmt --all --check`, `cargo build --workspace`, `cargo test --workspace`, clippy with
+  `-D warnings` and `sh scripts/test-all.sh` are green; fixtures and tests use fake data only and
+  no secrets appear in output or the store.
 - 2026-11-28: **M14 configurable estimator divisor + `tokpress calibrate`.** The ASCII divisor is
   now a first-class setting (`--chars-per-token`, `TOKPRESS_CHARS_PER_TOKEN`, `[estimate]
   chars_per_token`, default 4, range 1–16) used by `trim`, `count`, `serve`, proxy measurement and
@@ -859,13 +913,13 @@ Acceptance (all met):
     `cargo clippy --workspace --all-targets -- -D warnings`.
 
 ## Next
-- All numbered milestones (M0–M14) and the requested layer-1 extensions (test runners, search
+- All numbered milestones (M0–M15) and the requested layer-1 extensions (test runners, search
   results, package installers, container logs, multi-language stack traces) are complete. Future
   work should be explicitly requested by the owner; do not start new unnumbered follow-up work
   on your own.
 - Candidates if the owner asks for more (in rough order of value): exact tokenizer support behind
-  the existing estimator, per-provider/model divisor profiles learned by `calibrate`, and an
-  optional Python SDK built on the HTTP API. None is started.
+  the existing estimator, and an optional Python SDK built on the HTTP API. Per-provider/model
+  divisor profiles landed in M15. None of the remaining candidates is started.
 - For a release, bump `VERSION.md`, the workspace crate version, the npm packages and
   `Formula/tokpress.rb` together, push to `main`, and let the workflow build the six targets,
   tag `vX.Y.Z`, attach archives/checksums, and publish npm/crates.io only when the optional

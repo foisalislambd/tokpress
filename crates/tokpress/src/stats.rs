@@ -108,6 +108,11 @@ pub struct StatsEntry {
     pub divisor: usize,
     /// Provider-reported usage, when the response exposed it.
     pub usage: Option<TokenUsage>,
+    /// Short provider label for proxy requests (for example `openrouter`).
+    /// Trim entries and old records have none.
+    pub provider: Option<String>,
+    /// Model label from the request's `model` field, lower-cased.
+    pub model: Option<String>,
 }
 
 impl StatsEntry {
@@ -133,7 +138,21 @@ impl StatsEntry {
             deduped_reads: 0,
             divisor: tokens::DEFAULT_CHARS_PER_TOKEN,
             usage: None,
+            provider: None,
+            model: None,
         }
+    }
+
+    /// Attach the provider and model labels used for profile grouping.
+    pub fn with_profile(mut self, provider: Option<&str>, model: Option<&str>) -> Self {
+        self.provider = provider.and_then(tokens::sanitize_profile_label);
+        self.model = model.and_then(tokens::sanitize_profile_label);
+        self
+    }
+
+    /// Grouping label (`provider/model` or `provider`) for this entry.
+    pub fn profile_label(&self) -> Option<String> {
+        tokens::profile_label(self.provider.as_deref(), self.model.as_deref())
     }
 
     /// Return a copy stamped with `ts` (Unix seconds) for storage.
@@ -176,13 +195,19 @@ impl StatsEntry {
                 "cached_input_tokens": usage.cached_input_tokens,
             });
         }
+        if let Some(provider) = &self.provider {
+            value["provider"] = json!(provider);
+        }
+        if let Some(model) = &self.model {
+            value["model"] = json!(model);
+        }
         value.to_string()
     }
 
     /// Stable CSV header for exports. Contains only sizes, labels and counts.
-    /// The three trailing usage columns are empty for entries whose provider
-    /// did not report usage.
-    pub const CSV_HEADER: &'static str = "timestamp,source,kind,before_tokens,after_tokens,before_bytes,after_bytes,tool_outputs,pruned_results,deduped_reads,usage_input_tokens,usage_output_tokens,usage_cached_input_tokens";
+    /// The three usage columns are empty when the provider reported no usage;
+    /// the two profile columns are empty for trim entries and old records.
+    pub const CSV_HEADER: &'static str = "timestamp,source,kind,before_tokens,after_tokens,before_bytes,after_bytes,tool_outputs,pruned_results,deduped_reads,usage_input_tokens,usage_output_tokens,usage_cached_input_tokens,provider,model";
 
     /// One CSV row for this entry.
     pub fn to_csv(&self) -> String {
@@ -208,6 +233,8 @@ impl StatsEntry {
             input,
             output,
             cached,
+            self.provider.as_deref().map(csv_field).unwrap_or_default(),
+            self.model.as_deref().map(csv_field).unwrap_or_default(),
         ]
         .join(",")
     }
@@ -447,6 +474,16 @@ pub struct KindTotals {
     pub totals: Totals,
 }
 
+/// Totals for one provider/model profile (proxy entries only).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileTotals {
+    /// `provider/model`, or `provider` when the request did not name a model.
+    pub profile: String,
+    pub provider: String,
+    pub model: Option<String>,
+    pub totals: Totals,
+}
+
 /// Aggregated store contents.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Summary {
@@ -455,6 +492,8 @@ pub struct Summary {
     pub proxy: Totals,
     /// Sorted by saved tokens (descending), then kind name.
     pub by_kind: Vec<KindTotals>,
+    /// Proxy entries grouped by provider/model, sorted by saved tokens.
+    pub by_profile: Vec<ProfileTotals>,
     /// Lines that could not be parsed (corrupt or from another version).
     pub skipped: usize,
 }
@@ -477,9 +516,28 @@ impl Summary {
                 },
             }),
         }
+        if let (Some(profile), Some(provider)) = (entry.profile_label(), entry.provider.clone()) {
+            match self
+                .by_profile
+                .iter_mut()
+                .find(|item| item.profile == profile)
+            {
+                Some(item) => item.totals.add(entry),
+                None => self.by_profile.push(ProfileTotals {
+                    profile,
+                    provider,
+                    model: entry.model.clone(),
+                    totals: {
+                        let mut totals = Totals::default();
+                        totals.add(entry);
+                        totals
+                    },
+                }),
+            }
+        }
     }
 
-    /// Sort kind groups once after reading.
+    /// Sort kind and profile groups once after reading.
     pub fn sorted(&mut self) {
         self.by_kind.sort_by(|left, right| {
             right
@@ -487,6 +545,13 @@ impl Summary {
                 .saved_tokens()
                 .cmp(&left.totals.saved_tokens())
                 .then_with(|| left.kind.cmp(&right.kind))
+        });
+        self.by_profile.sort_by(|left, right| {
+            right
+                .totals
+                .saved_tokens()
+                .cmp(&left.totals.saved_tokens())
+                .then_with(|| left.profile.cmp(&right.profile))
         });
     }
 
@@ -508,6 +573,17 @@ impl Summary {
                 value
             })
             .collect();
+        let profiles: Vec<Value> = self
+            .by_profile
+            .iter()
+            .map(|item| {
+                let mut value = totals_json(&item.totals);
+                value["profile"] = json!(item.profile.clone());
+                value["provider"] = json!(item.provider.clone());
+                value["model"] = json!(item.model.clone());
+                value
+            })
+            .collect();
         json!({
             "path": path.display().to_string(),
             "requests": self.totals.requests,
@@ -526,6 +602,7 @@ impl Summary {
             "trim": trim,
             "proxy": proxy,
             "by_kind": kinds,
+            "by_profile": profiles,
             "skipped_lines": self.skipped,
             "filtered_lines": filtered,
             "filters": json!({
@@ -599,6 +676,14 @@ fn parse_entry(value: &Value) -> Option<StatsEntry> {
             number(value, "divisor").unwrap_or(tokens::DEFAULT_CHARS_PER_TOKEN),
         ),
         usage: parse_usage(value.get("usage")),
+        provider: value
+            .get("provider")
+            .and_then(Value::as_str)
+            .and_then(tokens::sanitize_profile_label),
+        model: value
+            .get("model")
+            .and_then(Value::as_str)
+            .and_then(tokens::sanitize_profile_label),
     })
 }
 
@@ -788,7 +873,87 @@ mod tests {
         let mut with_usage =
             entry(Source::Proxy, "/v1/messages", 10, 5).with_usage(Some(TokenUsage::new(9, 4, 3)));
         with_usage.ts = 77;
-        assert!(with_usage.to_csv().ends_with("10,5,40,20,0,0,0,9,4,3"));
+        assert!(with_usage.to_csv().ends_with("10,5,40,20,0,0,0,9,4,3,,"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn provider_model_profiles_round_trip_and_group_usage() {
+        let dir = temp_dir();
+        let store = StatsStore::new(dir.join("stats.jsonl"));
+
+        for _ in 0..2 {
+            store
+                .record(
+                    &entry(Source::Proxy, "/v1/chat/completions", 200, 100)
+                        .with_divisor(4)
+                        .with_usage(Some(TokenUsage::new(150, 10, 0)))
+                        .with_profile(Some("OpenAI"), Some("GPT-4o")),
+                )
+                .unwrap();
+        }
+        store
+            .record(
+                &entry(Source::Proxy, "/v1/messages", 300, 100)
+                    .with_divisor(4)
+                    .with_usage(Some(TokenUsage::new(50, 5, 0)))
+                    .with_profile(Some("anthropic"), Some("claude-3.5-sonnet")),
+            )
+            .unwrap();
+        // A trim entry has no profile and must not create a group.
+        store
+            .record(&entry(Source::Trim, "cargo", 100, 40))
+            .unwrap();
+        // An old line without provider/model still reads.
+        store
+            .record(&entry(Source::Proxy, "/v1/chat/completions", 10, 10))
+            .unwrap();
+
+        let mut outcome = store.read().unwrap();
+        outcome.summary.sorted();
+        let summary = outcome.summary;
+        assert_eq!(summary.by_profile.len(), 2);
+        let openai = summary
+            .by_profile
+            .iter()
+            .find(|item| item.profile == "openai/gpt-4o")
+            .expect("openai profile");
+        assert_eq!(openai.provider, "openai");
+        assert_eq!(openai.model.as_deref(), Some("gpt-4o"));
+        assert_eq!(openai.totals.requests, 2);
+        assert_eq!(openai.totals.usage_input_tokens, 300);
+        assert_eq!(openai.totals.suggested_chars_per_token(), Some(3));
+
+        let anthropic = summary
+            .by_profile
+            .iter()
+            .find(|item| item.profile == "anthropic/claude-3.5-sonnet")
+            .expect("anthropic profile");
+        assert_eq!(anthropic.totals.suggested_chars_per_token(), Some(8));
+        assert!(summary
+            .by_profile
+            .iter()
+            .all(|item| item.profile != "cargo"));
+
+        let value: Value =
+            serde_json::from_str(&summary.to_json(Path::new("/tmp/stats.jsonl"))).unwrap();
+        assert_eq!(value["by_profile"].as_array().unwrap().len(), 2);
+        let profiles = value["by_profile"].as_array().unwrap();
+        let openai_json = profiles
+            .iter()
+            .find(|item| item["profile"] == "openai/gpt-4o")
+            .expect("openai JSON");
+        assert_eq!(openai_json["provider"], "openai");
+        assert_eq!(openai_json["model"], "gpt-4o");
+        assert_eq!(openai_json["usage"]["input_tokens"], 300);
+        assert_eq!(openai_json["usage"]["suggested_chars_per_token"], 3);
+
+        let csv = entry(Source::Proxy, "/v1/chat/completions", 10, 5)
+            .with_profile(Some("OpenAI"), Some("GPT-4o"))
+            .to_csv();
+        assert!(csv.ends_with(",openai,gpt-4o"), "{csv}");
+        assert!(!csv.contains("sk-"));
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1067,10 +1232,10 @@ mod tests {
         let row = entry.to_csv();
         assert_eq!(
             row,
-            "0,proxy,\"/v1/messages, \"\"batch\"\"\",100,40,400,160,2,0,0,,,"
+            "0,proxy,\"/v1/messages, \"\"batch\"\"\",100,40,400,160,2,0,0,,,,,"
         );
         assert!(row.starts_with("0,proxy,"));
-        assert_eq!(StatsEntry::CSV_HEADER.matches(',').count(), 12);
+        assert_eq!(StatsEntry::CSV_HEADER.matches(',').count(), 14);
         assert!(!row.contains("Authorization"));
         assert!(!row.contains("error[E0425]"));
     }

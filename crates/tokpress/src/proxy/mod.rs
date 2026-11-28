@@ -62,6 +62,19 @@ impl Route {
 /// prefix keep using the default `upstream` untouched. The query string is
 /// preserved.
 pub fn resolve_target<'a>(upstream: &'a str, routes: &'a [Route], url: &str) -> (&'a str, String) {
+    let (upstream, forwarded, _) = resolve_target_named(upstream, routes, url);
+    (upstream, forwarded)
+}
+
+/// Like [`resolve_target`], but also returns the matched route name.
+///
+/// The name is a short, secret-free provider label (for example `openrouter`);
+/// it is used for per-provider estimator profiles and stats grouping.
+pub fn resolve_target_named<'a>(
+    upstream: &'a str,
+    routes: &'a [Route],
+    url: &str,
+) -> (&'a str, String, Option<&'a str>) {
     let split = url.find(['?', '#']).unwrap_or(url.len());
     let (path, query) = url.split_at(split);
     let mut best: Option<(&'a str, &str, String)> = None;
@@ -91,8 +104,10 @@ pub fn resolve_target<'a>(upstream: &'a str, routes: &'a [Route], url: &str) -> 
         }
     }
     match best {
-        Some((route_upstream, _, rest)) => (route_upstream, format!("{rest}{query}")),
-        None => (upstream, url.to_string()),
+        Some((route_upstream, name, rest)) => {
+            (route_upstream, format!("{rest}{query}"), Some(name))
+        }
+        None => (upstream, url.to_string(), None),
     }
 }
 
@@ -126,11 +141,27 @@ pub fn resolve_host_target<'a>(
     host: &str,
     url: &str,
 ) -> Option<(&'a str, String)> {
+    resolve_host_target_named(host_routes, host, url)
+        .map(|(upstream, forwarded, _)| (upstream, forwarded))
+}
+
+/// Like [`resolve_host_target`], but also returns the matched host route name.
+pub fn resolve_host_target_named<'a>(
+    host_routes: &'a [Route],
+    host: &str,
+    url: &str,
+) -> Option<(&'a str, String, Option<&'a str>)> {
     let host = normalize_route_host(host)?;
     host_routes
         .iter()
         .find(|route| normalize_route_host(&route.name).as_deref() == Some(host.as_str()))
-        .map(|route| (route.upstream.as_str(), url.to_string()))
+        .map(|route| {
+            (
+                route.upstream.as_str(),
+                url.to_string(),
+                Some(route.name.as_str()),
+            )
+        })
 }
 
 fn normalize_route_host(raw: &str) -> Option<String> {
@@ -176,6 +207,9 @@ pub struct ProxyConfig {
     /// ASCII characters per estimated token used for compression safety checks
     /// and measurement (default: 4). See `tokpress calibrate`.
     pub chars_per_token: usize,
+    /// Per-provider/model divisor overrides (`provider/model`, `provider/*`,
+    /// `*/model`). The most specific match wins over `chars_per_token`.
+    pub profiles: std::collections::BTreeMap<String, usize>,
     /// Log a safe, secret-free measurement line per request.
     pub stats: bool,
     /// Optional cumulative-savings store. When set, every measured request is
@@ -198,6 +232,7 @@ impl Default for ProxyConfig {
             cache: CacheConfig::default(),
             max_body_bytes: 16 * 1024 * 1024,
             chars_per_token: crate::tokens::DEFAULT_CHARS_PER_TOKEN,
+            profiles: std::collections::BTreeMap::new(),
             stats: false,
             stats_store: None,
             logger: None,
@@ -212,6 +247,16 @@ impl ProxyConfig {
             upstream: upstream.into(),
             ..Self::default()
         }
+    }
+
+    /// Divisor for one request, using the most specific configured profile.
+    pub fn divisor_for(&self, provider: Option<&str>, model: Option<&str>) -> usize {
+        crate::tokens::resolve_profile_divisor(
+            &self.profiles,
+            self.chars_per_token,
+            provider,
+            model,
+        )
     }
 
     /// Emit one safe log line.
