@@ -1,0 +1,4 @@
+src/app.py:3: error: Name "config" is not defined  [name-defined]
+src/app.py:8: error: Argument 1 to "connect" has incompatible type "str"; expected "int"  [arg-type]
+src/server.py:5: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports
+Found 2 errors in 2 files (checked 2 source files)

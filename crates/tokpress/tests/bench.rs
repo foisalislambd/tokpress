@@ -72,6 +72,29 @@ const CASES: &[Case] = &[
         min_saved_permille: 600,
     },
     Case {
+        name: "tsc_output.txt",
+        text: include_str!("fixtures/tsc_output.txt"),
+        min_saved_permille: 150,
+    },
+    Case {
+        name: "ruff_output.txt",
+        text: include_str!("fixtures/ruff_output.txt"),
+        min_saved_permille: 150,
+    },
+    // ESLint's stylish and mypy's default formats have no source excerpt, so
+    // this compressor cannot shrink them; they are here to prove detection and
+    // byte-identical pass-through, not to inflate the total.
+    Case {
+        name: "eslint_output.txt",
+        text: include_str!("fixtures/eslint_output.txt"),
+        min_saved_permille: 0,
+    },
+    Case {
+        name: "mypy_output.txt",
+        text: include_str!("fixtures/mypy_output.txt"),
+        min_saved_permille: 0,
+    },
+    Case {
         name: "git_diff.txt",
         text: include_str!("fixtures/git_diff.txt"),
         min_saved_permille: 100,
@@ -371,6 +394,43 @@ fn fixture_corpus_keeps_diagnostics_and_key_data() {
     assert!(ansi.text.contains("ERROR failed to bind 127.0.0.1:8080"));
     assert!(ansi.text.contains("fatal: aborting"));
     assert!(!ansi.text.contains('\u{1b}'));
+
+    let tsc = compress::compress(include_str!("fixtures/tsc_output.txt"), &options);
+    assert_eq!(tsc.kind, compress::Kind::Diagnostics);
+    assert!(tsc.text.contains(
+        "src/app.ts:12:7 - error TS2322: Type 'string' is not assignable to type 'number'."
+    ));
+    assert!(tsc.text.contains(
+        "src/server.ts:14:11 - error TS7006: Parameter 'req' implicitly has an 'any' type."
+    ));
+    assert!(tsc.text.contains("Found 4 errors in 2 files."));
+    assert!(!tsc.text.contains("const port: number = process.env.PORT;"));
+
+    let ruff = compress::compress(include_str!("fixtures/ruff_output.txt"), &options);
+    assert_eq!(ruff.kind, compress::Kind::Diagnostics);
+    assert!(ruff
+        .text
+        .contains("src/app.py:1:8: F401 [*] `os` imported but unused"));
+    assert!(ruff.text.contains(
+        "src/server.py:18:9: B008 Do not perform function call `open` in argument defaults"
+    ));
+    assert!(ruff.text.contains("Found 4 errors."));
+    assert!(ruff.text.contains("  = help: Remove unused import: `os`"));
+    assert!(!ruff.text.contains("import os"));
+
+    let eslint = compress::compress(include_str!("fixtures/eslint_output.txt"), &options);
+    assert_eq!(eslint.kind, compress::Kind::Diagnostics);
+    assert!(eslint.text.contains("'fetchUser' is not defined"));
+    assert!(eslint.text.contains("✖ 4 problems (3 errors, 1 warning)"));
+
+    let mypy = compress::compress(include_str!("fixtures/mypy_output.txt"), &options);
+    assert_eq!(mypy.kind, compress::Kind::Diagnostics);
+    assert!(mypy
+        .text
+        .contains("src/app.py:8: error: Argument 1 to \"connect\" has incompatible type"));
+    assert!(mypy
+        .text
+        .contains("Found 2 errors in 2 files (checked 2 source files)"));
 
     let json = compress::compress(include_str!("fixtures/pretty.json"), &options);
     assert!(json

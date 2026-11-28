@@ -30,6 +30,10 @@ const NPM_INSTALL: &str = include_str!("fixtures/npm_install_output.txt");
 const PIP_INSTALL: &str = include_str!("fixtures/pip_install_output.txt");
 const DOCKER_BUILD: &str = include_str!("fixtures/docker_build_output.txt");
 const DOCKER_PULL: &str = include_str!("fixtures/docker_pull_output.txt");
+const TSC: &str = include_str!("fixtures/tsc_output.txt");
+const RUFF: &str = include_str!("fixtures/ruff_output.txt");
+const ESLINT: &str = include_str!("fixtures/eslint_output.txt");
+const MYPY: &str = include_str!("fixtures/mypy_output.txt");
 
 fn run(args: &[&str], input: &[u8]) -> Output {
     run_with(args, input, &[])
@@ -559,6 +563,87 @@ fn container_kind_can_be_forced_and_unknown_text_passes_through() {
 
     // An application log that mentions Docker is not container build output.
     let app = b"INFO docker socket connected\nINFO serving\n";
+    let log = run(&["trim"], app);
+    assert!(log.status.success());
+    assert_eq!(log.stdout, app);
+}
+
+#[test]
+fn diagnostics_are_compressed_and_keep_errors_locations_and_summaries() {
+    let tsc = run(&["trim", "--stats"], TSC.as_bytes());
+    assert!(tsc.status.success());
+    let text = stdout(&tsc);
+    assert!(
+        stderr(&tsc).contains("kind=diagnostics"),
+        "{}",
+        stderr(&tsc)
+    );
+    assert!(text.contains("diagnostic context line(s) omitted"));
+    assert!(text.contains(
+        "src/app.ts:12:7 - error TS2322: Type 'string' is not assignable to type 'number'."
+    ));
+    assert!(text.contains(
+        "src/server.ts:14:11 - error TS7006: Parameter 'req' implicitly has an 'any' type."
+    ));
+    assert!(text.contains("Found 4 errors in 2 files."));
+    assert!(!text.contains("const port: number = process.env.PORT;"));
+    assert!(text.len() < TSC.len(), "output must be smaller");
+
+    let ruff = run(&["trim", "--stats"], RUFF.as_bytes());
+    assert!(ruff.status.success());
+    let text = stdout(&ruff);
+    assert!(
+        stderr(&ruff).contains("kind=diagnostics"),
+        "{}",
+        stderr(&ruff)
+    );
+    assert!(text.contains("src/app.py:1:8: F401 [*] `os` imported but unused"));
+    assert!(text.contains(
+        "src/server.py:18:9: B008 Do not perform function call `open` in argument defaults"
+    ));
+    assert!(text.contains("  = help: Remove unused import: `os`"));
+    assert!(text.contains("Found 4 errors."));
+    assert!(!text.contains("import os"));
+    assert!(text.len() < RUFF.len(), "output must be smaller");
+
+    for (name, fixture) in [("eslint", ESLINT), ("mypy", MYPY)] {
+        let out = run(&["trim", "--stats"], fixture.as_bytes());
+        assert!(out.status.success(), "{name}");
+        assert!(
+            stderr(&out).contains("kind=diagnostics"),
+            "{name}: {}",
+            stderr(&out)
+        );
+        assert_eq!(stdout(&out), fixture, "{name} must pass through unchanged");
+    }
+}
+
+#[test]
+fn diagnostics_kind_can_be_forced_and_opt_out_keeps_excerpts() {
+    let forced = run(&["trim", "--kind", "diagnostics"], TSC.as_bytes());
+    assert!(forced.status.success());
+    let text = stdout(&forced);
+    assert!(text.contains("error TS2322"));
+    assert!(!text.contains("const port: number = process.env.PORT;"));
+
+    let kept = run(
+        &[
+            "trim",
+            "--kind",
+            "diagnostics",
+            "--no-drop-diagnostic-context",
+        ],
+        TSC.as_bytes(),
+    );
+    assert!(kept.status.success());
+    assert_eq!(stdout(&kept), TSC);
+
+    let unknown = run(&["trim", "--kind", "diagnostics"], b"just a plain line\n");
+    assert!(unknown.status.success());
+    assert_eq!(stdout(&unknown), "just a plain line\n");
+
+    // A generic error log must not be reclassified or rewritten.
+    let app = b"INFO starting\nERROR database is down\nWARN retrying\n";
     let log = run(&["trim"], app);
     assert!(log.status.success());
     assert_eq!(log.stdout, app);

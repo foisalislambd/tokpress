@@ -8,7 +8,7 @@ included). You only change the base URL. It also works as a **CLI filter**
 (`cargo test 2>&1 | tokpress trim`).
 
 Layers:
-1. Tool output trimming (build/test logs, package-manager install logs, container build/pull logs, grep results, git diffs, stack traces, JSON, repeated lines, ANSI noise), keeping errors intact.
+1. Tool output trimming (build/test logs, package-manager install logs, container build/pull logs, TypeScript/ESLint/Ruff/mypy diagnostics, grep results, git diffs, stack traces, JSON, repeated lines, ANSI noise), keeping errors intact.
 2. Conversation pruning (old large tool results become short stubs; repeated file reads are deduplicated).
 3. Cache-friendly ordering (stable prompt prefixes stay byte-identical so provider prompt caching hits).
 4. Measurement (tokens before/after per request, `tokpress stats`).
@@ -336,13 +336,17 @@ steps. See [packaging/README.md](packaging/README.md#release-workflow).
 ```sh
 # Compress whatever a tool printed. Auto-detects cargo output, pytest / go test /
 # Jest reports, npm / pip / Yarn / pnpm install logs, Docker/BuildKit/Podman
-# build and image-transfer logs, grep/ripgrep results, diffs, JSON,
-# Rust/Python/Go/JVM/Node.js/.NET stack traces, and generic logs.
+# build and image-transfer logs, TypeScript / ESLint / Ruff / mypy diagnostics,
+# grep/ripgrep results, diffs, JSON, Rust/Python/Go/JVM/Node.js/.NET stack
+# traces, and generic logs.
 cargo test 2>&1 | tokpress trim
 pytest 2>&1 | tokpress trim --kind test
 npm install 2>&1 | tokpress trim
 pip install -r requirements.txt 2>&1 | tokpress trim --kind install
 docker build . 2>&1 | tokpress trim --kind container
+tsc --noEmit 2>&1 | tokpress trim
+ruff check . 2>&1 | tokpress trim
+npx eslint . 2>&1 | tokpress trim
 rg -n "fetch_user" src | tokpress trim
 git diff | tokpress trim --kind diff
 curl -s localhost:8080/api | tokpress trim --kind json
@@ -359,13 +363,14 @@ cargo test 2>&1 | tokpress trim --stats > test.txt
 cargo test 2>&1 | tokpress trim --no-drop-passing-tests
 git diff | tokpress trim --no-elide-diff-context
 tokpress trim --kind stacktrace --no-drop-std-frames < backtrace.txt
+tokpress trim --kind diagnostics --no-drop-diagnostic-context < tsc.txt
 tokpress trim --kind log --no-collapse-repeats < repeated.log
 ```
 
 By default, `trim` strips ANSI escapes, drops passing test lines (cargo, pytest, `go test`,
 Jest/Vitest), elides long unchanged diff context, drops library stack frames from Rust, Python,
-Go, JVM, Node.js and .NET traces (only when an application frame remains), and
-collapses consecutive repeated lines. Each lossy category has an independent opt-out flag shown
+Go, JVM, Node.js and .NET traces (only when an application frame remains), removes source
+excerpts from TypeScript/ESLint/Ruff/mypy diagnostics, and collapses consecutive repeated lines. Each lossy category has an independent opt-out flag shown
 above; error and diagnostic retention checks remain active in every configuration. Stack traces
 always keep the panic/exception header, every `Caused by:`/inner-exception message, every
 application frame with its `file:line` location, and a counted marker for removed library frames;
@@ -384,6 +389,11 @@ failed registry fetch with an HTTP 4xx/5xx status is retained as diagnostic cont
 build/pull logs keep every Dockerfile step, BuildKit command output, warning or compiler
 diagnostic, failing instruction and final image tag/digest; only layer meters, cache banners,
 internal loading, export-layer progress and intermediate IDs are counted and removed.
+TypeScript/ESLint/Ruff/mypy diagnostics keep every header, error/warning message, note, help
+line, `file:line:column` location and summary; only the repeated source excerpt (the numbered
+code line and its caret underline, or Ruff's gutter) is replaced by one counted marker.
+Detection requires a real tool header plus excerpt lines or a tool summary, so a generic
+application log that merely contains the word `error` is not reclassified.
 
 `trim` never makes output larger in estimated tokens or bytes: if compression cannot help (or
 the input is malformed, unknown, or not UTF-8), the original text is passed through unchanged.
@@ -630,7 +640,7 @@ provider-reported usage are not invented; the command reports only what the stor
 
 `stats --source trim|proxy`, `--kind <kind>` and `--since <duration>` filter entries before
 aggregation; a kind is an exact compressor kind (`cargo`, `test`, `search`, `install`, `diff`, `json`,
-`stacktrace`, `log`, `auto`) or request route (`/v1/chat/completions`, `/v1/responses`,
+`diagnostics`, `stacktrace`, `log`, `auto`) or request route (`/v1/chat/completions`, `/v1/responses`,
 `/v1/messages`). A duration is a
 non-negative number of seconds with an optional `s`/`m`/`h`/`d`/`w` suffix (`90s`, `2h`, `7d`),
 meaning "recorded at or after now minus that window". Filters can be combined, apply to the text,
@@ -818,7 +828,7 @@ tokpress serve --upstream https://api.anthropic.com --record --stats
 
 `cargo run --release --example bench` runs the default `trim` pipeline over the test fixtures and
 prints this table (run it to reproduce the numbers; nothing is estimated by hand). The corpus
-includes two inputs that layer 1 deliberately cannot shrink, so the total is not inflated:
+includes four inputs that layer 1 deliberately cannot shrink, so the total is not inflated:
 
 | Fixture | Detected kind | Tokens | Saved | Bytes | Saved |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -833,6 +843,10 @@ includes two inputs that layer 1 deliberately cannot shrink, so the total is not
 | `docker_build_output.txt` | container | 354 → 275 | 22.3% | 1413 → 1100 | 22.2% |
 | `docker_build_success.txt` | container | 456 → 253 | 44.5% | 1824 → 1009 | 44.7% |
 | `docker_pull_output.txt` | container | 248 → 54 | 78.2% | 991 → 214 | 78.4% |
+| `tsc_output.txt` | diagnostics | 136 → 93 | 31.6% | 541 → 372 | 31.2% |
+| `ruff_output.txt` | diagnostics | 162 → 119 | 26.5% | 646 → 474 | 26.6% |
+| `eslint_output.txt` | diagnostics (unchanged) | 96 → 96 | 0.0% | 381 → 381 | 0.0% |
+| `mypy_output.txt` | diagnostics (unchanged) | 80 → 80 | 0.0% | 317 → 317 | 0.0% |
 | `git_diff.txt` | diff | 365 → 309 | 15.3% | 1457 → 1234 | 15.3% |
 | `rust_backtrace.txt` | stacktrace | 200 → 100 | 50.0% | 799 → 400 | 49.9% |
 | `python_traceback.txt` | stacktrace | 173 → 78 | 54.9% | 691 → 311 | 55.0% |
@@ -845,7 +859,7 @@ includes two inputs that layer 1 deliberately cannot shrink, so the total is not
 | `pretty.json` | json | 59 → 44 | 25.4% | 233 → 175 | 24.9% |
 | `invalid.json` | log (unchanged) | 15 → 15 | 0.0% | 60 → 60 | 0.0% |
 | `repeated_file_read.txt` | log (unchanged) | 479 → 479 | 0.0% | 1913 → 1913 | 0.0% |
-| **Total** | | **6944 → 4546** | **34.5%** | **27612 → 18143** | **34.3%** |
+| **Total** | | **7418 → 4934** | **33.5%** | **29497 → 19687** | **33.3%** |
 
 Layer-2 pruning and repeated-read deduplication are measured separately in the M4 notes in
 [ROADMAP.md](ROADMAP.md); layer 3 intentionally claims no token savings, only byte-identical
@@ -905,12 +919,13 @@ docs, client usage, measured benchmark), M7 (one-command setup, doctor, uninstal
 M10 (optional transparent mode), M11 (deep audit and production readiness), M12
 (container build/pull/push logs), M13 (provider usage accounting), M14 (configurable divisor and
 `calibrate`), M15 (per-provider/model profiles), M16 (optional exact tokenizer command), M17
-(optional Python SDK), M18 (native Google Gemini API support) and M19 (Gemini layer-2
-pruning and read dedup) complete. Layer 1
+(optional Python SDK), M18 (native Google Gemini API support), M19 (Gemini layer-2
+pruning and read dedup) and M20 (TypeScript/ESLint/Ruff/mypy diagnostics) complete. Layer 1
 additionally handles pytest, `go test`,
 Jest/Vitest reports (the `test` compressor), grep/ripgrep result lists (the `search`
-compressor), npm/pip/Yarn/pnpm install logs (the `install` compressor) and
-Docker/BuildKit/Compose/Podman build and image-transfer logs (the `container` compressor),
+compressor), npm/pip/Yarn/pnpm install logs (the `install` compressor),
+Docker/BuildKit/Compose/Podman build and image-transfer logs (the `container` compressor)
+and TypeScript/ESLint/Ruff/mypy diagnostics (the `diagnostics` compressor),
 with the savings measured in the table above.
 
 License: Apache-2.0.

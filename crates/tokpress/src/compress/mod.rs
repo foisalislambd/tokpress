@@ -8,8 +8,9 @@
 //!    where they could be part of a string value).
 //! 2. A compressor is chosen: explicit [`Kind`] or auto-detection. Cargo,
 //!    other test runners (pytest, `go test`, Jest), grep/ripgrep result lists,
-//!    package-manager install logs, container build/pull logs and stack traces
-//!    from Rust, Python, Go, the JVM, Node.js and .NET are recognised.
+//!    package-manager install logs, container build/pull logs, TypeScript /
+//!    ESLint / Ruff / mypy diagnostics and stack traces from Rust, Python, Go,
+//!    the JVM, Node.js and .NET are recognised.
 //! 3. If the result is not smaller (by both estimated tokens and bytes) than
 //!    the input, the original text is returned unchanged. Compression must
 //!    never grow a request.
@@ -17,6 +18,7 @@
 mod ansi;
 mod cargo;
 mod container;
+mod diagnostics;
 mod diff;
 mod install;
 mod json;
@@ -52,6 +54,8 @@ pub enum Kind {
     Install,
     /// Container build, pull and push logs (Docker, BuildKit, Compose, Podman).
     Container,
+    /// TypeScript, ESLint, Ruff and mypy diagnostics.
+    Diagnostics,
     /// Anything else: generic log cleanup.
     Log,
 }
@@ -69,6 +73,7 @@ impl Kind {
             "search" => Some(Self::Search),
             "install" => Some(Self::Install),
             "container" => Some(Self::Container),
+            "diagnostics" => Some(Self::Diagnostics),
             "log" => Some(Self::Log),
             _ => None,
         }
@@ -86,6 +91,7 @@ impl Kind {
             Self::Search => "search",
             Self::Install => "install",
             Self::Container => "container",
+            Self::Diagnostics => "diagnostics",
             Self::Log => "log",
         }
     }
@@ -108,6 +114,8 @@ pub struct Options {
     pub elide_diff_context: bool,
     /// Omit standard-library stack frames (default: `true`).
     pub drop_std_frames: bool,
+    /// Omit source excerpts from compiler/linter diagnostics (default: `true`).
+    pub drop_diagnostic_context: bool,
     /// Collapse consecutive repeated lines with a count (default: `true`).
     pub collapse_repeats: bool,
     /// ASCII characters per estimated token used by the never-grow guard
@@ -123,6 +131,7 @@ impl Default for Options {
             drop_passing_tests: true,
             elide_diff_context: true,
             drop_std_frames: true,
+            drop_diagnostic_context: true,
             collapse_repeats: true,
             chars_per_token: tokens::DEFAULT_CHARS_PER_TOKEN,
         }
@@ -162,6 +171,7 @@ pub fn compress(input: &str, options: &Options) -> Outcome {
         Kind::Search => search::compress_with_options(&prepared, options),
         Kind::Install => install::compress_with_options(&prepared, options),
         Kind::Container => container::compress_with_options(&prepared, options),
+        Kind::Diagnostics => diagnostics::compress_with_options(&prepared, options),
         Kind::Log => log::compress_with_options(&prepared, options),
         Kind::Auto => unreachable!("auto detection always resolves to a concrete kind"),
     };
@@ -213,6 +223,8 @@ pub fn detect(input: &str) -> Kind {
         Kind::Install
     } else if stacktrace::looks_like(input) {
         Kind::Stacktrace
+    } else if diagnostics::looks_like(input) {
+        Kind::Diagnostics
     } else {
         Kind::Log
     }
@@ -234,6 +246,7 @@ mod tests {
             "search",
             "install",
             "container",
+            "diagnostics",
             "log",
         ] {
             assert_eq!(Kind::parse(name).map(Kind::as_str), Some(name));
@@ -331,6 +344,22 @@ mod tests {
     }
 
     #[test]
+    fn diagnostics_are_detected_but_generic_error_logs_are_not() {
+        for fixture in [
+            include_str!("../../tests/fixtures/tsc_output.txt"),
+            include_str!("../../tests/fixtures/ruff_output.txt"),
+            include_str!("../../tests/fixtures/eslint_output.txt"),
+            include_str!("../../tests/fixtures/mypy_output.txt"),
+        ] {
+            assert_eq!(detect(fixture), Kind::Diagnostics);
+        }
+        assert_eq!(
+            detect("INFO starting\nERROR database is down\nWARN retrying\n"),
+            Kind::Log
+        );
+    }
+
+    #[test]
     fn container_logs_are_detected_before_language_and_test_compressors() {
         assert_eq!(
             detect(include_str!("../../tests/fixtures/docker_build_output.txt")),
@@ -396,6 +425,10 @@ diff --git a/results.txt b/results.txt
             (
                 Kind::Stacktrace,
                 include_str!("../../tests/fixtures/python_traceback.txt"),
+            ),
+            (
+                Kind::Diagnostics,
+                include_str!("../../tests/fixtures/tsc_output.txt"),
             ),
         ];
         for (kind, input) in cases {

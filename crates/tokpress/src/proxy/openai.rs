@@ -183,6 +183,7 @@ mod tests {
     const CARGO: &str = include_str!("../../tests/fixtures/cargo_test_output.txt");
     const GREP: &str = include_str!("../../tests/fixtures/grep_output.txt");
     const NPM: &str = include_str!("../../tests/fixtures/npm_install_output.txt");
+    const TSC: &str = include_str!("../../tests/fixtures/tsc_output.txt");
 
     fn chat(body: Value) -> Value {
         let text = compress_request_body("/v1/chat/completions", &body.to_string())
@@ -350,6 +351,30 @@ mod tests {
             "https://example.test/result.png"
         );
         assert_eq!(body.tool_outputs, 1);
+    }
+
+    #[test]
+    fn compresses_typescript_diagnostics_and_keeps_every_error() {
+        let input = json!({
+            "model": "gpt-4o-mini",
+            "messages": [
+                {"role": "user", "content": "run tsc"},
+                {"role": "tool", "tool_call_id": "call_1", "content": TSC}
+            ]
+        });
+        let output = chat(input);
+        let content = output["messages"][1]["content"].as_str().unwrap();
+        assert!(content.len() < TSC.len());
+        assert!(content.contains(
+            "src/app.ts:12:7 - error TS2322: Type 'string' is not assignable to type 'number'."
+        ));
+        assert!(content.contains(
+            "src/server.ts:14:11 - error TS7006: Parameter 'req' implicitly has an 'any' type."
+        ));
+        assert!(content.contains("Found 4 errors in 2 files."));
+        assert!(!content.contains("const port: number = process.env.PORT;"));
+        assert_eq!(output["messages"][0]["content"], "run tsc");
+        assert_eq!(output["messages"][1]["tool_call_id"], "call_1");
     }
 
     #[test]

@@ -1,0 +1,26 @@
+src/app.py:1:8: F401 [*] `os` imported but unused
+  |
+1 | import os
+  |        ^^
+  |
+  = help: Remove unused import: `os`
+
+src/app.py:12:5: F841 Local variable `result` is assigned to but never used
+   |
+12 |     result = load_config()
+   |     ^^^^^^
+   |
+   = help: Remove assignment to unused variable `result`
+
+src/server.py:7:1: E402 Module level import not at top of file
+  |
+7 | import requests
+  | ^^^^^^^^^^^^^^^
+
+src/server.py:18:9: B008 Do not perform function call `open` in argument defaults
+   |
+18 | def load(path=open("config.json")):
+   |          ^^^^^^^^^^^^^^^^^^^^^^^
+
+Found 4 errors.
+[*] 2 fixable with the `--fix` option.
