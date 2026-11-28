@@ -122,8 +122,8 @@ WRAP OPTIONS:
 
 TRIM OPTIONS:
   --kind <kind>   Force a compressor: auto, cargo, test, search, install,
-                  container, build, terraform, diagnostics, diff, json,
-                  stacktrace, log (default: auto).
+                  container, build, terraform, kubernetes, diagnostics, diff,
+                  json, stacktrace, log (default: auto).
   --strip-ansi / --no-ansi
                   Strip ANSI escapes (default: strip).
   --drop-passing-tests / --no-drop-passing-tests
@@ -137,6 +137,11 @@ TRIM OPTIONS:
                   Drop Terraform/OpenTofu provider discovery, refresh and wait
                   progress, keeping the plan, errors and summaries (default:
                   drop; env TOKPRESS_DROP_TERRAFORM_PROGRESS).
+  --drop-kubernetes-progress / --no-drop-kubernetes-progress
+                  Drop kubectl rollout waits, unchanged apply results and
+                  normal describe/port-forward progress, keeping warnings,
+                  conflicts and summaries (default: drop;
+                  env TOKPRESS_DROP_KUBERNETES_PROGRESS).
   --drop-diagnostic-context / --no-drop-diagnostic-context
                   Remove source excerpts from TypeScript, ESLint, Ruff and
                   mypy diagnostics, keeping every message and location
@@ -317,6 +322,7 @@ struct TrimOverrides {
     elide_diff_context: Option<bool>,
     drop_std_frames: Option<bool>,
     drop_terraform_progress: Option<bool>,
+    drop_kubernetes_progress: Option<bool>,
     drop_diagnostic_context: Option<bool>,
     collapse_repeats: Option<bool>,
     chars_per_token: Option<usize>,
@@ -472,6 +478,7 @@ struct Env {
     elide_diff_context: Option<bool>,
     drop_std_frames: Option<bool>,
     drop_terraform_progress: Option<bool>,
+    drop_kubernetes_progress: Option<bool>,
     drop_diagnostic_context: Option<bool>,
     collapse_repeats: Option<bool>,
     chars_per_token: Option<usize>,
@@ -503,6 +510,7 @@ impl Env {
             elide_diff_context: env_flag("TOKPRESS_ELIDE_DIFF_CONTEXT")?,
             drop_std_frames: env_flag("TOKPRESS_DROP_STD_FRAMES")?,
             drop_terraform_progress: env_flag("TOKPRESS_DROP_TERRAFORM_PROGRESS")?,
+            drop_kubernetes_progress: env_flag("TOKPRESS_DROP_KUBERNETES_PROGRESS")?,
             drop_diagnostic_context: env_flag("TOKPRESS_DROP_DIAGNOSTIC_CONTEXT")?,
             collapse_repeats: env_flag("TOKPRESS_COLLAPSE_REPEATS")?,
             chars_per_token: env_chars_per_token()?,
@@ -1964,6 +1972,10 @@ fn resolve_trim(args: &TrimArgs, config: &Config, env: &Env) -> TrimSettings {
             .drop_terraform_progress
             .or(env.drop_terraform_progress)
             .unwrap_or(defaults.drop_terraform_progress),
+        drop_kubernetes_progress: overrides
+            .drop_kubernetes_progress
+            .or(env.drop_kubernetes_progress)
+            .unwrap_or(defaults.drop_kubernetes_progress),
         drop_diagnostic_context: overrides
             .drop_diagnostic_context
             .or(env.drop_diagnostic_context)
@@ -2119,6 +2131,8 @@ fn parse_trim(args: &[String]) -> Result<Command, String> {
             "--no-drop-std-frames" => overrides.drop_std_frames = Some(false),
             "--drop-terraform-progress" => overrides.drop_terraform_progress = Some(true),
             "--no-drop-terraform-progress" => overrides.drop_terraform_progress = Some(false),
+            "--drop-kubernetes-progress" => overrides.drop_kubernetes_progress = Some(true),
+            "--no-drop-kubernetes-progress" => overrides.drop_kubernetes_progress = Some(false),
             "--drop-diagnostic-context" => overrides.drop_diagnostic_context = Some(true),
             "--no-drop-diagnostic-context" => overrides.drop_diagnostic_context = Some(false),
             "--collapse-repeats" => overrides.collapse_repeats = Some(true),
@@ -2836,7 +2850,7 @@ fn env_chars_per_token() -> Result<Option<usize>, String> {
 fn parse_kind(value: &str) -> Result<Kind, String> {
     Kind::parse(value).ok_or_else(|| {
         format!(
-            "unknown kind `{value}` (expected auto, cargo, test, search, install, container, build, terraform, diagnostics, diff, json, stacktrace or log)"
+            "unknown kind `{value}` (expected auto, cargo, test, search, install, container, build, terraform, kubernetes, diagnostics, diff, json, stacktrace or log)"
         )
     })
 }
@@ -3185,6 +3199,47 @@ mod tests {
             Ok(Command::Trim(TrimArgs {
                 overrides: TrimOverrides {
                     drop_terraform_progress: Some(false),
+                    ..TrimOverrides::default()
+                },
+                stats: false,
+                record: None,
+            }))
+        );
+    }
+
+    #[test]
+    fn parses_the_kubernetes_kind_and_opt_out() {
+        assert_eq!(
+            parse(&args(&["trim", "--kind", "kubernetes"])),
+            Ok(Command::Trim(TrimArgs {
+                overrides: TrimOverrides {
+                    kind: Some(Kind::Kubernetes),
+                    ..TrimOverrides::default()
+                },
+                stats: false,
+                record: None,
+            }))
+        );
+        assert_eq!(
+            parse(&args(&["trim", "--kind=kubernetes"])),
+            parse(&args(&["trim", "--kind", "kubernetes"]))
+        );
+        assert_eq!(
+            parse(&args(&["trim", "--no-drop-kubernetes-progress"])),
+            Ok(Command::Trim(TrimArgs {
+                overrides: TrimOverrides {
+                    drop_kubernetes_progress: Some(false),
+                    ..TrimOverrides::default()
+                },
+                stats: false,
+                record: None,
+            }))
+        );
+        assert_eq!(
+            parse(&args(&["trim", "--drop-kubernetes-progress"])),
+            Ok(Command::Trim(TrimArgs {
+                overrides: TrimOverrides {
+                    drop_kubernetes_progress: Some(true),
                     ..TrimOverrides::default()
                 },
                 stats: false,

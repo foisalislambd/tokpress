@@ -117,6 +117,26 @@ const CASES: &[Case] = &[
         min_saved_permille: 700,
     },
     Case {
+        name: "kubectl_rollout_output.txt",
+        text: include_str!("fixtures/kubectl_rollout_output.txt"),
+        min_saved_permille: 840,
+    },
+    Case {
+        name: "kubectl_apply_failure.txt",
+        text: include_str!("fixtures/kubectl_apply_failure.txt"),
+        min_saved_permille: 140,
+    },
+    Case {
+        name: "kubectl_describe_failure.txt",
+        text: include_str!("fixtures/kubectl_describe_failure.txt"),
+        min_saved_permille: 220,
+    },
+    Case {
+        name: "kubectl_portforward_output.txt",
+        text: include_str!("fixtures/kubectl_portforward_output.txt"),
+        min_saved_permille: 650,
+    },
+    Case {
         name: "tsc_output.txt",
         text: include_str!("fixtures/tsc_output.txt"),
         min_saved_permille: 150,
@@ -463,6 +483,18 @@ fn fixture_corpus_keeps_diagnostics_and_key_data() {
     assert!(!terraform
         .text
         .contains("aws_instance.web: Refreshing state..."));
+
+    let kubectl = compress::compress(
+        include_str!("fixtures/kubectl_describe_failure.txt"),
+        &options,
+    );
+    assert_eq!(kubectl.kind, compress::Kind::Kubernetes);
+    assert!(kubectl.text.contains("Warning  BackOff"));
+    assert!(kubectl.text.contains("Warning  FailedMount"));
+    assert!(kubectl.text.contains("configmap \"app-config\" not found"));
+    assert!(kubectl.text.contains("prober.go:121"));
+    assert!(kubectl.text.contains("Exit Code:    1"));
+    assert!(!kubectl.text.contains("Successfully assigned default/web"));
 
     let tsc = compress::compress(include_str!("fixtures/tsc_output.txt"), &options);
     assert_eq!(tsc.kind, compress::Kind::Diagnostics);

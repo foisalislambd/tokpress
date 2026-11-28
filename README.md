@@ -339,9 +339,9 @@ steps. See [packaging/README.md](packaging/README.md#release-workflow).
 # Compress whatever a tool printed. Auto-detects cargo output, pytest / go test /
 # Jest reports, npm / pip / Yarn / pnpm install logs, Docker/BuildKit/Podman
 # build and image-transfer logs, Gradle / Maven / sbt build logs, Terraform /
-# OpenTofu init/plan/apply logs, TypeScript / ESLint / Ruff / mypy diagnostics,
-# grep/ripgrep results, diffs, JSON, Rust/Python/Go/JVM/Node.js/.NET stack
-# traces, and generic logs.
+# OpenTofu init/plan/apply logs, kubectl rollout/apply/describe/port-forward
+# logs, TypeScript / ESLint / Ruff / mypy diagnostics, grep/ripgrep results,
+# diffs, JSON, Rust/Python/Go/JVM/Node.js/.NET stack traces, and generic logs.
 cargo test 2>&1 | tokpress trim
 pytest 2>&1 | tokpress trim --kind test
 npm install 2>&1 | tokpress trim
@@ -351,6 +351,8 @@ docker build . 2>&1 | tokpress trim --kind container
 mvn test 2>&1 | tokpress trim
 terraform plan 2>&1 | tokpress trim
 tofu apply 2>&1 | tokpress trim --kind terraform
+kubectl rollout status deployment/web 2>&1 | tokpress trim
+kubectl describe pod web-7d9f8c6b4-x2kqp 2>&1 | tokpress trim --kind kubernetes
 tsc --noEmit 2>&1 | tokpress trim
 ruff check . 2>&1 | tokpress trim
 npx eslint . 2>&1 | tokpress trim
@@ -372,6 +374,7 @@ git diff | tokpress trim --no-elide-diff-context
 tokpress trim --kind stacktrace --no-drop-std-frames < backtrace.txt
 tokpress trim --kind diagnostics --no-drop-diagnostic-context < tsc.txt
 tokpress trim --kind terraform --no-drop-terraform-progress < plan.txt
+tokpress trim --kind kubernetes --no-drop-kubernetes-progress < describe.txt
 tokpress trim --kind log --no-collapse-repeats < repeated.log
 ```
 
@@ -380,7 +383,8 @@ Jest/Vitest, Maven surefire test-class starts and sbt ScalaTest rows), elides lo
 context, drops library stack frames from Rust, Python,
 Go, JVM, Node.js and .NET traces (only when an application frame remains), removes source
 excerpts from TypeScript/ESLint/Ruff/mypy diagnostics, drops Terraform/OpenTofu provider discovery,
-refresh and wait progress, and collapses consecutive repeated lines. Each lossy category has an independent opt-out flag shown
+refresh and wait progress, drops kubectl rollout waits, unchanged apply results and normal
+describe/port-forward events, and collapses consecutive repeated lines. Each lossy category has an independent opt-out flag shown
 above; error and diagnostic retention checks remain active in every configuration. Stack traces
 always keep the panic/exception header, every `Caused by:`/inner-exception message, every
 application frame with its `file:line` location, and a counted marker for removed library frames;
@@ -413,6 +417,14 @@ change, including `# forces replacement`), every `Error:`/`Warning:` block with 
 `Destroy complete!`, `No changes.` and `Outputs:` summaries; only provider discovery/download,
 `Reading...` / `Refreshing state...` rows and per-resource wait timers are counted and removed.
 A provider panic inside an apply follows the stack-frame rules above.
+kubectl output keeps every `created` / `configured` / `deleted` result and rollout success
+summary, every `Warning` event (`BackOff`, `Unhealthy`, `FailedMount`, ...), probe failure,
+`file:line` log location, container state/reason, exit code and `Conditions:` row, and every
+`Error from server (...)` block with its detail lines; only rollout wait timers, `unchanged`
+apply results, normal container lifecycle events and per-connection port-forward rows are
+counted and removed. A controller crash inside kubectl output follows the stack-frame rules
+above. Detection needs a real kubectl marker plus two progress lines, so an application log
+that merely mentions Kubernetes stays generic.
 TypeScript/ESLint/Ruff/mypy diagnostics keep every header, error/warning message, note, help
 line, `file:line:column` location and summary; only the repeated source excerpt (the numbered
 code line and its caret underline, or Ruff's gutter) is replaced by one counted marker.
@@ -720,7 +732,7 @@ Environment variables mirror the flags:
 | Area | Variables |
 | --- | --- |
 | Config | `TOKPRESS_CONFIG` |
-| `trim` | `TOKPRESS_KIND`, `TOKPRESS_STRIP_ANSI`, `TOKPRESS_DROP_PASSING_TESTS`, `TOKPRESS_ELIDE_DIFF_CONTEXT`, `TOKPRESS_DROP_STD_FRAMES`, `TOKPRESS_DROP_TERRAFORM_PROGRESS`, `TOKPRESS_DROP_DIAGNOSTIC_CONTEXT`, `TOKPRESS_COLLAPSE_REPEATS` |
+| `trim` | `TOKPRESS_KIND`, `TOKPRESS_STRIP_ANSI`, `TOKPRESS_DROP_PASSING_TESTS`, `TOKPRESS_ELIDE_DIFF_CONTEXT`, `TOKPRESS_DROP_STD_FRAMES`, `TOKPRESS_DROP_TERRAFORM_PROGRESS`, `TOKPRESS_DROP_KUBERNETES_PROGRESS`, `TOKPRESS_DROP_DIAGNOSTIC_CONTEXT`, `TOKPRESS_COLLAPSE_REPEATS` |
 | Estimate | `TOKPRESS_CHARS_PER_TOKEN` |
 | `serve` | `TOKPRESS_LISTEN`, `TOKPRESS_UPSTREAM`, `TOKPRESS_COMPRESS`, `TOKPRESS_MAX_BODY_BYTES`, `TOKPRESS_STATS` |
 | Pruning | `TOKPRESS_PRUNE`, `TOKPRESS_DEDUP_READS`, `TOKPRESS_KEEP_RECENT`, `TOKPRESS_PRUNE_MIN_BYTES`, `TOKPRESS_DEDUP_MIN_BYTES`, `TOKPRESS_MAX_KEPT_LINES` |
@@ -876,6 +888,10 @@ includes four inputs that layer 1 deliberately cannot shrink, so the total is no
 | `terraform_plan_output.txt` | terraform | 287 → 214 | 25.4% | 1146 → 854 | 25.5% |
 | `terraform_plan_failure.txt` | terraform | 222 → 206 | 7.2% | 876 → 814 | 7.1% |
 | `terraform_apply_output.txt` | terraform | 142 → 37 | 73.9% | 565 → 146 | 74.2% |
+| `kubectl_rollout_output.txt` | kubernetes | 250 → 35 | 86.0% | 998 → 138 | 86.2% |
+| `kubectl_apply_failure.txt` | kubernetes | 193 → 165 | 14.5% | 772 → 660 | 14.5% |
+| `kubectl_describe_failure.txt` | kubernetes | 530 → 410 | 22.6% | 2120 → 1640 | 22.6% |
+| `kubectl_portforward_output.txt` | kubernetes | 105 → 35 | 66.7% | 420 → 140 | 66.7% |
 | `tsc_output.txt` | diagnostics | 136 → 93 | 31.6% | 541 → 372 | 31.2% |
 | `ruff_output.txt` | diagnostics | 162 → 119 | 26.5% | 646 → 474 | 26.6% |
 | `eslint_output.txt` | diagnostics (unchanged) | 96 → 96 | 0.0% | 381 → 381 | 0.0% |
@@ -892,7 +908,7 @@ includes four inputs that layer 1 deliberately cannot shrink, so the total is no
 | `pretty.json` | json | 59 → 44 | 25.4% | 233 → 175 | 24.9% |
 | `invalid.json` | log (unchanged) | 15 → 15 | 0.0% | 60 → 60 | 0.0% |
 | `repeated_file_read.txt` | log (unchanged) | 479 → 479 | 0.0% | 1913 → 1913 | 0.0% |
-| **Total** | | **11319 → 7193** | **36.5%** | **45074 → 28700** | **36.3%** |
+| **Total** | | **12397 → 7838** | **36.8%** | **49384 → 31278** | **36.7%** |
 
 Layer-2 pruning and repeated-read deduplication are measured separately in the M4 notes in
 [ROADMAP.md](ROADMAP.md); layer 3 intentionally claims no token savings, only byte-identical
@@ -954,13 +970,15 @@ M10 (optional transparent mode), M11 (deep audit and production readiness), M12
 `calibrate`), M15 (per-provider/model profiles), M16 (optional exact tokenizer command), M17
 (optional Python SDK), M18 (native Google Gemini API support), M19 (Gemini layer-2
 pruning and read dedup), M20 (TypeScript/ESLint/Ruff/mypy diagnostics), M21
-(Gradle/Maven/sbt build logs) and M22 (Terraform/OpenTofu logs) complete. Layer 1
+(Gradle/Maven/sbt build logs), M22 (Terraform/OpenTofu logs) and M23 (kubectl
+rollout/apply/describe/port-forward logs) complete. Layer 1
 additionally handles pytest, `go test`,
 Jest/Vitest reports (the `test` compressor), grep/ripgrep result lists (the `search`
 compressor), npm/pip/Yarn/pnpm install logs (the `install` compressor),
 Docker/BuildKit/Compose/Podman build and image-transfer logs (the `container` compressor),
 Gradle/Maven/sbt build logs (the `build` compressor),
-Terraform/OpenTofu init/plan/apply logs (the `terraform` compressor)
+Terraform/OpenTofu init/plan/apply logs (the `terraform` compressor),
+kubectl rollout/apply/describe/port-forward logs (the `kubernetes` compressor)
 and TypeScript/ESLint/Ruff/mypy diagnostics (the `diagnostics` compressor),
 with the savings measured in the table above.
 

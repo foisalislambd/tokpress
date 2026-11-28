@@ -1,0 +1,13 @@
+Forwarding from 127.0.0.1:18080 -> 8080
+Handling connection for 18080
+Handling connection for 18080
+Handling connection for 18080
+Handling connection for 18080
+Handling connection for 18080
+Handling connection for 18080
+Handling connection for 18080
+Handling connection for 18080
+Handling connection for 18080
+Handling connection for 18080
+Handling connection for 18080
+error: lost connection to pod web-7d9f8c6b4-x2kqp

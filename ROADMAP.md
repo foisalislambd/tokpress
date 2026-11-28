@@ -31,6 +31,7 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 - [x] M20 Layer 1 extension: TypeScript/ESLint/Ruff/mypy diagnostics via `--kind diagnostics` (source-excerpt removal, diagnostics preserved)
 - [x] M21 Layer 1 extension: Gradle/Maven/sbt build logs via `--kind build` (transient progress removed, compiler/test diagnostics and summaries preserved)
 - [x] M22 Layer 1 extension: Terraform/OpenTofu init, plan and apply logs via `--kind terraform` (transient progress removed, plan/errors/summaries preserved)
+- [x] M23 Layer 1 extension: kubectl rollout/apply/describe/port-forward logs via `--kind kubernetes` (transient progress removed, warnings/conflicts/diagnostics/summaries preserved)
 
 ## Upcoming milestones (M7–M11)
 
@@ -600,6 +601,46 @@ Acceptance (all met):
   apply **142 → 37 (−73.9%)** and **565 → 146 bytes (−74.2%)**. The expanded 36-fixture corpus
   measures **11,319 → 7,193 estimated tokens (−36.5%)** and **45,074 → 28,700 bytes (−36.3%)**.
 
+### M23 — Layer 1 extension: kubectl rollout, apply, describe and port-forward logs
+
+Follow-up to M1's generic log compressor and M12/M21/M22's tool-specific layers. A
+`kubectl rollout status` prints a wait line every few seconds, `kubectl apply` prints an
+`unchanged` line for every object that needs no write, `kubectl describe` prints a normal
+lifecycle event for each container step and `kubectl port-forward` prints one row per
+connection. This milestone removes only that progress.
+
+Acceptance (all met):
+
+- `tokpress trim` auto-detects kubectl rollout/apply/describe/port-forward output and
+  `--kind kubernetes` forces the compressor (also accepted in `[trim] kind`, `TOKPRESS_KIND`
+  and `stats --kind` filters). Detection needs a real kubectl marker plus at least two
+  removable progress lines, so an application log that merely mentions Kubernetes stays
+  generic.
+- Only transient progress is removed: `Waiting for ... rollout to finish:` timers,
+  `<kind>/<name> unchanged` apply results, normal `Scheduled`/`Pulling`/`Pulled`/`Created`/
+  `Started` lifecycle events and `Handling connection for <port>` rows. Removed lines become
+  one counted `[tokpress: N kubernetes progress line(s) omitted]` marker at the top.
+- Everything explaining the result survives verbatim: `created`/`configured`/`deleted`
+  results, rollout success summaries, every `Warning` event (`BackOff`, `Unhealthy`,
+  `FailedMount`, ...), probe failures and `file:line` log locations, container state/reason,
+  exit codes, `Conditions:` rows, `Error from server (...)` blocks with their detail lines
+  and the local `Forwarding from ...` port-forward address. A controller crash inside the
+  output gets the existing stack-frame cleanup.
+- The lossy step is configurable and on by default: `--no-drop-kubernetes-progress`,
+  `TOKPRESS_DROP_KUBERNETES_PROGRESS=false` and `[trim] drop_kubernetes_progress = false`
+  keep the progress. CLI > env > config > default precedence is tested. The never-grow guard
+  applies in both modes.
+- Unit, CLI, proxy and benchmark tests use project-written fixtures
+  (`kubectl_rollout_output.txt`, `kubectl_apply_failure.txt`,
+  `kubectl_describe_failure.txt`, `kubectl_portforward_output.txt`) and prove warnings,
+  conflicts, error blocks, `file:line` locations and summaries survive while progress goes.
+  Measured with the real pipeline: rollout **250 → 35 estimated tokens (−86.0%)** and
+  **998 → 138 bytes (−86.2%)**; apply **193 → 165 (−14.5%)** and **772 → 660 bytes
+  (−14.5%)**; describe **530 → 410 (−22.6%)** and **2120 → 1640 bytes (−22.6%)**;
+  port-forward **105 → 35 (−66.7%)** and **420 → 140 bytes (−66.7%)**. The expanded
+  40-fixture corpus measures **12,397 → 7,838 estimated tokens (−36.8%)** and
+  **49,384 → 31,278 bytes (−36.7%)**.
+
 ## Owner review follow-ups (requested 2026-11-26, completed 2026-11-27)
 - [x] Auto-detection validates JSON before selecting JSON, keeps cargo/test output with embedded
   snapshot diffs on the cargo compressor, and only auto-selects diff for input that starts as a
@@ -623,6 +664,34 @@ Acceptance (all met):
   Entries retain their recorded Unix timestamp; exports contain only labels, sizes and counts.
 
 ## Log
+- 2026-11-28: **M23 complete — kubectl rollout/apply/describe/port-forward logs.** All numbered
+  milestones were already ticked, so this is the next coherent layer-1 chunk: `kubectl` output is
+  mostly repeated wait/lifecycle/connection progress even when a rollout or pod is failing. Added
+  the `kubernetes` compressor and `--kind kubernetes` (also `[trim] kind`, `TOKPRESS_KIND` and
+  `stats --kind`). Only rollout wait timers, `unchanged` apply results, normal container lifecycle
+  events and per-connection port-forward rows are counted and removed with one marker at the top.
+  Kept verbatim: `created`/`configured`/`deleted` results, rollout success summaries, every
+  `Warning` event (`BackOff`, `Unhealthy`, `FailedMount`), probe failures and `prober.go:121`
+  locations, container state/reason, exit codes, `Conditions:` rows, `Error from server (Conflict)`
+  blocks with detail lines and the `Forwarding from 127.0.0.1:18080 -> 8080` address; a controller
+  crash follows the existing stack-frame cleanup. Detection needs a real kubectl marker plus two
+  progress lines, so an application log that merely mentions Kubernetes is not reclassified. The
+  step is on by default and independently configurable with `--no-drop-kubernetes-progress`,
+  `TOKPRESS_DROP_KUBERNETES_PROGRESS` and `[trim] drop_kubernetes_progress = false`; never-grow
+  still applies. Added four project-written fixtures, 10 compressor unit tests, 2 detection/never-
+  grow tests, 1 CLI parse test, 1 config test, 3 CLI integration tests, 1 loopback proxy test and
+  4 benchmark cases. Measured with the real pipeline: rollout **250 → 35 estimated tokens
+  (−86.0%)** and **998 → 138 bytes (−86.2%)**; apply **193 → 165 (−14.5%)** and **772 → 660
+  bytes (−14.5%)**; describe **530 → 410 (−22.6%)** and **2120 → 1640 bytes (−22.6%)**;
+  port-forward **105 → 35 (−66.7%)** and **420 → 140 bytes (−66.7%)**. The expanded 40-fixture
+  corpus measures **12,397 → 7,838 estimated tokens (−36.8%)** and **49,384 → 31,278 bytes
+  (−36.7%)**. README, `config.example.toml`, help and env docs are in sync. Suite now has
+  **541 Rust tests** (397 unit, 2 benchmark, 51 CLI, 20 packaging, 34 proxy, 11 release,
+  8 setup, 1 smoke, 5 transparent, 11 wrap, 1 doctest) plus 16 Python SDK tests.
+  `cargo fmt --all`, `cargo build --workspace`, `cargo test --workspace`,
+  `cargo clippy --workspace --all-targets -- -D warnings` and `sh scripts/test-all.sh` are green;
+  tests use project-written fixtures, loopback mocks and fake keys only. Next: no numbered
+  milestone remains open; further work needs explicit owner approval.
 - 2026-11-28: **M22 complete — Terraform/OpenTofu init, plan and apply logs.** All numbered
   milestones were already ticked, so this is the next coherent layer-1 chunk: a cold
   `terraform plan`/`apply` is mostly refresh and wait progress even when the change is unsafe.

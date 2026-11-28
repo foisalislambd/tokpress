@@ -1,0 +1,35 @@
+Name:         web-7d9f8c6b4-x2kqp
+Namespace:    default
+Priority:     0
+Node:         node-2/10.0.0.2
+Start Time:   Sat, 28 Nov 2026 09:18:04 +0000
+Labels:       app=web,pod-template-hash=7d9f8c6b4
+Status:       Running
+IP:           10.244.1.17
+Containers:
+  web:
+    Container ID:   containerd://a91fbb
+    Image:          registry.example.com/web:1.4
+    State:          Waiting
+    Reason:         CrashLoopBackOff
+    Last State:     Terminated
+      Reason:       Error
+      Exit Code:    1
+Conditions:
+  Type           Status  LastProbeTime                     LastTransitionTime
+  ----           ------  ------------                     ------------------
+  Initialized    True    2026-11-28T09:18:06Z             2026-11-28T09:18:06Z
+  Ready          False   2026-11-28T09:30:11Z             2026-11-28T09:18:30Z
+  ContainersReady False  2026-11-28T09:30:11Z             2026-11-28T09:18:30Z
+Events:
+  Type     Reason       Age                 From               Message
+  ----     ------       ----                ----               -------
+  Normal   Scheduled    12m                 default-scheduler  Successfully assigned default/web-7d9f8c6b4-x2kqp to node-2
+  Normal   Pulling      12m                 kubelet            Pulling image "registry.example.com/web:1.4"
+  Normal   Pulled       11m                 kubelet            Successfully pulled image "registry.example.com/web:1.4" in 1.2s
+  Normal   Created      11m                 kubelet            Created container web
+  Normal   Started      11m                 kubelet            Started container web
+  Warning  BackOff      3m                  kubelet            Back-off restarting failed container
+  Warning  Unhealthy    2m                  kubelet            Liveness probe failed: HTTP probe failed with statuscode: 500
+  Warning  FailedMount  1m                  kubelet            FailedMount: MountVolume.SetUp failed for volume "config" : configmap "app-config" not found
+  E1128 09:31:12.123456       1 prober.go:121] Liveness probe failed: Get "http://10.0.0.2:8080/healthz": dial tcp 10.0.0.2:8080: connect: connection refused
