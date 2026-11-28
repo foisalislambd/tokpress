@@ -3,8 +3,9 @@
 All-in-one, lightweight AI token compression tool written in Rust, from scratch.
 
 One small binary that runs as a **local proxy** between your AI apps (opencode, Cursor, scripts)
-and LLM APIs (OpenAI-compatible and Anthropic-compatible, streaming included). You only change
-the base URL. It also works as a **CLI filter** (`cargo test 2>&1 | tokpress trim`).
+and LLM APIs (OpenAI-compatible, Anthropic-compatible and native Google Gemini, streaming
+included). You only change the base URL. It also works as a **CLI filter**
+(`cargo test 2>&1 | tokpress trim`).
 
 Layers:
 1. Tool output trimming (build/test logs, package-manager install logs, container build/pull logs, grep results, git diffs, stack traces, JSON, repeated lines, ANSI noise), keeping errors intact.
@@ -55,12 +56,17 @@ temporary proxy for a single session (see method 2 below) and undoes its changes
 | `DEEPSEEK_BASE_URL` | `http://127.0.0.1:8787/deepseek/v1` |
 | `TOGETHER_BASE_URL` | `http://127.0.0.1:8787/together/v1` |
 
+Native Google GenAI clients can set their API base to `http://127.0.0.1:8787/gemini`
+(`/v1beta/models/...:generateContent` is forwarded unchanged); the variables above
+keep the OpenAI-compatible Gemini endpoint for clients that use it.
+
 OpenAI-style clients need the `/v1` suffix; Anthropic SDKs use the root because they
 append `/v1/messages` themselves. One listener serves every provider: request paths
 are matched against the built-in route table (`/openai`, `/anthropic`, `/openrouter`,
 `/gemini`, `/groq`, `/deepseek`, `/together`), the matching prefix is removed and the
 rest is forwarded to that provider. Requests without a route prefix use the default
-upstream. Keys and other headers are forwarded untouched and never logged.
+upstream. Keys and other headers are forwarded untouched and never logged. The `/gemini`
+route also compresses native `functionResponse.response` tool output.
 
 Check the installation (binary, service state, listen address, env vars, tool
 configs, and a local `/health` check if the proxy is running):
@@ -385,7 +391,7 @@ Errors, failing test names, panic messages, exception types and `file:line` loca
 preserved by design; removed runs are replaced with `[tokpress: N ... omitted]` markers.
 `trim` and `count` reject stdin larger than 16 MiB (16,777,216 bytes) to bound memory use.
 
-## Local HTTP proxy: OpenAI + Anthropic (available now)
+## Local HTTP proxy: OpenAI + Anthropic + Gemini (available now)
 
 ```sh
 # Listen locally and forward to OpenAI (the default upstream).
@@ -400,19 +406,28 @@ For OpenAI-style clients, set the base URL to `http://127.0.0.1:8787/v1`. For An
 set it to the root `http://127.0.0.1:8787` because the SDK appends `/v1/messages` itself. Use the
 corresponding root upstream (`https://api.anthropic.com`, not `https://api.anthropic.com/v1`);
 request paths are appended verbatim. The proxy supports `/v1/chat/completions`, `/v1/responses`,
-`/v1/models`, and Anthropic `/v1/messages`; other paths are forwarded unchanged. Both ordinary
-responses and streaming SSE responses are passed through, with streamed chunks flushed as they
-arrive. Anthropic event streams (including `message_start`, content-block deltas, and
-`message_stop`) are forwarded without rewriting. API keys, other end-to-end headers, and query
-strings are forwarded to the upstream and are never logged.
+`/v1/models`, Anthropic `/v1/messages`, and native Gemini `/v1beta/models/<model>:generateContent`
+and `:streamGenerateContent`; other paths are forwarded unchanged. Both ordinary responses and
+streaming SSE responses are passed through, with streamed chunks flushed as they arrive. Anthropic
+event streams (including `message_start`, content-block deltas, and `message_stop`) and Gemini SSE
+events are forwarded without rewriting. API keys, other end-to-end headers, and query strings are
+forwarded to the upstream and are never logged.
 
 On supported OpenAI requests, only tool/function result text is compressed. On Anthropic messages
 requests, only string `tool_result` content and text blocks inside `tool_result` content arrays
-are compressed. System prompts, ordinary messages, tool definitions, tool-use inputs, images,
-documents, `cache_control` markers, and other fields are left semantically untouched. Invalid JSON,
-unsupported request shapes, and requests that would not shrink are forwarded byte for byte. Use
-`--no-compress` to disable rewriting completely. Request bodies are capped at 16 MiB by default
-(`--max-body-bytes <n>`); `TOKPRESS_LISTEN`, `TOKPRESS_UPSTREAM`, and `TOKPRESS_MAX_BODY_BYTES`
+are compressed. On native Gemini requests, only string values inside a
+`contents[].parts[].functionResponse.response` object are compressed (for example the `result`
+field returned by a shell tool). System prompts, ordinary messages, model text, function-call
+arguments, tool definitions, images, documents, `cache_control` markers, and other fields are left
+semantically untouched. Invalid JSON, unsupported request shapes, and requests that would not
+shrink are forwarded byte for byte. Native Gemini layer-2 pruning and repeated-read deduplication
+are not enabled yet because Gemini function responses have no tool-call IDs; layer 1 and the
+layer-3 prefix guard do apply. On a representative Gemini `functionResponse` body carrying the
+cargo failure fixture, the layer-1 rewrite measured **495 → 386 estimated tokens (−22.0%)** and
+**1,978 → 1,542 bytes (−22.0%)** while keeping `error[E0425]`, `test result: FAILED` and
+`src/lib.rs:5:9`. Use `--no-compress` to disable rewriting completely. Request bodies are
+capped at 16 MiB by default (`--max-body-bytes <n>`); `TOKPRESS_LISTEN`, `TOKPRESS_UPSTREAM`,
+and `TOKPRESS_MAX_BODY_BYTES`
 provide environment-variable defaults. `GET /health` is a local health check and does not contact
 the upstream.
 
@@ -543,9 +558,11 @@ verbatim, and streamed SSE chunks are inspected without being buffered or delaye
 
 Supported shapes are OpenAI chat completions (`usage.prompt_tokens`, `usage.completion_tokens`,
 `usage.prompt_tokens_details.cached_tokens`), OpenAI Responses (`usage.input_tokens`,
-`usage.output_tokens`, `usage.input_tokens_details.cached_tokens`) and Anthropic Messages
+`usage.output_tokens`, `usage.input_tokens_details.cached_tokens`), Anthropic Messages
 (`usage`/`message.usage` with `input_tokens`, `output_tokens` and `cache_read_input_tokens`,
-including `message_start`/`message_delta` streaming events). A provider that does not return usage,
+including `message_start`/`message_delta` streaming events) and native Gemini
+`usageMetadata.promptTokenCount` / `candidatesTokenCount` / `cachedContentTokenCount`
+(non-streaming, SSE, and JSON-array streams). A provider that does not return usage,
 or a client that streams OpenAI chat completions without `stream_options.include_usage`, simply
 records no provider usage for that request. `tokpress stats` then prints:
 
@@ -558,8 +575,8 @@ The `usage` object in `--json` reports has the same totals per group (`requests`
 `output_tokens`, `cached_input_tokens`, `estimated_input_tokens`,
 `actual_to_estimate_ratio` and `suggested_chars_per_token`), while `trim` entries always report
 zero usage. Proxy entries also carry short, lower-cased `provider` and `model` labels derived from
-the matched route and the request's `model` field (never from prompts or headers), and `--json`
-adds a `by_profile` array with the same totals per `provider/model`. This is a calibration signal,
+the matched route and the request's `model` field or native Gemini URL path (never from prompts or
+headers), and `--json` adds a `by_profile` array with the same totals per `provider/model`. This is a calibration signal,
 not a replacement for the estimator: provider input counts include protocol overhead, tool
 definitions and system text, so a ratio above 1.0 is normal.
 
@@ -868,7 +885,9 @@ Use this list before deploying tokpress or cutting a release:
   `tokpress wrap cursor` for copy-paste settings, Cursor's OpenAI base-URL
   override where available, or a custom OpenAI-compatible endpoint. Transparent
   mode skips pinned hosts and advertises HTTP/1.1 only, so HTTP/2-only clients
-  need `serve`/`wrap` instead. Token counts use the documented heuristic, not an
+  need `serve`/`wrap` instead. Native Gemini support compresses layer-1 tool
+  output and records usage, but layer-2 pruning/dedup is not enabled for Gemini
+  function responses yet. Token counts use the documented heuristic, not an
   exact model tokenizer. `trim` and `count` cap stdin at 16 MiB, and the proxy
   caps request bodies at 16 MiB by default. Conversation pruning and read dedup
   are opt-in because they can reduce a provider prompt-cache hit.
@@ -877,8 +896,11 @@ Status: M1 (CLI filter), M2 (OpenAI-compatible proxy), M3 (Anthropic-compatible 
 (conversation pruning + repeated-read dedup), M5 (cache-friendly ordering), M6 (stats, config
 docs, client usage, measured benchmark), M7 (one-command setup, doctor, uninstall), M7b
 (session wrap/unwrap), M8 (packaging and install methods), M9 (`VERSION.md` + release workflow),
-M10 (optional transparent mode), M11 (deep audit and production readiness) and M12
-(container build/pull/push logs) complete. Layer 1 additionally handles pytest, `go test`,
+M10 (optional transparent mode), M11 (deep audit and production readiness), M12
+(container build/pull/push logs), M13 (provider usage accounting), M14 (configurable divisor and
+`calibrate`), M15 (per-provider/model profiles), M16 (optional exact tokenizer command), M17
+(optional Python SDK) and M18 (native Google Gemini API support) complete. Layer 1
+additionally handles pytest, `go test`,
 Jest/Vitest reports (the `test` compressor), grep/ripgrep result lists (the `search`
 compressor), npm/pip/Yarn/pnpm install logs (the `install` compressor) and
 Docker/BuildKit/Compose/Podman build and image-transfer logs (the `container` compressor),

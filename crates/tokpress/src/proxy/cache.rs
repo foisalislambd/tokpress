@@ -59,6 +59,15 @@ pub(crate) fn anthropic_boundary(root: &Value, config: &CacheConfig) -> usize {
     boundary_for(root.get("messages").and_then(Value::as_array), config)
 }
 
+/// Cache boundary for native Gemini `contents`.
+///
+/// Native Gemini has no `cache_control` markers, but the prefix guard still
+/// protects leading conversation entries. A marker inside a `parts` entry is
+/// also honoured if a compatible client sends one.
+pub(crate) fn gemini_boundary(root: &Value, config: &CacheConfig) -> usize {
+    boundary_for(root.get("contents").and_then(Value::as_array), config)
+}
+
 fn boundary_for(items: Option<&Vec<Value>>, config: &CacheConfig) -> usize {
     let Some(items) = items else {
         return 0;
@@ -89,6 +98,7 @@ pub(crate) fn has_cache_control(value: &Value) -> bool {
         return true;
     }
     object.get("content").map(contains_marker).unwrap_or(false)
+        || object.get("parts").map(contains_marker).unwrap_or(false)
 }
 
 fn contains_marker(value: &Value) -> bool {
@@ -179,6 +189,30 @@ mod tests {
         assert_eq!(chat_boundary(&root, &config), 1);
         assert_eq!(responses_boundary(&json!({"input": []}), &config), 0);
         assert_eq!(chat_boundary(&json!({}), &config), 0);
+    }
+
+    #[test]
+    fn gemini_contents_honour_prefix_and_part_markers() {
+        let root = json!({
+            "contents": [
+                {"role": "user", "parts": [{"text": "zero"}]},
+                {"role": "user", "parts": [{
+                    "functionResponse": {"name": "shell", "response": {"result": "one"}}
+                }]},
+                {"role": "model", "parts": [{
+                    "text": "two", "cache_control": {"type": "ephemeral"}
+                }]},
+                {"role": "user", "parts": [{"text": "three"}]}
+            ]
+        });
+        assert_eq!(gemini_boundary(&root, &CacheConfig::default()), 3);
+
+        let prefix_only = CacheConfig {
+            protect_prefix_messages: 1,
+            respect_cache_control: false,
+        };
+        assert_eq!(gemini_boundary(&root, &prefix_only), 1);
+        assert_eq!(gemini_boundary(&json!({}), &prefix_only), 0);
     }
 
     #[test]
