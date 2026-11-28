@@ -32,6 +32,7 @@
 //! * [`compress`] holds the tool-output compressors (cargo and other test
 //!   runner logs, diffs, JSON, stack traces, generic logs, ANSI noise).
 //! * [`tokens`] holds the documented token estimator.
+//! * [`tokenizer`] bridges to an optional local exact-tokenizer command.
 //! * [`config`] loads optional TOML defaults (file < env < CLI).
 //! * [`stats`] stores and aggregates cumulative savings for `tokpress stats`.
 //! * [`proxy`] implements the local OpenAI/Anthropic-compatible HTTP proxy and
@@ -52,6 +53,7 @@ pub mod config;
 pub mod proxy;
 pub mod setup;
 pub mod stats;
+pub mod tokenizer;
 pub mod tokens;
 pub mod transparent;
 pub mod wrap;

@@ -41,6 +41,9 @@ pub struct EstimateConfig {
     /// Per-provider/model divisor overrides, keyed by `provider/model`,
     /// `provider/*` or `*/model` (all lower-case).
     pub profiles: BTreeMap<String, usize>,
+    /// Optional local executable used by `tokpress count` for model-exact
+    /// counts. It receives the text on stdin and prints one integer.
+    pub tokenizer_command: Option<String>,
 }
 
 impl Default for EstimateConfig {
@@ -48,6 +51,7 @@ impl Default for EstimateConfig {
         Self {
             chars_per_token: tokens::DEFAULT_CHARS_PER_TOKEN,
             profiles: BTreeMap::new(),
+            tokenizer_command: None,
         }
     }
 }
@@ -330,6 +334,17 @@ fn apply(
             let value = usize_value(raw, line)?;
             config.estimate.chars_per_token = tokens::validate_chars_per_token(value)
                 .map_err(|error| format!("line {line}: estimate.chars_per_token {error}"))?;
+        }
+
+        ("estimate", "tokenizer_command") => {
+            let value = string_value(raw, line)?;
+            let value = value.trim();
+            if value.is_empty() {
+                return Err(format!(
+                    "line {line}: estimate.tokenizer_command must not be empty"
+                ));
+            }
+            config.estimate.tokenizer_command = Some(value.to_string());
         }
 
         ("estimate.profiles", key) => {
@@ -848,6 +863,7 @@ respect_cache_control = false
 
 [estimate]
 chars_per_token = 3
+tokenizer_command = "/usr/local/bin/count-tokens"
 
 [stats]
 record = true
@@ -880,6 +896,10 @@ path = "~/tokpress-stats.jsonl"
         assert!(!config.serve.cache.respect_cache_control);
 
         assert_eq!(config.estimate.chars_per_token, 3);
+        assert_eq!(
+            config.estimate.tokenizer_command.as_deref(),
+            Some("/usr/local/bin/count-tokens")
+        );
 
         assert_eq!(config.stats.record, Some(true));
         assert_eq!(
@@ -1003,6 +1023,23 @@ path = "~/tokpress-stats.jsonl"
         for bad in ["0", "17", "-1", "x"] {
             assert!(parse(&format!("[estimate]\nchars_per_token = {bad}\n")).is_err());
         }
+    }
+
+    #[test]
+    fn estimate_tokenizer_command_is_optional_and_must_not_be_empty() {
+        assert_eq!(EstimateConfig::default().tokenizer_command, None);
+        let config =
+            parse("[estimate]\ntokenizer_command = \" /usr/local/bin/count-tokens \"\n").unwrap();
+        assert_eq!(
+            config.estimate.tokenizer_command.as_deref(),
+            Some("/usr/local/bin/count-tokens")
+        );
+        assert!(parse("[estimate]\ntokenizer_command = \"\"\n")
+            .unwrap_err()
+            .contains("must not be empty"));
+        assert!(parse("[estimate]\ntokenizer_command = \"   \"\n")
+            .unwrap_err()
+            .contains("must not be empty"));
     }
 
     #[test]

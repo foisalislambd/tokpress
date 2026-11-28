@@ -34,6 +34,7 @@ Public modules:
 
 * `compress` — layer-1 tool-output compressors and auto-detection.
 * `tokens` — the documented token estimator.
+* `tokenizer` — optional bridge to a local exact-tokenizer command.
 * `config` — optional TOML configuration.
 * `proxy` — the local HTTP proxy and request pruning.
 * `stats` — the local savings store.

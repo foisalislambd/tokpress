@@ -12,6 +12,7 @@ use crate::config::{self, Config};
 use crate::proxy::{self, CacheConfig, Proxy, ProxyConfig, PruneConfig};
 use crate::setup::{self, SetupOptions, UninstallOptions};
 use crate::stats::{self, Source, StatsEntry, StatsFilter, StatsStore};
+use crate::tokenizer;
 use crate::tokens;
 use crate::transparent::{self, DisableOptions, EnableOptions, RunOptions, StatusOptions};
 use crate::wrap::{self, Tool, WrapOptions};
@@ -33,6 +34,7 @@ USAGE:
   tokpress trim [--kind <kind>] [--no-ansi] [--stats] [--record|--no-record]
                 [--chars-per-token <n>]
   tokpress count [--json] [--chars-per-token <n>]
+                 [--tokenizer-command <exe>|--no-tokenizer-command]
   tokpress serve [--listen <addr>] [--upstream <url>] [--no-compress]
                  [--max-body-bytes <n>] [--stats] [--record|--no-record]
                  [--prune|--no-prune] [--keep-recent <n>] [--prune-min-bytes <n>]
@@ -73,7 +75,8 @@ COMMANDS:
   unwrap  Restore a tool config after an interrupted wrap (normally wrap
           cleans up by itself; this is the crash recovery path).
   trim    Read stdin, write compressed text to stdout.
-  count   Read stdin, print the estimated token count.
+  count   Read stdin, print the estimated token count. An optional local
+          tokenizer command can supply exact counts (see TOKEN ESTIMATE).
   serve   Run the local OpenAI/Anthropic-compatible HTTP proxy in the
           foreground (the service runs this for you).
   stats   Show cumulative token/byte savings from the local store.
@@ -261,6 +264,15 @@ TOKEN ESTIMATE:
   `tokpress calibrate` compares recorded estimates with provider usage and can
   suggest a better divisor; `--apply` writes it to the config. The estimate is
   still a documented heuristic, not an exact model tokenizer.
+
+  For model-exact counts, `tokpress count` can run a local tokenizer command:
+  `--tokenizer-command <exe>`, env TOKPRESS_TOKENIZER_COMMAND, or
+  [estimate] tokenizer_command. tokpress writes the text to the command's
+  stdin and reads one non-negative integer from stdout. The executable is run
+  directly (no shell, no arguments), stderr is discarded, and a failure exits
+  1 instead of silently using the heuristic. `--no-tokenizer-command` ignores
+  a configured command for one run. Only `count` uses it; trim and serve keep
+  the in-process heuristic for speed and safety.
 ";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -303,6 +315,10 @@ struct TrimOverrides {
 struct CountArgs {
     json: bool,
     chars_per_token: Option<usize>,
+    /// Optional local exact-tokenizer executable.
+    tokenizer_command: Option<String>,
+    /// Explicitly ignore a tokenizer command from the environment or config.
+    no_tokenizer_command: bool,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -1201,12 +1217,35 @@ fn run_count<R: Read, W: Write, E: Write>(
         return 1;
     };
 
-    let estimate = tokens::measure_with(text, divisor);
+    let command = if args.no_tokenizer_command {
+        None
+    } else {
+        args.tokenizer_command
+            .clone()
+            .or_else(|| env_string("TOKPRESS_TOKENIZER_COMMAND"))
+            .or_else(|| config.estimate.tokenizer_command.clone())
+    };
+
+    let mut estimate = tokens::measure_with(text, divisor);
+    let tokenizer = match command {
+        Some(program) => match tokenizer::count(&program, text) {
+            Ok(tokens) => {
+                estimate.tokens = tokens;
+                "command"
+            }
+            Err(error) => {
+                let _ = writeln!(stderr, "error: {error}");
+                return 1;
+            }
+        },
+        None => "heuristic",
+    };
+
     let result = if args.json {
         writeln!(
             stdout,
-            "{{\"tokens\":{},\"chars\":{},\"bytes\":{},\"lines\":{},\"chars_per_token\":{}}}",
-            estimate.tokens, estimate.chars, estimate.bytes, estimate.lines, divisor
+            "{{\"tokens\":{},\"chars\":{},\"bytes\":{},\"lines\":{},\"chars_per_token\":{},\"tokenizer\":\"{}\"}}",
+            estimate.tokens, estimate.chars, estimate.bytes, estimate.lines, divisor, tokenizer
         )
     } else {
         writeln!(stdout, "{}", estimate.tokens)
@@ -2094,12 +2133,15 @@ fn parse_trim(args: &[String]) -> Result<Command, String> {
 fn parse_count(args: &[String]) -> Result<Command, String> {
     let mut json = false;
     let mut chars_per_token = None;
+    let mut tokenizer_command = None;
+    let mut no_tokenizer_command = false;
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
         match arg {
             "-h" | "--help" => return Ok(Command::Help),
             "--json" => json = true,
+            "--no-tokenizer-command" => no_tokenizer_command = true,
             "--chars-per-token" => {
                 i += 1;
                 chars_per_token = Some(tokens::parse_chars_per_token(option_value(
@@ -2108,19 +2150,45 @@ fn parse_count(args: &[String]) -> Result<Command, String> {
                     "--chars-per-token",
                 )?)?);
             }
+            "--tokenizer-command" => {
+                i += 1;
+                tokenizer_command = Some(non_empty_command(option_value(
+                    args,
+                    i,
+                    "--tokenizer-command",
+                )?)?);
+            }
             _ if arg.starts_with("--chars-per-token=") => {
                 chars_per_token = Some(tokens::parse_chars_per_token(
                     &arg["--chars-per-token=".len()..],
                 )?);
             }
+            _ if arg.starts_with("--tokenizer-command=") => {
+                tokenizer_command = Some(non_empty_command(&arg["--tokenizer-command=".len()..])?);
+            }
             other => return Err(format!("unknown option `{other}` for count")),
         }
         i += 1;
     }
+    if tokenizer_command.is_some() && no_tokenizer_command {
+        return Err(
+            "--tokenizer-command and --no-tokenizer-command cannot be combined".to_string(),
+        );
+    }
     Ok(Command::Count(CountArgs {
         json,
         chars_per_token,
+        tokenizer_command,
+        no_tokenizer_command,
     }))
+}
+
+fn non_empty_command(raw: &str) -> Result<String, String> {
+    let value = raw.trim();
+    if value.is_empty() {
+        return Err("tokenizer command must not be empty".to_string());
+    }
+    Ok(value.to_string())
 }
 
 fn parse_stats(args: &[String]) -> Result<Command, String> {
@@ -2837,6 +2905,8 @@ mod tests {
         let count = Ok(Command::Count(CountArgs {
             json: true,
             chars_per_token: Some(2),
+            tokenizer_command: None,
+            no_tokenizer_command: false,
         }));
         assert_eq!(
             parse(&args(&["count", "--json", "--chars-per-token", "2"])),
@@ -2846,6 +2916,42 @@ mod tests {
             parse(&args(&["count", "--json", "--chars-per-token=2"])),
             count
         );
+
+        let exact = Ok(Command::Count(CountArgs {
+            json: false,
+            chars_per_token: None,
+            tokenizer_command: Some("/bin/count-tokens".to_string()),
+            no_tokenizer_command: false,
+        }));
+        assert_eq!(
+            parse(&args(&[
+                "count",
+                "--tokenizer-command",
+                "/bin/count-tokens"
+            ])),
+            exact
+        );
+        assert_eq!(
+            parse(&args(&["count", "--tokenizer-command=/bin/count-tokens"])),
+            exact
+        );
+        assert_eq!(
+            parse(&args(&["count", "--no-tokenizer-command"])),
+            Ok(Command::Count(CountArgs {
+                json: false,
+                chars_per_token: None,
+                tokenizer_command: None,
+                no_tokenizer_command: true,
+            }))
+        );
+        assert!(parse(&args(&["count", "--tokenizer-command", " "])).is_err());
+        assert!(parse(&args(&[
+            "count",
+            "--tokenizer-command",
+            "/bin/count-tokens",
+            "--no-tokenizer-command"
+        ]))
+        .is_err());
 
         let stats = Ok(Command::Stats(StatsArgs {
             chars_per_token: Some(3),

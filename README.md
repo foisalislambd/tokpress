@@ -458,7 +458,29 @@ proxy can also use per-provider/model overrides from `[estimate.profiles]`
 (`provider/model`, `provider/*` or `*/model`; exact beats provider-wide, then model-wide, then the
 global divisor). `tokpress calibrate` suggests a global value and
 `tokpress calibrate --by-profile` suggests one per profile from the provider's own usage counts
-(see below). An exact tokenizer may be added later.
+(see below).
+
+For model-exact counts, `tokpress count` can call a local tokenizer executable instead of the
+heuristic. tokpress writes the UTF-8 text to its stdin and reads one non-negative integer from
+stdout:
+
+```sh
+# Any script or program that prints an exact count for stdin works.
+tokpress count --tokenizer-command ~/bin/count-tokens < prompt.txt
+TOKPRESS_TOKENIZER_COMMAND=~/bin/count-tokens tokpress count < prompt.txt
+
+# Or make it the default for `count`:
+# [estimate]
+# tokenizer_command = "/home/me/bin/count-tokens"
+```
+
+The command is run directly (no shell, no arguments; use a wrapper script if your tokenizer needs
+options), stderr is discarded, and output is capped at 64 KiB with a 30-second timeout. A missing,
+failing or malformed command makes `count` exit 1 with a clear error instead of silently returning
+a heuristic number. `--no-tokenizer-command` ignores a configured command for one run. Only
+`count` uses the command: `trim` and the proxy keep the in-process heuristic so per-request
+compression stays fast and cannot fail because of an external process. `count --json` reports
+`"tokenizer":"command"` or `"tokenizer":"heuristic"`.
 
 ## Measuring savings
 
