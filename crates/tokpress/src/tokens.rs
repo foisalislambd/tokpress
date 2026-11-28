@@ -11,8 +11,10 @@
 //!   1–2 tokens per character, so this side is intentionally pessimistic.
 //!
 //! The estimate is typically within ±25% on mixed English/code text. It is
-//! stable across runs and good enough for comparing before/after sizes; an
-//! exact tokenizer can be added later without changing the CLI format.
+//! stable across runs and good enough for comparing before/after sizes.
+//! `tokpress count` can optionally delegate to a local exact-tokenizer command
+//! (see [`crate::tokenizer`]) without changing the CLI output format; `trim`
+//! and the proxy intentionally keep this in-process heuristic.
 //!
 //! The ASCII divisor is configurable (`[estimate] chars_per_token`, env
 //! `TOKPRESS_CHARS_PER_TOKEN`, CLI `--chars-per-token`). It defaults to four

@@ -88,6 +88,20 @@ fn temp_dir(label: &str) -> PathBuf {
     dir
 }
 
+#[cfg(unix)]
+fn write_script(dir: &std::path::Path, name: &str, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = dir.join(name);
+    fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write tokenizer script");
+    let mut permissions = fs::metadata(&path)
+        .expect("tokenizer script metadata")
+        .permissions();
+    permissions.set_mode(0o700);
+    fs::set_permissions(&path, permissions).expect("chmod tokenizer script");
+    path
+}
+
 #[test]
 fn cargo_output_keeps_errors_failures_and_locations() {
     let output = run(&["trim"], CARGO.as_bytes());
@@ -1344,6 +1358,167 @@ fn calibrate_suggests_and_applies_a_divisor_from_provider_usage() {
     assert!(fs::read_to_string(&fresh)
         .unwrap()
         .contains("[estimate]\nchars_per_token = 5"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn count_uses_an_exact_tokenizer_command_with_precedence() {
+    let dir = temp_dir("exact-count");
+    let bytes = write_script(&dir, "bytes.sh", "wc -c | tr -d ' '");
+    let bytes_path = bytes.to_str().expect("utf-8 script path");
+
+    let direct = run(&["count", "--tokenizer-command", bytes_path], b"hello");
+    assert!(direct.status.success(), "{}", stderr(&direct));
+    assert_eq!(stdout(&direct), "5\n");
+
+    let json = run(
+        &["count", "--json", "--tokenizer-command", bytes_path],
+        b"hello",
+    );
+    assert!(json.status.success(), "{}", stderr(&json));
+    let value: serde_json::Value = serde_json::from_slice(&json.stdout).expect("count JSON");
+    assert_eq!(value["tokens"], 5);
+    assert_eq!(value["tokenizer"], "command");
+    assert_eq!(value["chars"], 5);
+
+    let from_env = run_with(
+        &["count"],
+        b"hello",
+        &[("TOKPRESS_TOKENIZER_COMMAND", bytes_path)],
+    );
+    assert!(from_env.status.success(), "{}", stderr(&from_env));
+    assert_eq!(stdout(&from_env), "5\n");
+
+    let config = dir.join("config.toml");
+    fs::write(
+        &config,
+        format!("[estimate]\ntokenizer_command = \"{bytes_path}\"\n"),
+    )
+    .expect("write config");
+    let config_path = config.to_str().expect("utf-8 config path");
+    let from_config = run(&["--config", config_path, "count"], b"hello");
+    assert!(from_config.status.success(), "{}", stderr(&from_config));
+    assert_eq!(stdout(&from_config), "5\n");
+
+    // CLI wins over the environment, and the opt-out wins over both.
+    let ninety_nine = write_script(&dir, "ninety-nine.sh", "cat >/dev/null; echo 99");
+    let overridden = run_with(
+        &[
+            "count",
+            "--tokenizer-command",
+            ninety_nine.to_str().expect("utf-8 script path"),
+        ],
+        b"hello",
+        &[("TOKPRESS_TOKENIZER_COMMAND", bytes_path)],
+    );
+    assert!(overridden.status.success(), "{}", stderr(&overridden));
+    assert_eq!(stdout(&overridden), "99\n");
+
+    let heuristic = run_with(
+        &["count", "--no-tokenizer-command"],
+        b"hello",
+        &[("TOKPRESS_TOKENIZER_COMMAND", bytes_path)],
+    );
+    assert!(heuristic.status.success(), "{}", stderr(&heuristic));
+    assert_eq!(stdout(&heuristic), "2\n");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn exact_tokenizer_failures_are_loud_and_secret_free() {
+    let dir = temp_dir("exact-count-failure");
+    let failing = write_script(
+        &dir,
+        "failing.sh",
+        "cat >/dev/null; echo sk-fake-secret >&2; exit 7",
+    );
+    let output = run(
+        &[
+            "count",
+            "--tokenizer-command",
+            failing.to_str().expect("utf-8 script path"),
+        ],
+        b"prompt-secret-marker",
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let error = stderr(&output);
+    assert!(error.contains("failed with"), "{error}");
+    assert!(!error.contains("sk-fake-secret"), "{error}");
+    assert!(!error.contains("prompt-secret-marker"), "{error}");
+    assert!(stdout(&output).is_empty());
+
+    let invalid = write_script(&dir, "invalid.sh", "cat >/dev/null; printf 'not-a-number'");
+    let output = run(
+        &[
+            "count",
+            "--tokenizer-command",
+            invalid.to_str().expect("utf-8 script path"),
+        ],
+        b"hello",
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).contains("non-negative integer"),
+        "{}",
+        stderr(&output)
+    );
+
+    let missing = run(
+        &[
+            "count",
+            "--tokenizer-command",
+            "/no/such/tokpress-tokenizer",
+        ],
+        b"hello",
+    );
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(
+        stderr(&missing).contains("cannot start"),
+        "{}",
+        stderr(&missing)
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn trim_ignores_the_configured_tokenizer_and_keeps_diagnostics() {
+    let dir = temp_dir("trim-tokenizer");
+    let marker = dir.join("invoked");
+    let script = write_script(
+        &dir,
+        "marker.sh",
+        &format!("touch '{}'; cat >/dev/null; echo 1", marker.display()),
+    );
+    let config = dir.join("config.toml");
+    fs::write(
+        &config,
+        format!(
+            "[estimate]\ntokenizer_command = \"{}\"\n",
+            script.to_str().expect("utf-8 script path")
+        ),
+    )
+    .expect("write config");
+
+    let output = run(
+        &[
+            "--config",
+            config.to_str().expect("utf-8 config path"),
+            "trim",
+        ],
+        CARGO.as_bytes(),
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("error[E0425]: cannot find value `missing` in this scope"));
+    assert!(text.contains("src/lib.rs:5:9"));
+    assert!(text.contains("test result: FAILED. 5 passed; 1 failed"));
+    assert!(!marker.exists(), "trim must not run the tokenizer command");
 
     let _ = fs::remove_dir_all(&dir);
 }

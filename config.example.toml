@@ -56,6 +56,12 @@ respect_cache_control = true
 # never-grow safety checks. Range 1-16. `tokpress calibrate` can suggest a value
 # from provider-reported usage; `--apply` writes it here.
 chars_per_token = 4
+# Optional local executable for model-exact `tokpress count` measurements.
+# tokpress writes the text to its stdin and reads one non-negative integer from
+# stdout. It is run directly (no shell, no arguments); stderr is discarded.
+# Only `count` uses it. A failing command makes `count` exit 1 instead of
+# silently falling back to the heuristic.
+# tokenizer_command = "/home/me/bin/count-tokens"
 
 [estimate.profiles]
 # Optional per-provider/model divisors, used by the proxy when measuring a

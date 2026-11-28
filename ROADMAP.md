@@ -24,6 +24,7 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 - [x] M13 Provider-reported usage accounting and estimator calibration for `stats` (OpenAI chat/Responses, Anthropic messages, streaming usage events; responses forwarded byte-identically)
 - [x] M14 Configurable estimator divisor + `tokpress calibrate` (CLI/env/config `chars_per_token`, weighted suggestion from provider usage, byte-preserving `--apply`)
 - [x] M15 Per-provider/model estimator profiles (`calibrate --by-profile`, `[estimate.profiles]`, proxy resolution and `stats` by-profile totals)
+- [x] M16 Optional exact token counting via a local tokenizer command (`tokpress count --tokenizer-command`, `[estimate] tokenizer_command`, `TOKPRESS_TOKENIZER_COMMAND`; timeout, output cap, secret-free failures, tests)
 
 ## Upcoming milestones (M7–M11)
 
@@ -355,6 +356,35 @@ Acceptance (all met):
   keys and bodies stay out of the store and logs. Existing cargo error/failing-test diagnostics
   still survive compression at every divisor.
 
+### M16 — Optional exact token counting via a local tokenizer command
+
+Requested 2026-11-28 as the next candidate from the M1 "optional exact tokenizer later" note.
+Keep the zero-config heuristic as the default; do not bundle model vocabularies or add a large
+tokenizer dependency.
+
+Acceptance (all met):
+
+- `tokpress count` accepts `--tokenizer-command <exe>` (also `--tokenizer-command=<exe>`), env
+  `TOKPRESS_TOKENIZER_COMMAND`, and `[estimate] tokenizer_command`, with the usual precedence
+  CLI > env > file > none. `--no-tokenizer-command` ignores a configured command for one run.
+  Empty paths are rejected at parse time, and combining the two flags is an error.
+- Protocol: tokpress writes the UTF-8 text to the executable's stdin, closes it, and reads one
+  non-negative integer (surrounding whitespace allowed) from stdout. The executable is run
+  directly with no shell and no arguments; wrapper scripts supply options. stderr is discarded
+  so the command cannot leak input text or credentials.
+- Safety limits: stdout is capped at 64 KiB and the command has a 30-second timeout. On timeout
+  the whole child process group is killed on Unix, including helpers such as a shell's `sleep`.
+  A missing executable, non-zero exit, timeout, oversized output, non-UTF-8 output, multiple
+  lines, or a non-integer exits 1 with a clear error naming the command. The heuristic is never
+  silently substituted for a configured exact tokenizer, and input/output text is never echoed.
+- `count --json` adds `"tokenizer":"command"` or `"tokenizer":"heuristic"` while keeping every
+  existing field. `trim`, `serve`, the proxy and calibration keep the in-process heuristic, so a
+  broken external command can never break compression or a request.
+- Tests use project-written fake scripts for exact byte counts, CLI/env/config precedence, the
+  opt-out, missing/failing/invalid/oversized output, timeout and process-group cleanup, and
+  secret-free errors. A config-driven `trim` test proves the command is not invoked and cargo
+  errors, failing tests and `file:line` locations still survive compression.
+
 ## Owner review follow-ups (requested 2026-11-26, completed 2026-11-27)
 - [x] Auto-detection validates JSON before selecting JSON, keeps cargo/test output with embedded
   snapshot diffs on the cargo compressor, and only auto-selects diff for input that starts as a
@@ -378,6 +408,29 @@ Acceptance (all met):
   Entries retain their recorded Unix timestamp; exports contain only labels, sizes and counts.
 
 ## Log
+- 2026-11-28: **M16 optional exact token counting via a local tokenizer command.** The estimator
+  stays a zero-config, dependency-free heuristic by default, but `tokpress count` can now delegate
+  to any local exact tokenizer without bundling model vocabularies. The executable is selected by
+  `--tokenizer-command <exe>` (both `--opt value` and `--opt=value`), env
+  `TOKPRESS_TOKENIZER_COMMAND`, or `[estimate] tokenizer_command`; `--no-tokenizer-command` opts
+  out for one run. tokpress writes the text to its stdin, closes it, and reads one non-negative
+  integer from stdout. The command runs directly (no shell, no arguments), stderr is discarded,
+  output is capped at 64 KiB, and a 30-second timeout kills the whole Unix process group so helper
+  processes cannot keep the CLI waiting. Missing, failing, malformed, oversized or timed-out
+  commands exit 1 with a clear error that never echoes input or command output; the heuristic is
+  never silently used instead. `count --json` reports `"tokenizer":"command"` or
+  `"tokenizer":"heuristic"`; `trim`, `serve`, proxy measurement and calibration intentionally keep
+  the in-process heuristic so an external process cannot break a request. Config parsing rejects
+  empty commands, and `config.example.toml`, README, crate docs and help text document the
+  protocol and limits. Added 7 unit tests (parser, exact count, failures, oversized output,
+  timeout/process-group cleanup, empty command) and 3 CLI tests (precedence, secret-free failures,
+  trim never invoking the command while cargo diagnostics survive). No compressor changed, so the
+  measured corpus is unchanged: **6,944 → 4,546 estimated tokens (−34.5%)** and
+  **27,612 → 18,143 bytes (−34.3%)**. Suite now has **448 tests** (322 unit, 2 benchmark, 41 CLI,
+  20 packaging, 26 proxy, 11 release, 8 setup, 1 smoke, 5 transparent, 11 wrap, 1 doctest).
+  `cargo fmt --all`, `cargo build --workspace`, `cargo test --workspace` and
+  `cargo clippy --workspace --all-targets -- -D warnings` are green; tests use fake scripts and
+  fake data only, and no secrets appear in output or errors.
 - 2026-11-28: **M15 per-provider/model estimator profiles.** M14 calibrated one global divisor;
   M15 lets the proxy and `calibrate` learn per-profile values without shipping tokenizer data.
   Proxy entries now carry optional lower-cased `provider` and `model` labels derived from the
@@ -913,13 +966,13 @@ Acceptance (all met):
     `cargo clippy --workspace --all-targets -- -D warnings`.
 
 ## Next
-- All numbered milestones (M0–M15) and the requested layer-1 extensions (test runners, search
+- All numbered milestones (M0–M16) and the requested layer-1 extensions (test runners, search
   results, package installers, container logs, multi-language stack traces) are complete. Future
   work should be explicitly requested by the owner; do not start new unnumbered follow-up work
   on your own.
-- Candidates if the owner asks for more (in rough order of value): exact tokenizer support behind
-  the existing estimator, and an optional Python SDK built on the HTTP API. Per-provider/model
-  divisor profiles landed in M15. None of the remaining candidates is started.
+- The M1 exact-tokenizer candidate landed as M16: `tokpress count` can call a local exact-tokenizer
+  command without bundling vocabularies. The remaining candidate is an optional Python SDK built on
+  the HTTP API; it is not started.
 - For a release, bump `VERSION.md`, the workspace crate version, the npm packages and
   `Formula/tokpress.rb` together, push to `main`, and let the workflow build the six targets,
   tag `vX.Y.Z`, attach archives/checksums, and publish npm/crates.io only when the optional
