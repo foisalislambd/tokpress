@@ -1,0 +1,51 @@
+name: Bug report
+description: A defect in tokpress itself
+title: "[bug] "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for a report. If this is a **security vulnerability**, do not
+        use this form; report it privately via
+        [Security Advisories](https://github.com/foisalislambd/tokpress/security/advisories/new).
+        Redact API keys, tokens and request bodies from every field.
+  - type: input
+    id: version
+    attributes:
+      label: tokpress version
+      description: Output of `tokpress --version`, or the commit if you built from source.
+      placeholder: tokpress 1.0.0
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Linux
+        - macOS
+        - Windows
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you expected, and what actually happened.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: How to reproduce
+      description: Commands, a short input, and the output. Redact secrets.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Logs, config (with secrets removed), or a link to a PR.

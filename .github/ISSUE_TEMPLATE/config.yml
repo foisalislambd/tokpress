@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/foisalislambd/tokpress/security/advisories/new
+    about: Report security issues privately. Do not file a public issue.
+  - name: Documentation
+    url: https://github.com/foisalislambd/tokpress#documentation-index
+    about: Usage and setup questions that may already be answered in the docs.

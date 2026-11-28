@@ -1,0 +1,33 @@
+name: Feature request
+description: A proposal for new or changed behaviour
+title: "[feature] "
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please search existing issues first. This is for behaviour changes in
+        tokpress, not usage questions.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What is hard or missing today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: The proposal
+      description: What should tokpress do instead?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+      description: Workarounds, flags, or other tools you already tried.
+  - type: textarea
+    id: extra
+    attributes:
+      label: Additional context
