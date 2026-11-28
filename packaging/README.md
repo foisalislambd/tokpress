@@ -144,6 +144,33 @@ matching step; when it is absent that step is skipped:
 The workflow writes the npm token only to a private temporary `.npmrc`; it is
 never echoed. Never commit tokens or `.npmrc` files.
 
+### GitHub Packages (no extra secret)
+
+After the GitHub Release exists, the same `release` job publishes:
+
+- the scoped npm package `@foisalislambd/tokpress` and the six scoped platform
+  packages (`@foisalislambd/tokpress-linux-x64`, and the other `os`/`cpu`
+  variants) to `https://npm.pkg.github.com`;
+- the container image `ghcr.io/foisalislambd/tokpress` tagged `<version>` and
+  `latest`, for `linux/amd64` and `linux/arm64`.
+
+These steps use `GITHUB_TOKEN` with `permissions: packages: write`. They do not
+need `NPM_TOKEN` or any other new secret. The in-repo `npm/` package names stay
+unscoped so a future npmjs publish is unchanged; `scripts/publish-github-npm.sh`
+rewrites the names on a temporary copy.
+
+Packages from a public repository may still be private until a repository admin
+makes them public under the repository's Packages settings.
+
+To publish GitHub Packages for an already-released tag (for example v1.0.0)
+**without** moving the tag or recreating the GitHub Release, run
+`.github/workflows/packages.yml` via `workflow_dispatch` and pass the tag.
+`scripts/publish-ghcr.sh` builds the image from the Linux archives using the
+root `Dockerfile` (OCI labels for source, license and description).
+
+Cargo and PyPI are not published to GitHub Packages; they stay as release
+assets and (when their tokens exist) crates.io / PyPI.
+
 ## Release checklist
 
 1. Bump the workspace version in `Cargo.toml`, every npm package version and
@@ -154,6 +181,7 @@ never echoed. Never commit tokens or `.npmrc` files.
 3. Locally verify `sh scripts/version.sh read` and `sh scripts/version.sh decide
    <X.Y.Z> <latest-tag>`; commit and push to `main`.
 4. The release workflow builds the six targets, creates `vX.Y.Z`, attaches the
-   archives/checksums, and publishes npm/crates.io only if their tokens exist.
+   archives/checksums, publishes GitHub Packages (npm + GHCR) with
+   `GITHUB_TOKEN`, and publishes npmjs/crates.io only if their tokens exist.
 5. Never commit `dist/`, binaries, npm tarballs or generated `LICENSE` copies
    under `npm/`.

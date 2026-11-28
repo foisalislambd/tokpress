@@ -5,6 +5,13 @@ All notable changes to tokpress are recorded here. The release version lives in
 
 ## [Unreleased]
 
+### Packaging
+- GitHub Packages: scoped npm package `@foisalislambd/tokpress` (and scoped platform
+  packages) on `npm.pkg.github.com`, and `ghcr.io/foisalislambd/tokpress` tagged
+  `<version>` and `latest` (linux/amd64, linux/arm64). Published with `GITHUB_TOKEN`
+  on each release. `.github/workflows/packages.yml` can backfill an existing tag
+  without moving it or recreating the GitHub Release.
+
 ### Documentation
 - Community files for a public project: contributing guide, Contributor Covenant 2.1,
   security policy (private GitHub advisories), issue and pull-request templates,

@@ -25,8 +25,9 @@ Use this list before deploying tokpress or cutting a release:
 - **Release workflow.** `VERSION.md` is the single source of truth. A push to
   `main` tags and releases only when the version is strictly greater than the
   latest `vX.Y.Z` tag and every check passes; the six platform archives,
-  checksums and `SHA256SUMS` are attached to the GitHub release. npm and
-  crates.io publishing run only when `NPM_TOKEN` / `CARGO_REGISTRY_TOKEN` exist,
+  checksums and `SHA256SUMS` are attached to the GitHub release. The scoped npm
+  package and the GHCR image are published to GitHub Packages with `GITHUB_TOKEN`.
+  npmjs and crates.io publishing run only when `NPM_TOKEN` / `CARGO_REGISTRY_TOKEN` exist,
   and tokens are never echoed.
 - **Secret redaction.** API keys and `Authorization` headers are forwarded to the
   upstream untouched but never logged, stored in stats, written to configs or

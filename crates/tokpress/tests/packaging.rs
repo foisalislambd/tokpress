@@ -616,6 +616,8 @@ fn packaging_scripts_are_executable() {
         "scripts/package-release.sh",
         "scripts/pack-npm.sh",
         "scripts/update-homebrew.sh",
+        "scripts/publish-github-npm.sh",
+        "scripts/publish-ghcr.sh",
         "npm/tokpress/bin/tokpress.js",
     ] {
         let path = repo_root().join(relative);
@@ -1215,4 +1217,140 @@ fn readme_lists_install_methods_easiest_first() {
         .expect("Rust crate API section");
     assert!(library > binaries);
     assert!(readme[library..].contains("use tokpress::compress"));
+}
+
+#[cfg(unix)]
+#[test]
+fn publish_github_npm_rewrites_packages_to_the_github_scope() {
+    let temp = TempDir::new("github-npm");
+    let release = temp.path().join("release");
+    fs::create_dir_all(&release).expect("release dir");
+    for target in targets() {
+        let binary = if target.os == "win32" {
+            "fake windows binary\n"
+        } else {
+            FAKE_TOKPRESS
+        };
+        make_release_archive(&release, &target.triple, binary);
+    }
+
+    let out = temp.path().join("scoped-npm");
+    let output = Command::new("sh")
+        .arg(repo_root().join("scripts/publish-github-npm.sh"))
+        .args([
+            "--release-dir",
+            release.to_str().expect("release dir"),
+            "--version",
+            "1.0.0",
+            "--stage-only",
+            "--out",
+            out.to_str().expect("out dir"),
+        ])
+        .output()
+        .expect("run publish-github-npm.sh");
+    assert!(
+        output.status.success(),
+        "publish-github-npm --stage-only failed\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let root = read_json(&out.join("tokpress/package.json"));
+    assert_eq!(root["name"], "@foisalislambd/tokpress");
+    assert_eq!(
+        root["publishConfig"]["registry"],
+        "https://npm.pkg.github.com"
+    );
+    let optional = root["optionalDependencies"]
+        .as_object()
+        .expect("scoped optionalDependencies");
+    for target in targets() {
+        let scoped = format!("@foisalislambd/{}", target.npm);
+        assert!(
+            optional.contains_key(&scoped),
+            "missing scoped optional dependency {scoped}"
+        );
+        assert!(
+            !optional.contains_key(&target.npm),
+            "unscoped {} left behind",
+            target.npm
+        );
+        let platform = read_json(&out.join("platforms").join(&target.npm).join("package.json"));
+        assert_eq!(platform["name"], scoped);
+        assert_eq!(
+            platform["publishConfig"]["registry"],
+            "https://npm.pkg.github.com"
+        );
+    }
+
+    // The in-repo packages must stay unscoped so npmjs publishing still works.
+    let git_root = read_json(&repo_root().join("npm/tokpress/package.json"));
+    assert_eq!(git_root["name"], "tokpress");
+}
+
+#[cfg(unix)]
+#[test]
+fn publish_ghcr_stages_linux_binaries_for_both_architectures() {
+    let temp = TempDir::new("github-ghcr");
+    let release = temp.path().join("release");
+    fs::create_dir_all(&release).expect("release dir");
+    make_release_archive(&release, "x86_64-unknown-linux-gnu", FAKE_TOKPRESS);
+    make_release_archive(&release, "aarch64-unknown-linux-gnu", FAKE_TOKPRESS);
+
+    let out = temp.path().join("context");
+    let output = Command::new("sh")
+        .arg(repo_root().join("scripts/publish-ghcr.sh"))
+        .args([
+            "--release-dir",
+            release.to_str().expect("release dir"),
+            "--version",
+            "1.0.0",
+            "--stage-only",
+            "--out",
+            out.to_str().expect("out dir"),
+        ])
+        .output()
+        .expect("run publish-ghcr.sh");
+    assert!(
+        output.status.success(),
+        "publish-ghcr --stage-only failed\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(out.join("Dockerfile").is_file());
+    assert!(out.join("binaries/amd64/tokpress").is_file());
+    assert!(out.join("binaries/arm64/tokpress").is_file());
+}
+
+#[test]
+fn github_package_scripts_never_echo_tokens() {
+    for relative in [
+        "scripts/publish-github-npm.sh",
+        "scripts/publish-ghcr.sh",
+        ".github/workflows/packages.yml",
+        ".github/workflows/release.yml",
+    ] {
+        let source = fs::read_to_string(repo_root().join(relative)).expect(relative);
+        for forbidden in [
+            "echo $GITHUB_TOKEN",
+            "echo \"$GITHUB_TOKEN\"",
+            "echo ${GITHUB_TOKEN}",
+            "echo $NPM_TOKEN",
+            "printenv",
+            "set -x",
+        ] {
+            assert!(
+                !source.contains(forbidden),
+                "{relative} must not print secrets: found {forbidden}"
+            );
+        }
+    }
+}
+
+#[test]
+fn npm_launcher_resolves_the_github_packages_scope() {
+    let launcher =
+        fs::read_to_string(repo_root().join("npm/tokpress/bin/tokpress.js")).expect("launcher");
+    assert!(launcher.contains("@foisalislambd/${packageName}"));
+    assert!(launcher.contains("packageCandidates"));
 }

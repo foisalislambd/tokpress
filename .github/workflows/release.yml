@@ -5,6 +5,12 @@ name: release
 # when VERSION.md is strictly newer than the greatest existing `vX.Y.Z` tag and
 # every check/build job succeeds. A missing npm or crates.io token only skips
 # that publish step; the workflow still succeeds.
+#
+# GitHub Packages (the scoped npm package on npm.pkg.github.com and the GHCR
+# image) are published with GITHUB_TOKEN after the GitHub Release exists; no
+# extra secret is required. To publish packages for an already-released tag
+# without moving the tag or recreating the release, use
+# .github/workflows/packages.yml (workflow_dispatch).
 
 on:
   push:
@@ -150,6 +156,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      packages: write
     env:
       # `secrets` is not available in step-level `if:`, so presence is decided
       # here. Only a boolean is exposed; token values are never printed.
@@ -238,3 +245,27 @@ jobs:
             (cd "$package" && npm publish --access public)
           done
           (cd npm/tokpress && npm publish --access public)
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "20"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish scoped npm packages to GitHub Packages
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          sh scripts/publish-github-npm.sh --release-dir dist --version "${{ needs.version.outputs.version }}"
+
+      - name: Publish the multi-arch container image to GHCR
+        run: |
+          set -euo pipefail
+          sh scripts/publish-ghcr.sh --release-dir dist --version "${{ needs.version.outputs.version }}"

@@ -563,3 +563,93 @@ fn docs_document_the_version_policy_and_optional_secrets() {
     assert!(readme.contains("VERSION.md"));
     assert!(readme.contains("CARGO_REGISTRY_TOKEN"));
 }
+
+#[test]
+fn packages_workflow_publishes_an_existing_release_without_retagging() {
+    let workflow = fs::read_to_string(repo_root().join(".github/workflows/packages.yml"))
+        .expect("packages workflow");
+    for expected in [
+        "workflow_dispatch:",
+        "packages: write",
+        "default: \"v1.0.0\"",
+        "scripts/publish-github-npm.sh",
+        "scripts/publish-ghcr.sh",
+        "ghcr.io",
+        "npm.pkg.github.com",
+        "secrets.GITHUB_TOKEN",
+        "gh release download",
+        "sha256sum -c --ignore-missing SHA256SUMS",
+    ] {
+        assert!(
+            workflow.contains(expected),
+            "packages workflow is missing {expected}"
+        );
+    }
+    for forbidden in [
+        "git tag ",
+        "git push origin",
+        "gh release create",
+        "gh release upload",
+        "cargo publish",
+        "npm publish --access public",
+        "pull_request",
+        "echo $GITHUB_TOKEN",
+        "echo \"$GITHUB_TOKEN\"",
+        "echo ${GITHUB_TOKEN}",
+        "echo $NPM_TOKEN",
+        "set -x",
+        "printenv",
+        "cat \"$npmrc\"",
+    ] {
+        assert!(
+            !workflow.contains(forbidden),
+            "packages workflow must not {forbidden}"
+        );
+    }
+}
+
+#[test]
+fn dockerfile_declares_required_oci_labels() {
+    let dockerfile = fs::read_to_string(repo_root().join("Dockerfile")).expect("Dockerfile");
+    for expected in [
+        "org.opencontainers.image.source=\"https://github.com/foisalislambd/tokpress\"",
+        "org.opencontainers.image.licenses=\"Apache-2.0\"",
+        "org.opencontainers.image.description=\"Compress LLM tool output and logs — fewer tokens, every error kept.\"",
+        "ENTRYPOINT [\"/usr/local/bin/tokpress\"]",
+        "binaries/${TARGETARCH}/tokpress",
+        "USER nobody",
+    ] {
+        assert!(
+            dockerfile.contains(expected),
+            "Dockerfile is missing {expected}"
+        );
+    }
+}
+
+#[test]
+fn release_workflow_publishes_github_packages_with_the_builtin_token() {
+    let workflow = release_workflow();
+    for expected in [
+        "packages: write",
+        "scripts/publish-github-npm.sh",
+        "scripts/publish-ghcr.sh",
+        "docker/login-action@v3",
+        "docker/setup-buildx-action@v3",
+        "ghcr.io",
+    ] {
+        assert!(
+            workflow.contains(expected),
+            "release workflow is missing {expected}"
+        );
+    }
+    for forbidden in [
+        "echo $GITHUB_TOKEN",
+        "echo \"$GITHUB_TOKEN\"",
+        "echo ${GITHUB_TOKEN}",
+    ] {
+        assert!(
+            !workflow.contains(forbidden),
+            "release workflow must not print secrets: found {forbidden}"
+        );
+    }
+}

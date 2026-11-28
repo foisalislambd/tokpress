@@ -24,11 +24,12 @@ $ cargo test 2>&1 | tokpress trim --stats > /dev/null
 tokpress: kind=cargo tokens 48789 -> 4963 (89.8% saved), bytes 195154 -> 19852
 ```
 
-> **Status: v1.0.0, feature complete.** Milestones M0–M27 are done. 616 Rust tests, 16 Python SDK
+> **Status: v1.0.0, feature complete.** Milestones M0–M27 are done. 623 Rust tests, 16 Python SDK
 > tests and 3 npm launcher tests pass, and release binaries for six platforms are published on the
 > [releases page](https://github.com/foisalislambd/tokpress/releases) with SHA-256 checksums.
-> The crates.io crate and npm packages are **not published** (no registry tokens are configured);
-> see [Install](#install) for what works today.
+> The crates.io crate and the public npmjs `tokpress` package are **not published** (no registry
+> tokens are configured). The scoped GitHub Packages npm package and the GHCR image **are**
+> published; see [Install](#install).
 
 ## Table of contents
 
@@ -190,8 +191,9 @@ See [docs/library.md](docs/library.md).
 
 ## Install
 
-Pick one. The prebuilt binaries and the installer scripts work today; npm and crates.io are
-listed because the packaging exists in this repository, but they are **not published** yet.
+Pick one. The prebuilt binaries, the installer scripts, the GitHub Packages npm package and
+the GHCR image work today. The public npmjs package and crates.io crate are listed because the
+packaging exists in this repository, but they are **not published** yet.
 
 ### Release binaries (recommended today)
 
@@ -233,14 +235,46 @@ tokpress --version
 ### npm
 
 Prebuilt binary for Linux, macOS and Windows on x64 and arm64; no compiler needed.
-**Not published to the npm registry yet** (no npm token is configured for the release workflow).
-Until it is, use the release binaries above; the `npm/` packages in this repository build
-from the same archives.
+**Not published to the public npmjs registry yet** (no npm token is configured for the release
+workflow). Until it is, use the [GitHub Packages](#github-packages) install below, or the release
+binaries above; the `npm/` packages in this repository build from the same archives.
 
 ```sh
 npm install -g tokpress
 tokpress --version
 ```
+
+### GitHub Packages
+
+The scoped npm package and the container image are published on every release (and were
+published for v1.0.0) with `GITHUB_TOKEN`; no extra secret is required. Packages from a
+public repository may still be **private** until a repository admin makes them public
+under the repository's Packages settings. If they are private, authenticate with a token
+that can read packages.
+
+**npm** (`@foisalislambd/tokpress` on `npm.pkg.github.com`), plus the matching scoped
+platform packages the launcher needs:
+
+```sh
+# In a user or project .npmrc — do not commit a token.
+# A GitHub token with `read:packages` is enough once the package is public to you.
+printf '@foisalislambd:registry=https://npm.pkg.github.com\n//npm.pkg.github.com/:_authToken=%s\n' "$GITHUB_TOKEN" > .npmrc
+npm install -g @foisalislambd/tokpress
+tokpress --version
+```
+
+**Container image** (`ghcr.io/foisalislambd/tokpress`), multi-arch `linux/amd64` and
+`linux/arm64`, tagged `1.0.0` and `latest`:
+
+```sh
+docker pull ghcr.io/foisalislambd/tokpress:1.0.0
+docker run --rm ghcr.io/foisalislambd/tokpress:1.0.0 --version
+# also: docker pull ghcr.io/foisalislambd/tokpress:latest
+```
+
+If the image is private, run `docker login ghcr.io` first. Cargo and PyPI are not
+published to GitHub Packages; those install paths stay as release assets and
+(when tokens exist) crates.io / PyPI.
 
 ### One-line installers
 
@@ -556,7 +590,7 @@ crates/tokpress/src
 ├── stats.rs       JSONL store, filters, CSV
 ├── tokens.rs      heuristic estimator and profiles      tokenizer.rs  optional exact tokenizer
 ├── config.rs      TOML config                           cli.rs        the full CLI
-npm/  python/  packaging/  scripts/  Formula/  .github/workflows/release.yml
+npm/  python/  packaging/  scripts/  Formula/  Dockerfile  .github/workflows/release.yml  packages.yml
 ```
 
 Dependencies: `serde_json`, `tiny_http`, `ureq` (rustls), `rcgen`, `rustls`, `pem`, all
@@ -568,7 +602,7 @@ permissively licensed. Request flow and module details: [docs/development.md](do
 sh scripts/test-all.sh     # fmt, clippy -D warnings, build, tests, Python SDK, end-to-end
 ```
 
-At the final commit: **616 Rust tests** (448 unit, 167 integration across 9 suites, 1 doc-test),
+At the final commit: **623 Rust tests** (448 unit, 174 integration across 9 suites, 1 doc-test),
 **16 Python SDK tests** and **3 npm launcher tests** all pass; `cargo fmt --check`,
 `cargo clippy --all-targets -- -D warnings` and `cargo build --release` are clean. The end-to-end
 step starts a loopback mock upstream plus `tokpress serve`, proves that errors survive and
@@ -583,7 +617,10 @@ Before deploying, see the [production readiness checklist](docs/production-readi
 `VERSION.md` is the single source of truth for the version. A push to `main` runs
 `.github/workflows/release.yml`; a `vX.Y.Z` tag and GitHub release (six platform archives,
 checksums, `SHA256SUMS`) are created **only** when `VERSION.md` is strictly newer than the greatest
-existing tag **and** all checks and builds pass. npm and crates.io publishing run only when
+existing tag **and** all checks and builds pass. The scoped GitHub Packages npm package and
+the GHCR image are published with `GITHUB_TOKEN` (no extra secret). To publish those packages for
+an already-released tag without moving the tag or recreating the release, run
+`.github/workflows/packages.yml`. npmjs and crates.io publishing run only when
 `NPM_TOKEN` / `CARGO_REGISTRY_TOKEN` secrets exist. To release: bump `VERSION.md`, keep the crate,
 npm, Python and Homebrew versions in sync (a test enforces it), and merge. Details:
 [docs/development.md](docs/development.md#release-process) and [packaging/README.md](packaging/README.md).
@@ -600,7 +637,9 @@ npm, Python and Homebrew versions in sync (a test enforces it), and merge. Detai
 - Gemini function responses carry no tool-call IDs, so read dedup applies only when a tool name
   maps to one unambiguous file path.
 - Source diffs and short failing logs compress very little by design.
-- The crates.io crate and npm packages are not published yet (see [Install](#install)); release binaries, the installers and source builds are.
+- The crates.io crate and the public npmjs package are not published yet; the GitHub Packages
+  npm package and GHCR image are (see [Install](#install)). Release binaries, the installers
+  and source builds also work today.
 
 ## Documentation index
 

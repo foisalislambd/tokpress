@@ -62,9 +62,11 @@ Other top-level directories:
 | `npm/` | `tokpress` launcher package and six per-platform packages |
 | `python/` | dependency-free Python SDK (`tokpress-sdk`) and its tests |
 | `packaging/` | release target table, asset names, release notes (`targets.json`) |
-| `scripts/` | `test-all.sh`, install scripts, `version.sh`, `pack-npm.sh`, `package-release.sh`, `update-homebrew.sh` |
+| `scripts/` | `test-all.sh`, install scripts, `version.sh`, `pack-npm.sh`, `package-release.sh`, `update-homebrew.sh`, `publish-github-npm.sh`, `publish-ghcr.sh` |
 | `Formula/` | Homebrew formula (builds the tagged source) |
-| `.github/workflows/release.yml` | checks, release builds, tag and GitHub release |
+| `.github/workflows/release.yml` | checks, release builds, tag, GitHub release, GitHub Packages |
+| `.github/workflows/packages.yml` | `workflow_dispatch` publish of GitHub Packages for an existing tag |
+| `Dockerfile` | GHCR image, built from the Linux release binaries |
 
 ## Testing
 
@@ -90,7 +92,7 @@ The script runs, in order:
 Individual pieces:
 
 ```sh
-cargo test --workspace                       # 616 Rust tests
+cargo test --workspace                       # 623 Rust tests
 python3 -m unittest discover -s python/tests # 16 Python SDK tests
 node --test npm/tokpress/test/platform.test.js   # 3 npm launcher tests
 cargo run --release --example bench          # fixture savings table
@@ -125,7 +127,8 @@ release version (first non-empty, non-comment line, plain `X.Y.Z`).
 4. `.github/workflows/release.yml` runs on every push to `main`:
    * the `version` job compares `VERSION.md` with the greatest existing `vX.Y.Z` tag using `scripts/version.sh` (real semver ordering);
    * the `check` job runs `scripts/test-all.sh`;
-   * only when the version is strictly newer **and** the checks pass, `build` creates archives for six targets (Linux, macOS, Windows × x64, arm64) and `publish` tags `vX.Y.Z`, creates the GitHub release with archives, `.sha256` files and `SHA256SUMS`, and publishes to crates.io and npm only when `CARGO_REGISTRY_TOKEN` / `NPM_TOKEN` secrets exist.
+   * only when the version is strictly newer **and** the checks pass, `build` creates archives for six targets (Linux, macOS, Windows × x64, arm64) and `publish` tags `vX.Y.Z`, creates the GitHub release with archives, `.sha256` files and `SHA256SUMS`, publishes the scoped npm package and GHCR image to GitHub Packages with `GITHUB_TOKEN`, and publishes to crates.io and npmjs only when `CARGO_REGISTRY_TOKEN` / `NPM_TOKEN` secrets exist.
+   * To publish GitHub Packages for an already-released tag without moving the tag or recreating the release, run `.github/workflows/packages.yml` with `workflow_dispatch`.
 5. No tag is created when the version did not increase, so ordinary merges do not release.
 
 Details of the asset names, targets and npm layout are in [`packaging/README.md`](../packaging/README.md).
