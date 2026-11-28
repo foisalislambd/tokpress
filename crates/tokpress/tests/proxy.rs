@@ -18,6 +18,7 @@ use tokpress::stats::StatsStore;
 const CARGO: &str = include_str!("fixtures/cargo_test_output.txt");
 const GRADLE_FAILURE: &str = include_str!("fixtures/gradle_build_failure.txt");
 const TERRAFORM_FAILURE: &str = include_str!("fixtures/terraform_plan_failure.txt");
+const KUBECTL_DESCRIBE: &str = include_str!("fixtures/kubectl_describe_failure.txt");
 const READ: &str = include_str!("fixtures/repeated_file_read.txt");
 const FAKE_KEY: &str = "sk-test-tokpress-not-real";
 const ANTHROPIC_FAKE_KEY: &str = "ant-test-tokpress-not-real";
@@ -872,6 +873,78 @@ fn terraform_tool_output_is_compressed_and_keeps_errors_secret_free() {
     assert!(!stored.contains(FAKE_KEY));
     assert!(!stored.contains("Invalid value for variable"));
     assert!(!stored.contains("main.tf"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn kubectl_tool_output_is_compressed_and_keeps_warnings_secret_free() {
+    let dir = std::env::temp_dir().join(format!("tokpress-proxy-kubectl-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create stats dir");
+    let path = dir.join("stats.jsonl");
+
+    let (mock_address, mock) = spawn_mock(|request, mut stream| {
+        let body: Value = serde_json::from_slice(&request.body).expect("forwarded JSON");
+        let content = body["messages"][2]["content"]
+            .as_str()
+            .expect("tool content is a string");
+        assert!(
+            content.len() < KUBECTL_DESCRIBE.len(),
+            "kubectl output must be compressed"
+        );
+        assert!(!content.contains("Successfully assigned default/web"));
+        assert!(content.contains("kubernetes progress line(s) omitted"));
+        assert!(content.contains("Warning  BackOff"));
+        assert!(content.contains("Warning  FailedMount"));
+        assert!(content.contains("prober.go:121"));
+        assert!(content.contains("Ready          False"));
+        respond(
+            &mut stream,
+            200,
+            "OK",
+            &[("Content-Type", "application/json")],
+            br#"{"id":"chatcmpl-kubectl","choices":[]}"#,
+        );
+    });
+
+    let proxy = start_proxy_with_store(
+        format!("http://{mock_address}"),
+        true,
+        true,
+        StatsStore::new(&path),
+    );
+    let body = chat_request(KUBECTL_DESCRIBE, false);
+    let mut client = send_request(
+        proxy.address,
+        "POST",
+        "/v1/chat/completions",
+        &[
+            ("Authorization", "Bearer sk-test-tokpress-not-real"),
+            ("Content-Type", "application/json"),
+        ],
+        body.as_bytes(),
+    );
+    let raw = read_all(&mut client);
+    let (status, _, _) = parse_response(&raw);
+    assert_eq!(status, 200);
+
+    mock.join().expect("mock thread");
+    let logs = proxy.finish();
+    let joined = logs.join("\n");
+    assert!(joined.contains("tool output"), "{joined}");
+    assert!(!joined.contains(FAKE_KEY), "{joined}");
+    assert!(!joined.contains("Liveness probe failed"), "{joined}");
+
+    let outcome = wait_for_stats(&path, 1);
+    assert_eq!(outcome.summary.totals.requests, 1);
+    assert_eq!(outcome.summary.totals.tool_outputs, 1);
+    assert!(outcome.summary.totals.before_tokens > outcome.summary.totals.after_tokens);
+    assert!(outcome.summary.totals.saved_bytes() > 0);
+
+    let stored = std::fs::read_to_string(&path).expect("stored stats line");
+    assert!(!stored.contains(FAKE_KEY));
+    assert!(!stored.contains("Liveness probe failed"));
+    assert!(!stored.contains("web-7d9f8c6b4-x2kqp"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -38,6 +38,10 @@ const SBT_BUILD: &str = include_str!("fixtures/sbt_build_output.txt");
 const TERRAFORM_PLAN: &str = include_str!("fixtures/terraform_plan_output.txt");
 const TERRAFORM_FAILURE: &str = include_str!("fixtures/terraform_plan_failure.txt");
 const TERRAFORM_APPLY: &str = include_str!("fixtures/terraform_apply_output.txt");
+const KUBECTL_ROLLOUT: &str = include_str!("fixtures/kubectl_rollout_output.txt");
+const KUBECTL_APPLY: &str = include_str!("fixtures/kubectl_apply_failure.txt");
+const KUBECTL_DESCRIBE: &str = include_str!("fixtures/kubectl_describe_failure.txt");
+const KUBECTL_PORTFORWARD: &str = include_str!("fixtures/kubectl_portforward_output.txt");
 const TSC: &str = include_str!("fixtures/tsc_output.txt");
 const RUFF: &str = include_str!("fixtures/ruff_output.txt");
 const ESLINT: &str = include_str!("fixtures/eslint_output.txt");
@@ -792,6 +796,136 @@ fn terraform_progress_switch_honours_config_file() {
     );
     assert!(cli_wins.status.success());
     assert!(stdout(&cli_wins).contains("terraform progress line(s) omitted"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn kubectl_logs_are_compressed_and_keep_warnings_conflicts_and_summaries() {
+    for (name, fixture) in [
+        ("rollout", KUBECTL_ROLLOUT),
+        ("apply", KUBECTL_APPLY),
+        ("describe", KUBECTL_DESCRIBE),
+        ("port-forward", KUBECTL_PORTFORWARD),
+    ] {
+        let out = run(&["trim", "--stats"], fixture.as_bytes());
+        assert!(out.status.success(), "{name}");
+        let text = stdout(&out);
+        assert!(
+            stderr(&out).contains("kind=kubernetes"),
+            "{name}: {}",
+            stderr(&out)
+        );
+        assert!(
+            text.contains("kubernetes progress line(s) omitted"),
+            "{name}"
+        );
+        assert!(text.len() < fixture.len(), "{name} must be smaller");
+    }
+
+    let rollout = run(&["trim", "--stats"], KUBECTL_ROLLOUT.as_bytes());
+    assert!(!stdout(&rollout).contains("Waiting for deployment"));
+    assert!(stdout(&rollout).contains("deployment \"web\" successfully rolled out"));
+
+    let apply = run(&["trim", "--stats"], KUBECTL_APPLY.as_bytes());
+    let text = stdout(&apply);
+    assert!(!text.contains("deployment.apps/web unchanged"));
+    assert!(text.contains("service/api created"));
+    assert!(text.contains("Error from server (Conflict): error when applying patch:"));
+    assert!(text.contains("  at spec.template.spec.containers[name=\"api\"].image"));
+    assert!(text.contains("Invalid value"));
+
+    let describe = run(&["trim", "--stats"], KUBECTL_DESCRIBE.as_bytes());
+    let text = stdout(&describe);
+    assert!(!text.contains("Successfully assigned default/web"));
+    assert!(!text.contains("Created container web"));
+    assert!(text.contains("Warning  BackOff"));
+    assert!(text.contains("Warning  Unhealthy"));
+    assert!(text.contains("Warning  FailedMount"));
+    assert!(text.contains("prober.go:121"));
+    assert!(text.contains("Exit Code:    1"));
+    assert!(text.contains("Ready          False"));
+
+    let portforward = run(&["trim", "--stats"], KUBECTL_PORTFORWARD.as_bytes());
+    let text = stdout(&portforward);
+    assert!(!text.contains("Handling connection for"));
+    assert!(text.contains("Forwarding from 127.0.0.1:18080 -> 8080"));
+    assert!(text.contains("error: lost connection to pod"));
+}
+
+#[test]
+fn kubernetes_kind_can_be_forced_and_progress_can_be_kept() {
+    let forced = run(
+        &["trim", "--kind", "kubernetes"],
+        KUBECTL_ROLLOUT.as_bytes(),
+    );
+    assert!(forced.status.success());
+    assert!(stdout(&forced).contains("kubernetes progress line(s) omitted"));
+
+    let kept = run(
+        &[
+            "trim",
+            "--kind",
+            "kubernetes",
+            "--no-drop-kubernetes-progress",
+        ],
+        KUBECTL_APPLY.as_bytes(),
+    );
+    assert!(kept.status.success());
+    assert_eq!(stdout(&kept), KUBECTL_APPLY);
+
+    let env_kept = run_with(
+        &["trim", "--kind", "kubernetes"],
+        KUBECTL_APPLY.as_bytes(),
+        &[("TOKPRESS_DROP_KUBERNETES_PROGRESS", "false")],
+    );
+    assert!(env_kept.status.success());
+    assert_eq!(stdout(&env_kept), KUBECTL_APPLY);
+
+    // CLI wins over the environment.
+    let cli_wins = run_with(
+        &["trim", "--kind", "kubernetes", "--drop-kubernetes-progress"],
+        KUBECTL_APPLY.as_bytes(),
+        &[("TOKPRESS_DROP_KUBERNETES_PROGRESS", "false")],
+    );
+    assert!(cli_wins.status.success());
+    assert!(stdout(&cli_wins).contains("kubernetes progress line(s) omitted"));
+
+    let app = b"INFO deploying via kubernetes\nINFO kubectl apply finished\nINFO server started\n";
+    let log = run(&["trim"], app);
+    assert!(log.status.success());
+    assert_eq!(log.stdout, app);
+}
+
+#[test]
+fn kubernetes_progress_switch_honours_config_file() {
+    let dir = temp_dir("kubernetes-config");
+    let config = dir.join("config.toml");
+    fs::write(
+        &config,
+        "[trim]\nkind = \"kubernetes\"\ndrop_kubernetes_progress = false\n",
+    )
+    .expect("write config");
+    let path = config.display().to_string();
+
+    let from_config = run(
+        &["trim", "--config", path.as_str()],
+        KUBECTL_APPLY.as_bytes(),
+    );
+    assert!(from_config.status.success());
+    assert_eq!(stdout(&from_config), KUBECTL_APPLY);
+
+    let cli_wins = run(
+        &[
+            "trim",
+            "--config",
+            path.as_str(),
+            "--drop-kubernetes-progress",
+        ],
+        KUBECTL_APPLY.as_bytes(),
+    );
+    assert!(cli_wins.status.success());
+    assert!(stdout(&cli_wins).contains("kubernetes progress line(s) omitted"));
 
     let _ = fs::remove_dir_all(&dir);
 }

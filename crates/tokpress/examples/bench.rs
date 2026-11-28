@@ -102,6 +102,22 @@ const CASES: &[Case] = &[
         text: include_str!("../tests/fixtures/terraform_apply_output.txt"),
     },
     Case {
+        name: "kubectl_rollout_output.txt",
+        text: include_str!("../tests/fixtures/kubectl_rollout_output.txt"),
+    },
+    Case {
+        name: "kubectl_apply_failure.txt",
+        text: include_str!("../tests/fixtures/kubectl_apply_failure.txt"),
+    },
+    Case {
+        name: "kubectl_describe_failure.txt",
+        text: include_str!("../tests/fixtures/kubectl_describe_failure.txt"),
+    },
+    Case {
+        name: "kubectl_portforward_output.txt",
+        text: include_str!("../tests/fixtures/kubectl_portforward_output.txt"),
+    },
+    Case {
         name: "tsc_output.txt",
         text: include_str!("../tests/fixtures/tsc_output.txt"),
     },
