@@ -1,0 +1,11 @@
+rake db:migrate
+** Invoke db:migrate (first_time)
+** Invoke db:load_config (first_time)
+** Execute db:load_config
+** Execute db:migrate
+rake aborted!
+NameError: undefined local variable or method `database_url' for main:Object
+/home/dev/app/Rakefile:12:in `block in <top (required)>'
+/home/dev/app/Rakefile:8:in `<top (required)>'
+Tasks: TOP => db:migrate => db:load_config
+(See full trace by running task with --trace)

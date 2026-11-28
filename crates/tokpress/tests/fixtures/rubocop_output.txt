@@ -1,0 +1,14 @@
+Inspecting 42 files
+................................C.........C
+
+Offenses:
+
+app/models/user.rb:12:5: C: [Correctable] Style/RedundantReturn: Avoid redundant return.
+  return user
+  ^^^^^^^^^^^
+
+spec/models/user_spec.rb:42:11: W: Lint/UselessAssignment: Useless assignment to variable - `user`.
+  user = build(:user)
+  ^^^^^
+
+42 files inspected, 2 offenses detected, 0 offenses corrected

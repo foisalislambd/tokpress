@@ -20,6 +20,8 @@ const GRADLE_FAILURE: &str = include_str!("fixtures/gradle_build_failure.txt");
 const CMAKE_FAILURE: &str = include_str!("fixtures/cmake_build_failure.txt");
 const VITE_FAILURE: &str = include_str!("fixtures/vite_build_failure.txt");
 const ASTRO_FAILURE: &str = include_str!("fixtures/astro_build_failure.txt");
+const RSPEC_FAILURE: &str = include_str!("fixtures/rspec_output.txt");
+const RUBOCOP_OFFENSES: &str = include_str!("fixtures/rubocop_output.txt");
 const TERRAFORM_FAILURE: &str = include_str!("fixtures/terraform_plan_failure.txt");
 const KUBECTL_DESCRIBE: &str = include_str!("fixtures/kubectl_describe_failure.txt");
 const READ: &str = include_str!("fixtures/repeated_file_read.txt");
@@ -951,6 +953,152 @@ fn anthropic_frontend_tool_result_is_compressed_and_keeps_the_failing_page() {
     let stored = std::fs::read_to_string(&path).expect("stored stats line");
     assert!(!stored.contains(ANTHROPIC_FAKE_KEY));
     assert!(!stored.contains("getEntry"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ruby_tool_output_is_compressed_and_keeps_failures_secret_free() {
+    let dir = std::env::temp_dir().join(format!("tokpress-proxy-ruby-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create stats dir");
+    let path = dir.join("stats.jsonl");
+
+    let (mock_address, mock) = spawn_mock(|request, mut stream| {
+        let body: Value = serde_json::from_slice(&request.body).expect("forwarded JSON");
+        let content = body["messages"][2]["content"]
+            .as_str()
+            .expect("tool content is a string");
+        assert!(
+            content.len() < RSPEC_FAILURE.len(),
+            "RSpec output must shrink"
+        );
+        assert!(!content.contains("....F"));
+        assert!(!content.contains("Finished in 0.42 seconds"));
+        assert!(content.contains("1) User#validate rejects a blank email"));
+        assert!(content.contains("Failure/Error: expect(user).not_to be_valid"));
+        assert!(content
+            .contains("# ./spec/models/user_spec.rb:42:in `block (3 levels) in <top (required)>'"));
+        assert!(content.contains("48 examples, 2 failures"));
+        assert!(content.contains("rspec ./spec/requests/sessions_spec.rb:81"));
+        respond(
+            &mut stream,
+            200,
+            "OK",
+            &[("Content-Type", "application/json")],
+            br#"{"id":"chatcmpl-ruby","choices":[]}"#,
+        );
+    });
+
+    let proxy = start_proxy_with_store(
+        format!("http://{mock_address}"),
+        true,
+        true,
+        StatsStore::new(&path),
+    );
+    let body = chat_request(RSPEC_FAILURE, false);
+    let mut client = send_request(
+        proxy.address,
+        "POST",
+        "/v1/chat/completions",
+        &[
+            ("Authorization", "Bearer sk-test-tokpress-not-real"),
+            ("Content-Type", "application/json"),
+        ],
+        body.as_bytes(),
+    );
+    let raw = read_all(&mut client);
+    let (status, _, _) = parse_response(&raw);
+    assert_eq!(status, 200);
+
+    mock.join().expect("mock thread");
+    let logs = proxy.finish().join("\n");
+    assert!(logs.contains("tool output"), "{logs}");
+    assert!(!logs.contains(FAKE_KEY), "{logs}");
+    assert!(!logs.contains("User#validate"), "{logs}");
+
+    let outcome = wait_for_stats(&path, 1);
+    assert_eq!(outcome.summary.totals.requests, 1);
+    assert_eq!(outcome.summary.totals.tool_outputs, 1);
+    assert!(outcome.summary.totals.before_tokens > outcome.summary.totals.after_tokens);
+    assert!(outcome.summary.totals.saved_bytes() > 0);
+
+    let stored = std::fs::read_to_string(&path).expect("stored stats line");
+    assert!(!stored.contains(FAKE_KEY));
+    assert!(!stored.contains("user_spec.rb"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn anthropic_ruby_tool_result_is_compressed_and_keeps_offenses_secret_free() {
+    let dir = std::env::temp_dir().join(format!(
+        "tokpress-proxy-ruby-anthropic-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create stats dir");
+    let path = dir.join("stats.jsonl");
+
+    let (mock_address, mock) = spawn_mock(|request, mut stream| {
+        assert_eq!(request.path, "/v1/messages");
+        assert_eq!(request.header("x-api-key"), Some(ANTHROPIC_FAKE_KEY));
+        let body: Value = serde_json::from_slice(&request.body).expect("forwarded JSON");
+        let content = body["messages"][2]["content"][0]["content"]
+            .as_str()
+            .expect("tool result content is a string");
+        assert!(
+            content.len() < RUBOCOP_OFFENSES.len(),
+            "RuboCop output must shrink"
+        );
+        assert!(!content.contains("Inspecting 42 files"));
+        assert!(content.contains("Offenses:"));
+        assert!(content.contains("app/models/user.rb:12:5: C: [Correctable] Style/RedundantReturn"));
+        assert!(content.contains("  ^^^^^^^^^^^"));
+        assert!(content.contains("42 files inspected, 2 offenses detected"));
+        assert_eq!(body["messages"][2]["content"][0]["type"], "tool_result");
+        respond(
+            &mut stream,
+            200,
+            "OK",
+            &[("Content-Type", "application/json")],
+            br#"{"id":"msg_ruby","type":"message","role":"assistant","content":[]}"#,
+        );
+    });
+
+    let proxy = start_proxy_with_store(
+        format!("http://{mock_address}"),
+        true,
+        true,
+        StatsStore::new(&path),
+    );
+    let body = anthropic_request(RUBOCOP_OFFENSES, false);
+    let mut client = send_request(
+        proxy.address,
+        "POST",
+        "/v1/messages",
+        &[
+            ("Content-Type", "application/json"),
+            ("X-Api-Key", ANTHROPIC_FAKE_KEY),
+            ("Anthropic-Version", "2023-06-01"),
+        ],
+        body.as_bytes(),
+    );
+    let raw = read_all(&mut client);
+    let (status, _, _) = parse_response(&raw);
+    assert_eq!(status, 200);
+
+    mock.join().expect("mock thread");
+    let logs = proxy.finish().join("\n");
+    assert!(logs.contains("tool output"), "{logs}");
+    assert!(!logs.contains(ANTHROPIC_FAKE_KEY), "{logs}");
+    assert!(!logs.contains("Style/RedundantReturn"), "{logs}");
+
+    let outcome = wait_for_stats(&path, 1);
+    assert_eq!(outcome.summary.totals.tool_outputs, 1);
+    assert!(outcome.summary.totals.before_tokens > outcome.summary.totals.after_tokens);
+    assert!(outcome.summary.totals.saved_bytes() > 0);
+    let stored = std::fs::read_to_string(&path).expect("stored stats line");
+    assert!(!stored.contains(ANTHROPIC_FAKE_KEY));
+    assert!(!stored.contains("user_spec.rb"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
