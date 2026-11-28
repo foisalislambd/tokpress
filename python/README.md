@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/foisalislambd/tokpress/main/assets/logo-wordmark.png" alt="tokpress" width="400">
+</p>
+
 # tokpress Python SDK
 
 A thin, dependency-free Python wrapper around the `tokpress` binary. It drives

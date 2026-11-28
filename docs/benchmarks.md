@@ -1,3 +1,7 @@
+<p align="center">
+  <a href="../README.md"><img src="../assets/logo-wordmark.png" alt="tokpress" width="320"></a>
+</p>
+
 # Measured savings
 
 Every number on this page was produced by running tokpress, not estimated by

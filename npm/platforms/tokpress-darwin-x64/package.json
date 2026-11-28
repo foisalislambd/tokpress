@@ -1,7 +1,7 @@
 {
   "name": "tokpress-darwin-x64",
   "version": "1.0.0",
-  "description": "Prebuilt tokpress binary for darwin x64 (installed via the tokpress package)",
+  "description": "Compress LLM tool output and logs \u2014 fewer tokens, every error kept.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",

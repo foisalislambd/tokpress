@@ -1,3 +1,7 @@
+<p align="center">
+  <a href="../README.md"><img src="../assets/logo-wordmark.png" alt="tokpress" width="320"></a>
+</p>
+
 # Production readiness checklist
 
 Back to the [README](../README.md).

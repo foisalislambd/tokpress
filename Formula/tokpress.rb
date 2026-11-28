@@ -7,7 +7,7 @@
 # Release checklist (M9): update `version` and the `tag:` below to the new
 # release tag. `scripts/update-homebrew.sh --version X.Y.Z` does both.
 class Tokpress < Formula
-  desc "Token-compression proxy and CLI for OpenAI- and Anthropic-compatible APIs"
+  desc "Compress LLM tool output and logs — fewer tokens, every error kept."
   homepage "https://github.com/foisalislambd/tokpress"
   url "https://github.com/foisalislambd/tokpress.git",
       tag: "v1.0.0"

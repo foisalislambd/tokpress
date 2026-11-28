@@ -1,7 +1,7 @@
 {
   "name": "tokpress",
   "version": "1.0.0",
-  "description": "Lightweight token-compression proxy and CLI for LLM APIs (OpenAI and Anthropic compatible)",
+  "description": "Compress LLM tool output and logs \u2014 fewer tokens, every error kept.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -27,12 +27,17 @@
   "keywords": [
     "llm",
     "tokens",
-    "prompt",
     "compression",
     "proxy",
+    "cli",
     "openai",
     "anthropic",
-    "cli"
+    "gemini",
+    "rust",
+    "ai-agents",
+    "log-compression",
+    "token-compression",
+    "developer-tools"
   ],
   "optionalDependencies": {
     "tokpress-linux-x64": "1.0.0",

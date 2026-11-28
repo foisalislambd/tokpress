@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/logo-wordmark.png" alt="tokpress" width="480">
+
 # tokpress
 
 **Send fewer tokens to your LLM. Keep every error.**
@@ -7,6 +9,8 @@
 A small, fast, single-binary token-compression **proxy** and **CLI filter** written in Rust.
 Point your AI tools at it, or pipe a noisy log through it, and get the same information in far fewer tokens.
 
+[![CI](https://github.com/foisalislambd/tokpress/actions/workflows/ci.yml/badge.svg)](https://github.com/foisalislambd/tokpress/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/foisalislambd/tokpress)](https://github.com/foisalislambd/tokpress/releases/latest)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org/)
 
@@ -609,6 +613,8 @@ npm, Python and Homebrew versions in sync (a test enforces it), and merge. Detai
 | [docs/development.md](docs/development.md) | architecture, testing, contributing, release process |
 | [docs/production-readiness.md](docs/production-readiness.md) | deployment checklist |
 | [CHANGELOG.md](CHANGELOG.md), [ROADMAP.md](ROADMAP.md) | history and milestone status |
+| [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), [SECURITY.md](SECURITY.md) | how to contribute, conduct and private vulnerability reports |
+| [assets/](assets/) | logos, icons, favicons and the GitHub social preview image |
 | [packaging/README.md](packaging/README.md), [python/README.md](python/README.md), [npm/tokpress/README.md](npm/tokpress/README.md) | packaging, Python SDK, npm launcher |
 
 ## License

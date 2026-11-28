@@ -1,3 +1,7 @@
+<p align="center">
+  <a href="../README.md"><img src="../assets/logo-wordmark.png" alt="tokpress" width="320"></a>
+</p>
+
 # Setup, wrap, install and transparent mode
 
 How to connect tools to tokpress, easiest first. Back to the [README](../README.md).

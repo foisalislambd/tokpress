@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/foisalislambd/tokpress/main/assets/logo-wordmark.png" alt="tokpress" width="400">
+</p>
+
 # tokpress (npm)
 
 Thin npm launcher for [tokpress](https://github.com/foisalislambd/tokpress), a
