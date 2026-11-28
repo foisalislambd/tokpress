@@ -11,7 +11,7 @@
 # ignore configuration files entirely.
 
 [trim]
-# Compressor for `tokpress trim`: auto, cargo, test, search, install, container, build, native, terraform, kubernetes, diagnostics, diff, json, stacktrace or log.
+# Compressor for `tokpress trim`: auto, cargo, test, search, install, container, build, native, terraform, kubernetes, frontend, diagnostics, diff, json, stacktrace or log.
 kind = "auto"
 # Each lossy step can be switched off independently.
 strip_ansi = true
@@ -26,6 +26,10 @@ drop_terraform_progress = true
 # Drop kubectl rollout waits, unchanged apply results and normal
 # describe/port-forward events; warnings, conflicts and summaries stay.
 drop_kubernetes_progress = true
+# Drop bundler banners, phase lines and module inventories from Vite, webpack,
+# Next.js, Rollup, Astro, Nuxt and Parcel builds; errors, source locations and
+# build summaries stay.
+drop_frontend_progress = true
 drop_diagnostic_context = true
 collapse_repeats = true
 

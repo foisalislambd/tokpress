@@ -1,0 +1,18 @@
+@parcel/core: Failed to resolve 'missing-package' from './src/index.tsx'
+@parcel/resolver-default: Cannot load module 'missing-package' from './src/index.tsx'
+
+  /home/dev/app/src/index.tsx:12:18
+    10 | import { render } from 'react-dom';
+    11 | import { config } from './config';
+  > 12 | import { missing } from 'missing-package';
+       |                  ^^^^^^^^^^^^^^^^
+
+Building...
+Bundling...
+Optimizing...
+Packaging...
+Transforming...
+[==============>          ] 62%
+[====================>    ] 88%
+Error: Cannot resolve dependency 'missing-package'
+    at Object.resolve (/home/dev/app/src/resolver.ts:42:9)

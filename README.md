@@ -8,7 +8,7 @@ included). You only change the base URL. It also works as a **CLI filter**
 (`cargo test 2>&1 | tokpress trim`).
 
 Layers:
-1. Tool output trimming (build/test logs, package-manager install logs, container build/pull logs, JVM build-tool logs, native CMake/Ninja/MSVC build logs, TypeScript/ESLint/Ruff/mypy diagnostics, grep results, git diffs, stack traces, JSON, repeated lines, ANSI noise), keeping errors intact.
+1. Tool output trimming (build/test logs, package-manager install logs, container build/pull logs, JVM build-tool logs, native CMake/Ninja/MSVC build logs, frontend bundler build logs (Vite/webpack/Next.js/Rollup/Astro/Nuxt/Parcel), TypeScript/ESLint/Ruff/mypy diagnostics, grep results, git diffs, stack traces, JSON, repeated lines, ANSI noise), keeping errors intact.
 2. Conversation pruning (old large tool results become short stubs; repeated file reads are deduplicated).
 3. Cache-friendly ordering (stable prompt prefixes stay byte-identical so provider prompt caching hits).
 4. Measurement (tokens before/after per request, `tokpress stats`).
@@ -343,7 +343,8 @@ steps. See [packaging/README.md](packaging/README.md#release-workflow).
 # build and image-transfer logs, Gradle / Maven / sbt build logs, CMake / Ninja /
 # Meson / MSVC native build logs, Terraform / OpenTofu init/plan/apply logs,
 # kubectl rollout/apply/describe/port-forward
-# logs, TypeScript / ESLint / Ruff / mypy diagnostics, grep/ripgrep results,
+# logs, Vite / webpack / Next.js / Rollup / Astro / Nuxt / Parcel build logs,
+# TypeScript / ESLint / Ruff / mypy diagnostics, grep/ripgrep results,
 # diffs, JSON, Rust/Python/Go/JVM/Node.js/.NET stack traces, and generic logs.
 cargo test 2>&1 | tokpress trim
 pytest 2>&1 | tokpress trim --kind test
@@ -356,6 +357,7 @@ terraform plan 2>&1 | tokpress trim
 tofu apply 2>&1 | tokpress trim --kind terraform
 kubectl rollout status deployment/web 2>&1 | tokpress trim
 kubectl describe pod web-7d9f8c6b4-x2kqp 2>&1 | tokpress trim --kind kubernetes
+npm run build 2>&1 | tokpress trim --kind frontend
 tsc --noEmit 2>&1 | tokpress trim
 ruff check . 2>&1 | tokpress trim
 npx eslint . 2>&1 | tokpress trim
@@ -379,6 +381,7 @@ tokpress trim --kind diagnostics --no-drop-diagnostic-context < tsc.txt
 tokpress trim --kind native --no-drop-native-progress < build.log
 tokpress trim --kind terraform --no-drop-terraform-progress < plan.txt
 tokpress trim --kind kubernetes --no-drop-kubernetes-progress < describe.txt
+tokpress trim --kind frontend --no-drop-frontend-progress < build.log
 tokpress trim --kind log --no-collapse-repeats < repeated.log
 ```
 
@@ -388,7 +391,8 @@ context, drops library stack frames from Rust, Python,
 Go, JVM, Node.js and .NET traces (only when an application frame remains), removes source
 excerpts from TypeScript/ESLint/Ruff/mypy diagnostics, drops Terraform/OpenTofu provider discovery,
 refresh and wait progress, drops kubectl rollout waits, unchanged apply results and normal
-describe/port-forward events, and collapses consecutive repeated lines. Each lossy category has an independent opt-out flag shown
+describe/port-forward events, drops frontend bundler banners and phase progress, and collapses
+consecutive repeated lines. Each lossy category has an independent opt-out flag shown
 above; error and diagnostic retention checks remain active in every configuration. Stack traces
 always keep the panic/exception header, every `Caused by:`/inner-exception message, every
 application frame with its `file:line` location, and a counted marker for removed library frames;
@@ -439,6 +443,13 @@ apply results, normal container lifecycle events and per-connection port-forward
 counted and removed. A controller crash inside kubectl output follows the stack-frame rules
 above. Detection needs a real kubectl marker plus two progress lines, so an application log
 that merely mentions Kubernetes stays generic.
+Frontend bundler logs (Vite, webpack, Next.js, Rollup, Astro, Nuxt and Parcel) keep every bundler
+error/warning (`ERROR in ...`, `[vite:...]`, `[!]`, `@parcel/...`, `Failed to compile.`), source
+file and `file:line:column` location, code frame and caret, emitted asset table, Next.js route
+table and final build summary; only banners, phase lines, module inventories and timing progress
+are counted and removed. A Node.js/plugin traceback inside a build follows the stack-frame rules
+above. Detection needs a real bundler marker plus two progress lines, so an application log that
+merely mentions Vite or webpack stays generic.
 TypeScript/ESLint/Ruff/mypy diagnostics keep every header, error/warning message, note, help
 line, `file:line:column` location and summary; only the repeated source excerpt (the numbered
 code line and its caret underline, or Ruff's gutter) is replaced by one counted marker.
@@ -690,7 +701,7 @@ provider-reported usage are not invented; the command reports only what the stor
 
 `stats --source trim|proxy`, `--kind <kind>` and `--since <duration>` filter entries before
 aggregation; a kind is an exact compressor kind (`cargo`, `test`, `search`, `install`, `container`,
-`build`, `native`, `diff`, `json`, `diagnostics`, `stacktrace`, `log`, `auto`) or request route (`/v1/chat/completions`, `/v1/responses`,
+`build`, `native`, `frontend`, `diff`, `json`, `diagnostics`, `stacktrace`, `log`, `auto`) or request route (`/v1/chat/completions`, `/v1/responses`,
 `/v1/messages`). A duration is a
 non-negative number of seconds with an optional `s`/`m`/`h`/`d`/`w` suffix (`90s`, `2h`, `7d`),
 meaning "recorded at or after now minus that window". Filters can be combined, apply to the text,
@@ -746,7 +757,7 @@ Environment variables mirror the flags:
 | Area | Variables |
 | --- | --- |
 | Config | `TOKPRESS_CONFIG` |
-| `trim` | `TOKPRESS_KIND`, `TOKPRESS_STRIP_ANSI`, `TOKPRESS_DROP_PASSING_TESTS`, `TOKPRESS_ELIDE_DIFF_CONTEXT`, `TOKPRESS_DROP_STD_FRAMES`, `TOKPRESS_DROP_NATIVE_PROGRESS`, `TOKPRESS_DROP_TERRAFORM_PROGRESS`, `TOKPRESS_DROP_KUBERNETES_PROGRESS`, `TOKPRESS_DROP_DIAGNOSTIC_CONTEXT`, `TOKPRESS_COLLAPSE_REPEATS` |
+| `trim` | `TOKPRESS_KIND`, `TOKPRESS_STRIP_ANSI`, `TOKPRESS_DROP_PASSING_TESTS`, `TOKPRESS_ELIDE_DIFF_CONTEXT`, `TOKPRESS_DROP_STD_FRAMES`, `TOKPRESS_DROP_NATIVE_PROGRESS`, `TOKPRESS_DROP_TERRAFORM_PROGRESS`, `TOKPRESS_DROP_KUBERNETES_PROGRESS`, `TOKPRESS_DROP_FRONTEND_PROGRESS`, `TOKPRESS_DROP_DIAGNOSTIC_CONTEXT`, `TOKPRESS_COLLAPSE_REPEATS` |
 | Estimate | `TOKPRESS_CHARS_PER_TOKEN` |
 | `serve` | `TOKPRESS_LISTEN`, `TOKPRESS_UPSTREAM`, `TOKPRESS_COMPRESS`, `TOKPRESS_MAX_BODY_BYTES`, `TOKPRESS_STATS` |
 | Pruning | `TOKPRESS_PRUNE`, `TOKPRESS_DEDUP_READS`, `TOKPRESS_KEEP_RECENT`, `TOKPRESS_PRUNE_MIN_BYTES`, `TOKPRESS_DEDUP_MIN_BYTES`, `TOKPRESS_MAX_KEPT_LINES` |
@@ -902,6 +913,14 @@ includes four inputs that layer 1 deliberately cannot shrink, so the total is no
 | `cmake_build_failure.txt` | native | 300 → 233 | 22.3% | 1199 → 929 | 22.5% |
 | `ninja_build_output.txt` | native | 305 → 54 | 82.3% | 1220 → 215 | 82.4% |
 | `msvc_build_failure.txt` | native | 350 → 262 | 25.1% | 1398 → 1045 | 25.3% |
+| `webpack_build_success.txt` | frontend | 315 → 140 | 55.6% | 1257 → 560 | 55.4% |
+| `vite_build_success.txt` | frontend | 99 → 81 | 18.2% | 389 → 316 | 18.8% |
+| `vite_build_failure.txt` | frontend | 258 → 239 | 7.4% | 1030 → 955 | 7.3% |
+| `nextjs_build_failure.txt` | frontend | 179 → 120 | 33.0% | 710 → 475 | 33.1% |
+| `rollup_build_failure.txt` | frontend | 129 → 128 | 0.8% | 514 → 509 | 1.0% |
+| `astro_build_failure.txt` | frontend | 139 → 110 | 20.9% | 552 → 435 | 21.2% |
+| `nuxt_build_success.txt` | frontend | 70 → 33 | 52.9% | 271 → 129 | 52.4% |
+| `parcel_build_failure.txt` | frontend | 156 → 136 | 12.8% | 622 → 544 | 12.5% |
 | `terraform_init_output.txt` | terraform | 269 → 184 | 31.6% | 1073 → 736 | 31.4% |
 | `terraform_plan_output.txt` | terraform | 287 → 214 | 25.4% | 1146 → 854 | 25.5% |
 | `terraform_plan_failure.txt` | terraform | 222 → 206 | 7.2% | 876 → 814 | 7.1% |
@@ -926,7 +945,7 @@ includes four inputs that layer 1 deliberately cannot shrink, so the total is no
 | `pretty.json` | json | 59 → 44 | 25.4% | 233 → 175 | 24.9% |
 | `invalid.json` | log (unchanged) | 15 → 15 | 0.0% | 60 → 60 | 0.0% |
 | `repeated_file_read.txt` | log (unchanged) | 479 → 479 | 0.0% | 1913 → 1913 | 0.0% |
-| **Total** | | **13663 → 8500** | **37.8%** | **54444 → 33918** | **37.7%** |
+| **Total** | | **15008 → 9487** | **36.8%** | **59789 → 37841** | **36.7%** |
 
 Layer-2 pruning and repeated-read deduplication are measured separately in the M4 notes in
 [ROADMAP.md](ROADMAP.md); layer 3 intentionally claims no token savings, only byte-identical
@@ -989,8 +1008,9 @@ M10 (optional transparent mode), M11 (deep audit and production readiness), M12
 (optional Python SDK), M18 (native Google Gemini API support), M19 (Gemini layer-2
 pruning and read dedup), M20 (TypeScript/ESLint/Ruff/mypy diagnostics), M21
 (Gradle/Maven/sbt build logs), M22 (Terraform/OpenTofu logs), M23 (kubectl
-rollout/apply/describe/port-forward logs) and M24 (CMake/Ninja/MSVC native
-build logs) complete. Layer 1
+rollout/apply/describe/port-forward logs), M24 (CMake/Ninja/MSVC native
+build logs) and M25 (Vite/webpack/Next.js/Rollup/Astro/Nuxt/Parcel frontend build
+logs) complete. Layer 1
 additionally handles pytest, `go test`,
 Jest/Vitest reports (the `test` compressor), grep/ripgrep result lists (the `search`
 compressor), npm/pip/Yarn/pnpm install logs (the `install` compressor),
@@ -998,7 +1018,8 @@ Docker/BuildKit/Compose/Podman build and image-transfer logs (the `container` co
 Gradle/Maven/sbt build logs (the `build` compressor),
 CMake/Ninja/Meson/MSVC native build logs (the `native` compressor),
 Terraform/OpenTofu init/plan/apply logs (the `terraform` compressor),
-kubectl rollout/apply/describe/port-forward logs (the `kubernetes` compressor)
+kubectl rollout/apply/describe/port-forward logs (the `kubernetes` compressor),
+Vite/webpack/Next.js/Rollup/Astro/Nuxt/Parcel build logs (the `frontend` compressor)
 and TypeScript/ESLint/Ruff/mypy diagnostics (the `diagnostics` compressor),
 with the savings measured in the table above.
 

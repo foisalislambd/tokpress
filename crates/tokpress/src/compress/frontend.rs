@@ -247,14 +247,24 @@ mod tests {
     const VITE_FAILURE: &str = include_str!("../../tests/fixtures/vite_build_failure.txt");
     const NEXT_FAILURE: &str = include_str!("../../tests/fixtures/nextjs_build_failure.txt");
     const ROLLUP_FAILURE: &str = include_str!("../../tests/fixtures/rollup_build_failure.txt");
+    const ASTRO_FAILURE: &str = include_str!("../../tests/fixtures/astro_build_failure.txt");
+    const NUXT_SUCCESS: &str = include_str!("../../tests/fixtures/nuxt_build_success.txt");
+    const PARCEL_FAILURE: &str = include_str!("../../tests/fixtures/parcel_build_failure.txt");
 
     #[test]
     fn detects_bundler_output_formats() {
-        assert!(looks_like(WEBPACK));
-        assert!(looks_like(VITE_SUCCESS));
-        assert!(looks_like(VITE_FAILURE));
-        assert!(looks_like(NEXT_FAILURE));
-        assert!(looks_like(ROLLUP_FAILURE));
+        for fixture in [
+            WEBPACK,
+            VITE_SUCCESS,
+            VITE_FAILURE,
+            NEXT_FAILURE,
+            ROLLUP_FAILURE,
+            ASTRO_FAILURE,
+            NUXT_SUCCESS,
+            PARCEL_FAILURE,
+        ] {
+            assert!(looks_like(fixture), "bundler output was not detected");
+        }
     }
 
     #[test]
@@ -365,6 +375,54 @@ INFO server started
     }
 
     #[test]
+    fn astro_failure_keeps_the_failing_page_and_its_source_location() {
+        let out = compress(ASTRO_FAILURE);
+        assert!(out.contains("frontend build progress line(s) omitted"));
+        assert!(!out.contains("astro v4.10.4 building for production"));
+        assert!(!out.contains("generating static routes"));
+        assert!(!out.contains("building client (vite)"));
+        assert!(!out.contains("building server (vite)"));
+        assert!(out.contains("✘ Failed to generate page /blog/hello"));
+        assert!(out.contains("file: /home/dev/app/src/pages/blog/[slug].astro:8:12"));
+        assert!(out.contains(" 8 | const post = await getEntry('blog', slug).data;"));
+        assert!(out.contains("   |            ^"));
+        assert!(out.contains("Error: Cannot read properties of undefined (reading 'data')"));
+        assert!(out.contains("at getBlogEntry (/home/dev/app/src/lib/content.ts:21:11)"));
+        assert!(out.len() < ASTRO_FAILURE.len());
+    }
+
+    #[test]
+    fn nuxt_success_drops_phases_but_keeps_both_build_summaries() {
+        let out = compress(NUXT_SUCCESS);
+        assert!(out.contains("frontend build progress line(s) omitted"));
+        assert!(!out.contains("Nuxt 3.11.2 with Nitro 2.9.6"));
+        assert!(!out.contains("ℹ Building client"));
+        assert!(!out.contains("ℹ Vite client warming up"));
+        assert!(!out.contains("ℹ Compiled server"));
+        assert!(out.contains("✔ Client built in 3214 ms"));
+        assert!(out.contains("✔ Server built in 1842 ms"));
+        assert!(out.contains("✨ Build complete!"));
+        assert!(out.len() < NUXT_SUCCESS.len());
+    }
+
+    #[test]
+    fn parcel_failure_keeps_module_errors_and_the_code_frame() {
+        let out = compress(PARCEL_FAILURE);
+        assert!(out.contains("frontend build progress line(s) omitted"));
+        assert!(!out.contains("Building..."));
+        assert!(!out.contains("Bundling..."));
+        assert!(!out.contains("Optimizing..."));
+        assert!(out.contains("@parcel/core: Failed to resolve 'missing-package'"));
+        assert!(out.contains("@parcel/resolver-default: Cannot load module"));
+        assert!(out.contains("/home/dev/app/src/index.tsx:12:18"));
+        assert!(out.contains("> 12 | import { missing } from 'missing-package';"));
+        assert!(out.contains("|                  ^^^^^^^^^^^^^^^^"));
+        assert!(out.contains("Error: Cannot resolve dependency 'missing-package'"));
+        assert!(out.contains("at Object.resolve (/home/dev/app/src/resolver.ts:42:9)"));
+        assert!(out.len() < PARCEL_FAILURE.len());
+    }
+
+    #[test]
     fn the_lossy_step_can_be_disabled() {
         let options = Options {
             drop_frontend_progress: false,
@@ -377,11 +435,14 @@ INFO server started
             VITE_FAILURE,
             NEXT_FAILURE,
             ROLLUP_FAILURE,
+            ASTRO_FAILURE,
+            NUXT_SUCCESS,
+            PARCEL_FAILURE,
         ] {
             let out = compress_with_options(fixture, &options);
-            assert!(
-                !out.contains("omitted"),
-                "fixture changed with the step off"
+            assert_eq!(
+                out, fixture,
+                "fixture changed byte for byte with the step off"
             );
         }
         let out = compress_with_options(WEBPACK, &options);
@@ -399,9 +460,12 @@ INFO server started
             VITE_FAILURE,
             NEXT_FAILURE,
             ROLLUP_FAILURE,
+            ASTRO_FAILURE,
+            NUXT_SUCCESS,
+            PARCEL_FAILURE,
         ] {
             let out = compress(input);
-            assert!(out.len() < input.len());
+            assert!(out.len() < input.len(), "fixture did not shrink");
             assert!(tokens::estimate_with(&out, 4) < tokens::estimate_with(input, 4));
         }
     }
