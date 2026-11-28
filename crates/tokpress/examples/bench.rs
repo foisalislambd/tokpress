@@ -86,6 +86,22 @@ const CASES: &[Case] = &[
         text: include_str!("../tests/fixtures/sbt_build_output.txt"),
     },
     Case {
+        name: "cmake_build_output.txt",
+        text: include_str!("../tests/fixtures/cmake_build_output.txt"),
+    },
+    Case {
+        name: "cmake_build_failure.txt",
+        text: include_str!("../tests/fixtures/cmake_build_failure.txt"),
+    },
+    Case {
+        name: "ninja_build_output.txt",
+        text: include_str!("../tests/fixtures/ninja_build_output.txt"),
+    },
+    Case {
+        name: "msvc_build_failure.txt",
+        text: include_str!("../tests/fixtures/msvc_build_failure.txt"),
+    },
+    Case {
         name: "terraform_init_output.txt",
         text: include_str!("../tests/fixtures/terraform_init_output.txt"),
     },

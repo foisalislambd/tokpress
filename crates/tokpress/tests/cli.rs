@@ -35,6 +35,10 @@ const GRADLE_FAILURE: &str = include_str!("fixtures/gradle_build_failure.txt");
 const MAVEN_BUILD: &str = include_str!("fixtures/maven_build_output.txt");
 const MAVEN_FAILURE: &str = include_str!("fixtures/maven_build_failure.txt");
 const SBT_BUILD: &str = include_str!("fixtures/sbt_build_output.txt");
+const CMAKE_BUILD: &str = include_str!("fixtures/cmake_build_output.txt");
+const CMAKE_FAILURE: &str = include_str!("fixtures/cmake_build_failure.txt");
+const NINJA_BUILD: &str = include_str!("fixtures/ninja_build_output.txt");
+const MSVC_FAILURE: &str = include_str!("fixtures/msvc_build_failure.txt");
 const TERRAFORM_PLAN: &str = include_str!("fixtures/terraform_plan_output.txt");
 const TERRAFORM_FAILURE: &str = include_str!("fixtures/terraform_plan_failure.txt");
 const TERRAFORM_APPLY: &str = include_str!("fixtures/terraform_apply_output.txt");
@@ -668,6 +672,134 @@ fn build_kind_can_be_forced_and_unknown_text_passes_through() {
     let log = run(&["trim"], generic);
     assert!(log.status.success());
     assert_eq!(log.stdout, generic);
+}
+
+#[test]
+fn native_build_logs_are_compressed_and_keep_diagnostics_and_summaries() {
+    for (name, fixture) in [
+        ("cmake", CMAKE_BUILD),
+        ("cmake-failure", CMAKE_FAILURE),
+        ("ninja", NINJA_BUILD),
+        ("msvc", MSVC_FAILURE),
+    ] {
+        let out = run(&["trim", "--stats"], fixture.as_bytes());
+        assert!(out.status.success(), "{name}");
+        let text = stdout(&out);
+        assert!(
+            stderr(&out).contains("kind=native"),
+            "{name}: {}",
+            stderr(&out)
+        );
+        assert!(
+            text.contains("native build progress line(s) omitted"),
+            "{name}"
+        );
+        assert!(text.len() < fixture.len(), "{name} must be smaller");
+    }
+
+    let cmake = run(&["trim", "--stats"], CMAKE_BUILD.as_bytes());
+    let text = stdout(&cmake);
+    assert!(!text.contains("-- The C compiler identification is GNU"));
+    assert!(!text.contains("[ 10%] Building C object"));
+    assert!(text.contains("-- Found ZLIB:"));
+    assert!(text.contains("-- Build files have been written to: /home/dev/app/build"));
+    assert!(text.contains("[100%] Built target tests"));
+    assert!(text.contains("warning: unused variable 'index' [-Wunused-variable]"));
+    assert!(text.contains("/home/dev/app/src/parser.c:44:12:"));
+
+    let failure = run(&["trim", "--stats"], CMAKE_FAILURE.as_bytes());
+    let text = stdout(&failure);
+    assert!(text.contains("error: 'config' undeclared (first use in this function)"));
+    assert!(text.contains("/home/dev/app/src/main.c:12:9:"));
+    assert!(text.contains("note: each undeclared identifier is reported only once"));
+    assert!(text.contains("undefined reference to `config_load'"));
+    assert!(text.contains("collect2: error: ld returned 1 exit status"));
+    assert!(text.contains("make: *** [Makefile:91: all] Error 2"));
+
+    let ninja = run(&["trim", "--stats"], NINJA_BUILD.as_bytes());
+    let text = stdout(&ninja);
+    assert!(!text.contains("The Meson build system"));
+    assert!(!text.contains("[1/8] Compiling C object"));
+    assert!(text.contains("Build targets in project: 2"));
+    assert!(text.contains("warning: variable 'len' set but not used"));
+    assert!(text.contains("../src/codec.c:27:9:"));
+
+    let msvc = run(&["trim", "--stats"], MSVC_FAILURE.as_bytes());
+    let text = stdout(&msvc);
+    assert!(!text.contains("1>Compiling..."));
+    assert!(!text.contains("1>  main.cpp"));
+    assert!(text.contains("error C2065: 'config': undeclared identifier"));
+    assert!(text.contains("C:\\dev\\app\\src\\main.cpp(12,9):"));
+    assert!(text.contains("Done building project \"app.vcxproj\" -- FAILED."));
+    assert!(text.contains("========== Build: 0 succeeded, 1 failed"));
+    assert!(text.contains("Time Elapsed 00:00:02.52"));
+}
+
+#[test]
+fn native_kind_can_be_forced_and_progress_can_be_kept() {
+    let forced = run(&["trim", "--kind", "native"], CMAKE_BUILD.as_bytes());
+    assert!(forced.status.success());
+    assert!(stdout(&forced).contains("native build progress line(s) omitted"));
+    assert!(!stdout(&forced).contains("[ 10%] Building C object"));
+
+    let kept = run(
+        &["trim", "--kind", "native", "--no-drop-native-progress"],
+        CMAKE_BUILD.as_bytes(),
+    );
+    assert!(kept.status.success());
+    assert_eq!(stdout(&kept), CMAKE_BUILD);
+
+    let env_kept = run_with(
+        &["trim", "--kind", "native"],
+        CMAKE_BUILD.as_bytes(),
+        &[("TOKPRESS_DROP_NATIVE_PROGRESS", "false")],
+    );
+    assert!(env_kept.status.success());
+    assert_eq!(stdout(&env_kept), CMAKE_BUILD);
+
+    // CLI wins over the environment.
+    let cli_wins = run_with(
+        &["trim", "--kind", "native", "--drop-native-progress"],
+        CMAKE_BUILD.as_bytes(),
+        &[("TOKPRESS_DROP_NATIVE_PROGRESS", "false")],
+    );
+    assert!(cli_wins.status.success());
+    assert!(stdout(&cli_wins).contains("native build progress line(s) omitted"));
+
+    let unknown = run(&["trim", "--kind", "native"], b"just a plain line\n");
+    assert!(unknown.status.success());
+    assert_eq!(stdout(&unknown), "just a plain line\n");
+
+    // An application log that merely mentions a native tool stays generic.
+    let app = b"INFO compiling with cmake\nINFO ninja finished\nINFO server started\n";
+    let log = run(&["trim"], app);
+    assert!(log.status.success());
+    assert_eq!(log.stdout, app);
+}
+
+#[test]
+fn native_progress_switch_honours_config_file() {
+    let dir = temp_dir("native-config");
+    let config = dir.join("config.toml");
+    fs::write(
+        &config,
+        "[trim]\nkind = \"native\"\ndrop_native_progress = false\n",
+    )
+    .expect("write config");
+    let path = config.display().to_string();
+
+    let from_config = run(&["trim", "--config", path.as_str()], CMAKE_BUILD.as_bytes());
+    assert!(from_config.status.success());
+    assert_eq!(stdout(&from_config), CMAKE_BUILD);
+
+    let cli_wins = run(
+        &["trim", "--config", path.as_str(), "--drop-native-progress"],
+        CMAKE_BUILD.as_bytes(),
+    );
+    assert!(cli_wins.status.success());
+    assert!(stdout(&cli_wins).contains("native build progress line(s) omitted"));
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

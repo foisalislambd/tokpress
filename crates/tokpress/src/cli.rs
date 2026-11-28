@@ -122,8 +122,8 @@ WRAP OPTIONS:
 
 TRIM OPTIONS:
   --kind <kind>   Force a compressor: auto, cargo, test, search, install,
-                  container, build, terraform, kubernetes, diagnostics, diff,
-                  json, stacktrace, log (default: auto).
+                  container, build, native, terraform, kubernetes, diagnostics,
+                  diff, json, stacktrace, log (default: auto).
   --strip-ansi / --no-ansi
                   Strip ANSI escapes (default: strip).
   --drop-passing-tests / --no-drop-passing-tests
@@ -133,6 +133,11 @@ TRIM OPTIONS:
   --drop-std-frames / --no-drop-std-frames
                   Drop standard-library frames from Rust, Python, Go, JVM,
                   Node.js and .NET stack traces (default: drop).
+  --drop-native-progress / --no-drop-native-progress
+                  Drop CMake configure probes, Ninja/Meson build steps and
+                  MSVC compile progress, keeping compiler/linker diagnostics
+                  and build summaries (default: drop; env
+                  TOKPRESS_DROP_NATIVE_PROGRESS).
   --drop-terraform-progress / --no-drop-terraform-progress
                   Drop Terraform/OpenTofu provider discovery, refresh and wait
                   progress, keeping the plan, errors and summaries (default:
@@ -321,6 +326,7 @@ struct TrimOverrides {
     drop_passing_tests: Option<bool>,
     elide_diff_context: Option<bool>,
     drop_std_frames: Option<bool>,
+    drop_native_progress: Option<bool>,
     drop_terraform_progress: Option<bool>,
     drop_kubernetes_progress: Option<bool>,
     drop_diagnostic_context: Option<bool>,
@@ -477,6 +483,7 @@ struct Env {
     drop_passing_tests: Option<bool>,
     elide_diff_context: Option<bool>,
     drop_std_frames: Option<bool>,
+    drop_native_progress: Option<bool>,
     drop_terraform_progress: Option<bool>,
     drop_kubernetes_progress: Option<bool>,
     drop_diagnostic_context: Option<bool>,
@@ -509,6 +516,7 @@ impl Env {
             drop_passing_tests: env_flag("TOKPRESS_DROP_PASSING_TESTS")?,
             elide_diff_context: env_flag("TOKPRESS_ELIDE_DIFF_CONTEXT")?,
             drop_std_frames: env_flag("TOKPRESS_DROP_STD_FRAMES")?,
+            drop_native_progress: env_flag("TOKPRESS_DROP_NATIVE_PROGRESS")?,
             drop_terraform_progress: env_flag("TOKPRESS_DROP_TERRAFORM_PROGRESS")?,
             drop_kubernetes_progress: env_flag("TOKPRESS_DROP_KUBERNETES_PROGRESS")?,
             drop_diagnostic_context: env_flag("TOKPRESS_DROP_DIAGNOSTIC_CONTEXT")?,
@@ -1968,6 +1976,10 @@ fn resolve_trim(args: &TrimArgs, config: &Config, env: &Env) -> TrimSettings {
             .drop_std_frames
             .or(env.drop_std_frames)
             .unwrap_or(defaults.drop_std_frames),
+        drop_native_progress: overrides
+            .drop_native_progress
+            .or(env.drop_native_progress)
+            .unwrap_or(defaults.drop_native_progress),
         drop_terraform_progress: overrides
             .drop_terraform_progress
             .or(env.drop_terraform_progress)
@@ -2129,6 +2141,8 @@ fn parse_trim(args: &[String]) -> Result<Command, String> {
             "--no-elide-diff-context" => overrides.elide_diff_context = Some(false),
             "--drop-std-frames" => overrides.drop_std_frames = Some(true),
             "--no-drop-std-frames" => overrides.drop_std_frames = Some(false),
+            "--drop-native-progress" => overrides.drop_native_progress = Some(true),
+            "--no-drop-native-progress" => overrides.drop_native_progress = Some(false),
             "--drop-terraform-progress" => overrides.drop_terraform_progress = Some(true),
             "--no-drop-terraform-progress" => overrides.drop_terraform_progress = Some(false),
             "--drop-kubernetes-progress" => overrides.drop_kubernetes_progress = Some(true),
@@ -2850,7 +2864,7 @@ fn env_chars_per_token() -> Result<Option<usize>, String> {
 fn parse_kind(value: &str) -> Result<Kind, String> {
     Kind::parse(value).ok_or_else(|| {
         format!(
-            "unknown kind `{value}` (expected auto, cargo, test, search, install, container, build, terraform, kubernetes, diagnostics, diff, json, stacktrace or log)"
+            "unknown kind `{value}` (expected auto, cargo, test, search, install, container, build, native, terraform, kubernetes, diagnostics, diff, json, stacktrace or log)"
         )
     })
 }
@@ -3174,6 +3188,36 @@ mod tests {
         assert_eq!(
             parse(&args(&["trim", "--kind=build"])),
             parse(&args(&["trim", "--kind", "build"]))
+        );
+    }
+
+    #[test]
+    fn parses_the_native_kind_and_opt_out() {
+        assert_eq!(
+            parse(&args(&["trim", "--kind", "native"])),
+            Ok(Command::Trim(TrimArgs {
+                overrides: TrimOverrides {
+                    kind: Some(Kind::Native),
+                    ..TrimOverrides::default()
+                },
+                stats: false,
+                record: None,
+            }))
+        );
+        assert_eq!(
+            parse(&args(&["trim", "--kind=native"])),
+            parse(&args(&["trim", "--kind", "native"]))
+        );
+        assert_eq!(
+            parse(&args(&["trim", "--no-drop-native-progress"])),
+            Ok(Command::Trim(TrimArgs {
+                overrides: TrimOverrides {
+                    drop_native_progress: Some(false),
+                    ..TrimOverrides::default()
+                },
+                stats: false,
+                record: None,
+            }))
         );
     }
 

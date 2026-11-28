@@ -9,9 +9,10 @@
 //! 2. A compressor is chosen: explicit [`Kind`] or auto-detection. Cargo,
 //!    other test runners (pytest, `go test`, Jest), grep/ripgrep result lists,
 //!    package-manager install logs, container build/pull logs, JVM build-tool
-//!    logs (Gradle, Maven, sbt), Terraform / OpenTofu init/plan/apply logs,
-//!    kubectl rollout/apply/describe/port-forward logs, TypeScript / ESLint /
-//!    Ruff / mypy diagnostics and stack traces from Rust, Python, Go, the JVM,
+//!    logs (Gradle, Maven, sbt), native C/C++ build logs (CMake, Ninja/Meson,
+//!    MSVC), Terraform / OpenTofu init/plan/apply logs, kubectl
+//!    rollout/apply/describe/port-forward logs, TypeScript / ESLint / Ruff /
+//!    mypy diagnostics and stack traces from Rust, Python, Go, the JVM,
 //!    Node.js and .NET are recognised.
 //! 3. If the result is not smaller (by both estimated tokens and bytes) than
 //!    the input, the original text is returned unchanged. Compression must
@@ -27,6 +28,7 @@ mod install;
 mod json;
 mod kubernetes;
 mod log;
+mod native;
 mod search;
 mod stacktrace;
 mod terraform;
@@ -61,6 +63,8 @@ pub enum Kind {
     Container,
     /// JVM build-tool logs (Gradle, Maven, sbt).
     Build,
+    /// Native C/C++ build logs (CMake, Ninja/Meson, MSVC).
+    Native,
     /// Terraform / OpenTofu init, plan and apply logs.
     Terraform,
     /// kubectl rollout, apply, describe and port-forward logs.
@@ -85,6 +89,7 @@ impl Kind {
             "install" => Some(Self::Install),
             "container" => Some(Self::Container),
             "build" => Some(Self::Build),
+            "native" => Some(Self::Native),
             "terraform" => Some(Self::Terraform),
             "kubernetes" => Some(Self::Kubernetes),
             "diagnostics" => Some(Self::Diagnostics),
@@ -106,6 +111,7 @@ impl Kind {
             Self::Install => "install",
             Self::Container => "container",
             Self::Build => "build",
+            Self::Native => "native",
             Self::Terraform => "terraform",
             Self::Kubernetes => "kubernetes",
             Self::Diagnostics => "diagnostics",
@@ -131,6 +137,9 @@ pub struct Options {
     pub elide_diff_context: bool,
     /// Omit standard-library stack frames (default: `true`).
     pub drop_std_frames: bool,
+    /// Omit transient CMake/Ninja/MSVC configure and compile progress
+    /// (default: `true`).
+    pub drop_native_progress: bool,
     /// Omit transient Terraform/OpenTofu init/plan/apply progress (default: `true`).
     pub drop_terraform_progress: bool,
     /// Omit transient kubectl rollout/apply/describe progress (default: `true`).
@@ -152,6 +161,7 @@ impl Default for Options {
             drop_passing_tests: true,
             elide_diff_context: true,
             drop_std_frames: true,
+            drop_native_progress: true,
             drop_terraform_progress: true,
             drop_kubernetes_progress: true,
             drop_diagnostic_context: true,
@@ -195,6 +205,7 @@ pub fn compress(input: &str, options: &Options) -> Outcome {
         Kind::Install => install::compress_with_options(&prepared, options),
         Kind::Container => container::compress_with_options(&prepared, options),
         Kind::Build => build::compress_with_options(&prepared, options),
+        Kind::Native => native::compress_with_options(&prepared, options),
         Kind::Terraform => terraform::compress_with_options(&prepared, options),
         Kind::Kubernetes => kubernetes::compress_with_options(&prepared, options),
         Kind::Diagnostics => diagnostics::compress_with_options(&prepared, options),
@@ -245,6 +256,11 @@ pub fn detect(input: &str) -> Kind {
         // diagnostics and a traceback, but the task/download progress around
         // them is what should be removed first.
         Kind::Build
+    } else if native::looks_like(input) {
+        // Native builds can embed compiler diagnostics and test-runner output,
+        // but the configure probes and per-object rows around them are what
+        // should be removed first.
+        Kind::Native
     } else if terraform::looks_like(input) {
         // Terraform plans can embed diffs and provider panics, but the refresh
         // and wait progress around them is what should be removed first.
@@ -287,6 +303,7 @@ mod tests {
             "install",
             "container",
             "build",
+            "native",
             "terraform",
             "kubernetes",
             "diagnostics",
@@ -411,6 +428,22 @@ mod tests {
         assert_eq!(
             detect(include_str!("../../tests/fixtures/docker_pull_output.txt")),
             Kind::Container
+        );
+    }
+
+    #[test]
+    fn native_build_logs_are_detected_before_generic_logs_and_traces() {
+        for fixture in [
+            include_str!("../../tests/fixtures/cmake_build_output.txt"),
+            include_str!("../../tests/fixtures/cmake_build_failure.txt"),
+            include_str!("../../tests/fixtures/ninja_build_output.txt"),
+            include_str!("../../tests/fixtures/msvc_build_failure.txt"),
+        ] {
+            assert_eq!(detect(fixture), Kind::Native);
+        }
+        assert_eq!(
+            detect("INFO compiling with cmake\nINFO ninja finished\n"),
+            Kind::Log
         );
     }
 
