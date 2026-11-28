@@ -66,6 +66,26 @@ const CASES: &[Case] = &[
         text: include_str!("../tests/fixtures/docker_pull_output.txt"),
     },
     Case {
+        name: "gradle_build_output.txt",
+        text: include_str!("../tests/fixtures/gradle_build_output.txt"),
+    },
+    Case {
+        name: "gradle_build_failure.txt",
+        text: include_str!("../tests/fixtures/gradle_build_failure.txt"),
+    },
+    Case {
+        name: "maven_build_output.txt",
+        text: include_str!("../tests/fixtures/maven_build_output.txt"),
+    },
+    Case {
+        name: "maven_build_failure.txt",
+        text: include_str!("../tests/fixtures/maven_build_failure.txt"),
+    },
+    Case {
+        name: "sbt_build_output.txt",
+        text: include_str!("../tests/fixtures/sbt_build_output.txt"),
+    },
+    Case {
         name: "tsc_output.txt",
         text: include_str!("../tests/fixtures/tsc_output.txt"),
     },

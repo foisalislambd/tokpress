@@ -1,0 +1,29 @@
+Downloading https://services.gradle.org/distributions/gradle-8.5-bin.zip
+...........10%...........20%...........30%...........40%...........50%...........60%...........70%...........80%...........90%...........100%
+
+Welcome to Gradle 8.5!
+Starting a Gradle Daemon (subsequent builds will be faster)
+Reusing configuration cache.
+> Configure project :app
+> Task :app:checkKotlinGradlePluginConfigurationErrors
+> Task :app:processResources
+> Task :app:compileKotlin FAILED
+e: file:///home/dev/app/src/main/kotlin/com/example/App.kt:12:5 Unresolved reference: missing
+w: file:///home/dev/app/src/main/kotlin/com/example/App.kt:18:9 Parameter 'unused' is never used
+e: file:///home/dev/app/src/main/kotlin/com/example/App.kt:24:13 Type mismatch: inferred type is String but Int was expected
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:compileKotlin'.
+> A failure occurred while executing org.jetbrains.kotlin.gradle.tasks.KotlinCompilationTask
+   > Compilation error. See log for more details
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights.
+> Get more help at https://help.gradle.org.
+
+BUILD FAILED in 3s
+5 actionable tasks: 3 executed, 2 up-to-date

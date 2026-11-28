@@ -1,0 +1,27 @@
+[info] welcome to sbt 1.9.7 (Eclipse Adoptium Java 17.0.9)
+[info] loading settings for project app-build from plugins.sbt ...
+[info] loading project definition from /home/dev/app/project
+[info] loading settings for project app from build.sbt ...
+[info] set current project to app (in build file:/home/dev/app/)
+[info] compiling 3 Scala sources to /home/dev/app/target/scala-2.13/classes ...
+[info] done compiling
+[info] AppSpec:
+[info] - adds numbers
+[info] - handles missing values *** FAILED ***
+[info]   java.lang.AssertionError: expected 4 but got 5 (AppSpec.scala:14)
+[info]   at com.example.AppSpec.$anonfun$new$2(AppSpec.scala:14)
+[info]   at scala.runtime.java8.JFunction0$mcV$sp.apply(JFunction0$mcV$sp.java:23)
+[info]   at org.scalatest.OutcomeOf.outcomeOf(OutcomeOf.scala:85)
+[info]   at org.scalatest.OutcomeOf$.outcomeOf(OutcomeOf.scala:104)
+[info]   at org.scalatest.Transformer.apply(Transformer.scala:22)
+[info]   at org.scalatest.wordspec.AnyWordSpecLike$$anon$3.apply(AnyWordSpecLike.scala:1076)
+[info]   at org.scalatest.wordspec.AnyWordSpecLike$$anon$3.apply(AnyWordSpecLike.scala:1076)
+[info]   at org.scalatest.wordspec.AnyWordSpecLike$$anon$3.apply(AnyWordSpecLike.scala:1076)
+[info]   at org.scalatest.wordspec.AnyWordSpecLike$$anon$3.apply(AnyWordSpecLike.scala:1076)
+[info]   at org.scalatest.wordspec.AnyWordSpecLike$$anon$3.apply(AnyWordSpecLike.scala:1076)
+[info]   ...
+[info] Tests: succeeded 3, failed 1, canceled 0, ignored 0, pending 0
+[info] *** 1 TEST FAILED ***
+[error] Failed: Total 4, Failed 1, Errors 0, Passed 3
+[error] (Test / test) sbt.TestsFailedException: Tests unsuccessful
+[error] Total time: 3 s, completed 28 Nov 2026, 10:00:00
