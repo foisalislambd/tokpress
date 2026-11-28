@@ -1,11 +1,25 @@
 name: packages
 
-# Publish the scoped npm packages to npm.pkg.github.com and the GHCR image
-# (ghcr.io/foisalislambd/tokpress) for an already-published GitHub Release. This workflow never creates a git tag, never creates or
-# updates a GitHub Release, and never publishes to npmjs or crates.io.
-# Use it to backfill v1.0.0 or to retry a GitHub Packages publish.
+# Publish packages for an already-published GitHub Release. This workflow never
+# creates a git tag, never creates or updates a GitHub Release, and never
+# publishes to crates.io.
+#
+# npmjs.com: unscoped `tokpress` plus the six `tokpress-<platform>` packages,
+# published with npm Trusted Publishing (OIDC). No NPM_TOKEN is used. The
+# Trusted Publisher on each npmjs package must name this workflow file
+# (`packages.yml`) and leave the GitHub environment blank. This is the only
+# workflow that publishes to npmjs, so that one Trusted Publisher entry works
+# both after a release and on a manual retry.
+#
+# GitHub Packages (scoped npm on npm.pkg.github.com, plus GHCR) already run in
+# release.yml when a new release is created, so that job is skipped on the
+# `release` event to avoid a second publish of the same version. Use
+# workflow_dispatch to backfill or retry GitHub Packages for an existing tag
+# (for example v1.0.0).
 
 on:
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       tag:
@@ -16,16 +30,19 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
-  group: packages-${{ inputs.tag }}
+  group: packages-${{ github.event.release.tag_name || inputs.tag }}
   cancel-in-progress: false
 
 jobs:
-  publish:
-    name: publish GitHub Packages for ${{ inputs.tag }}
+  publish-github:
+    name: publish GitHub Packages for ${{ github.event.release.tag_name || inputs.tag }}
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v7
 
@@ -76,3 +93,51 @@ jobs:
           tag="${{ inputs.tag }}"
           version="${tag#v}"
           sh scripts/publish-ghcr.sh --release-dir dist --version "$version"
+
+  publish-npmjs:
+    name: publish npmjs packages for ${{ github.event.release.tag_name || inputs.tag }}
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
+
+      - name: Ensure npm 11.5.1 or newer
+        run: |
+          set -euo pipefail
+          npm i -g npm@latest
+          npm --version
+
+      - name: Download and verify the existing release archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${{ github.event.release.tag_name || inputs.tag }}"
+          case "$tag" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *)
+              echo "tag must look like vX.Y.Z, got: $tag" >&2
+              exit 1
+              ;;
+          esac
+          gh release view "$tag" >/dev/null
+          mkdir -p dist
+          gh release download "$tag" --dir dist --pattern 'tokpress-*.tar.gz'
+          gh release download "$tag" --dir dist --pattern 'tokpress-*.tar.gz.sha256'
+          gh release download "$tag" --dir dist --pattern 'SHA256SUMS'
+          (cd dist && sha256sum -c --ignore-missing SHA256SUMS)
+
+      - name: Publish unscoped packages to npmjs.com
+        run: |
+          set -euo pipefail
+          tag="${{ github.event.release.tag_name || inputs.tag }}"
+          version="${tag#v}"
+          sh scripts/publish-npmjs.sh --release-dir dist --version "$version"
