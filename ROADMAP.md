@@ -3,6 +3,12 @@
 Updated by the agent at the end of every task. See AGENTS.md for rules.
 
 ## Status
+> **Development finished (2026-11-28).** The owner approved ending development after M27; the
+> autonomous loop was stopped and no further milestones will be started. The final state is
+> documented in [README.md](README.md), [docs/](docs/) and [CHANGELOG.md](CHANGELOG.md).
+> Remaining work is release engineering only (see CHANGELOG "Known issues") and the planned
+> wowrouter plugin integration, which will be tracked separately.
+
 - [x] M0 scaffold (workspace, LICENSE, NOTICE, README, AGENTS.md)
 - [x] M1 CLI `trim` + `count` + safety tests
 - [x] M2 OpenAI-compatible proxy (+ streaming)
