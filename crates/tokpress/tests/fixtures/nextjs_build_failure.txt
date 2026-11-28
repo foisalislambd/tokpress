@@ -1,0 +1,26 @@
+   ▲ Next.js 14.2.3
+   - Environments: .env.local
+
+   Creating an optimized production build ...
+ ✓ Compiled successfully
+   Linting and checking validity of types ...
+   Collecting page data ...
+   Generating static pages (0/5) ...
+   Generating static pages (5/5) ...
+ ✓ Generating static pages (5/5)
+   Finalizing page optimization ...
+   Collecting build traces ...
+
+Failed to compile.
+
+./app/dashboard/page.tsx:12:18
+Type error: Property 'name' does not exist on type '{}'.
+
+  10 | export default async function Page() {
+  11 |   const user = await getUser();
+> 12 |   return <h1>{user.name}</h1>;
+     |                  ^
+  13 | }
+  14 |
+
+Next.js build worker exited with code: 1 and signal: null

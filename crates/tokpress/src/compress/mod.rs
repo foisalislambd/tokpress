@@ -11,9 +11,10 @@
 //!    package-manager install logs, container build/pull logs, JVM build-tool
 //!    logs (Gradle, Maven, sbt), native C/C++ build logs (CMake, Ninja/Meson,
 //!    MSVC), Terraform / OpenTofu init/plan/apply logs, kubectl
-//!    rollout/apply/describe/port-forward logs, TypeScript / ESLint / Ruff /
-//!    mypy diagnostics and stack traces from Rust, Python, Go, the JVM,
-//!    Node.js and .NET are recognised.
+//!    rollout/apply/describe/port-forward logs, JavaScript/TypeScript bundler
+//!    logs (webpack, Vite, Next.js, Rollup, Astro, Nuxt, Parcel), TypeScript /
+//!    ESLint / Ruff / mypy diagnostics and stack traces from Rust, Python, Go,
+//!    the JVM, Node.js and .NET are recognised.
 //! 3. If the result is not smaller (by both estimated tokens and bytes) than
 //!    the input, the original text is returned unchanged. Compression must
 //!    never grow a request.
@@ -24,6 +25,7 @@ mod cargo;
 mod container;
 mod diagnostics;
 mod diff;
+mod frontend;
 mod install;
 mod json;
 mod kubernetes;
@@ -69,6 +71,8 @@ pub enum Kind {
     Terraform,
     /// kubectl rollout, apply, describe and port-forward logs.
     Kubernetes,
+    /// JavaScript/TypeScript bundler logs (webpack, Vite, Next.js, Rollup).
+    Frontend,
     /// TypeScript, ESLint, Ruff and mypy diagnostics.
     Diagnostics,
     /// Anything else: generic log cleanup.
@@ -92,6 +96,7 @@ impl Kind {
             "native" => Some(Self::Native),
             "terraform" => Some(Self::Terraform),
             "kubernetes" => Some(Self::Kubernetes),
+            "frontend" => Some(Self::Frontend),
             "diagnostics" => Some(Self::Diagnostics),
             "log" => Some(Self::Log),
             _ => None,
@@ -114,6 +119,7 @@ impl Kind {
             Self::Native => "native",
             Self::Terraform => "terraform",
             Self::Kubernetes => "kubernetes",
+            Self::Frontend => "frontend",
             Self::Diagnostics => "diagnostics",
             Self::Log => "log",
         }
@@ -144,6 +150,8 @@ pub struct Options {
     pub drop_terraform_progress: bool,
     /// Omit transient kubectl rollout/apply/describe progress (default: `true`).
     pub drop_kubernetes_progress: bool,
+    /// Omit transient JavaScript/TypeScript bundler progress (default: `true`).
+    pub drop_frontend_progress: bool,
     /// Omit source excerpts from compiler/linter diagnostics (default: `true`).
     pub drop_diagnostic_context: bool,
     /// Collapse consecutive repeated lines with a count (default: `true`).
@@ -164,6 +172,7 @@ impl Default for Options {
             drop_native_progress: true,
             drop_terraform_progress: true,
             drop_kubernetes_progress: true,
+            drop_frontend_progress: true,
             drop_diagnostic_context: true,
             collapse_repeats: true,
             chars_per_token: tokens::DEFAULT_CHARS_PER_TOKEN,
@@ -208,6 +217,7 @@ pub fn compress(input: &str, options: &Options) -> Outcome {
         Kind::Native => native::compress_with_options(&prepared, options),
         Kind::Terraform => terraform::compress_with_options(&prepared, options),
         Kind::Kubernetes => kubernetes::compress_with_options(&prepared, options),
+        Kind::Frontend => frontend::compress_with_options(&prepared, options),
         Kind::Diagnostics => diagnostics::compress_with_options(&prepared, options),
         Kind::Log => log::compress_with_options(&prepared, options),
         Kind::Auto => unreachable!("auto detection always resolves to a concrete kind"),
@@ -269,6 +279,12 @@ pub fn detect(input: &str) -> Kind {
         // kubectl describe can embed diagnostics and a controller panic, but
         // the rollout/lifecycle progress around them is what should go first.
         Kind::Kubernetes
+    } else if frontend::looks_like(input) {
+        // Bundler output can embed TypeScript diagnostics, test-runner output
+        // and Node.js tracebacks; the phase and module progress around them is
+        // what should go first, and the frontend compressor keeps every
+        // diagnostic and code frame verbatim.
+        Kind::Frontend
     } else if cargo::looks_like(input) {
         Kind::Cargo
     } else if test::looks_like(input) {
@@ -306,6 +322,7 @@ mod tests {
             "native",
             "terraform",
             "kubernetes",
+            "frontend",
             "diagnostics",
             "log",
         ] {
@@ -497,6 +514,23 @@ mod tests {
     }
 
     #[test]
+    fn frontend_bundler_logs_are_detected_before_diagnostics_and_generic_logs() {
+        for fixture in [
+            include_str!("../../tests/fixtures/webpack_build_success.txt"),
+            include_str!("../../tests/fixtures/vite_build_success.txt"),
+            include_str!("../../tests/fixtures/vite_build_failure.txt"),
+            include_str!("../../tests/fixtures/nextjs_build_failure.txt"),
+            include_str!("../../tests/fixtures/rollup_build_failure.txt"),
+        ] {
+            assert_eq!(detect(fixture), Kind::Frontend);
+        }
+        assert_eq!(
+            detect("INFO building with vite\nINFO webpack finished\nINFO server started\n"),
+            Kind::Log
+        );
+    }
+
+    #[test]
     fn cargo_output_with_an_embedded_diff_stays_cargo() {
         let input = "\
 running 1 test
@@ -566,6 +600,10 @@ diff --git a/results.txt b/results.txt
             (
                 Kind::Kubernetes,
                 include_str!("../../tests/fixtures/kubectl_describe_failure.txt"),
+            ),
+            (
+                Kind::Frontend,
+                include_str!("../../tests/fixtures/vite_build_failure.txt"),
             ),
             (
                 Kind::Diagnostics,

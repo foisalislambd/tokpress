@@ -39,6 +39,11 @@ const CMAKE_BUILD: &str = include_str!("fixtures/cmake_build_output.txt");
 const CMAKE_FAILURE: &str = include_str!("fixtures/cmake_build_failure.txt");
 const NINJA_BUILD: &str = include_str!("fixtures/ninja_build_output.txt");
 const MSVC_FAILURE: &str = include_str!("fixtures/msvc_build_failure.txt");
+const WEBPACK_BUILD: &str = include_str!("fixtures/webpack_build_success.txt");
+const VITE_SUCCESS: &str = include_str!("fixtures/vite_build_success.txt");
+const VITE_FAILURE: &str = include_str!("fixtures/vite_build_failure.txt");
+const NEXTJS_FAILURE: &str = include_str!("fixtures/nextjs_build_failure.txt");
+const ROLLUP_FAILURE: &str = include_str!("fixtures/rollup_build_failure.txt");
 const TERRAFORM_PLAN: &str = include_str!("fixtures/terraform_plan_output.txt");
 const TERRAFORM_FAILURE: &str = include_str!("fixtures/terraform_plan_failure.txt");
 const TERRAFORM_APPLY: &str = include_str!("fixtures/terraform_apply_output.txt");
@@ -798,6 +803,157 @@ fn native_progress_switch_honours_config_file() {
     );
     assert!(cli_wins.status.success());
     assert!(stdout(&cli_wins).contains("native build progress line(s) omitted"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn frontend_build_logs_are_compressed_and_keep_diagnostics_and_summaries() {
+    for (name, fixture) in [
+        ("webpack", WEBPACK_BUILD),
+        ("vite-success", VITE_SUCCESS),
+        ("vite-failure", VITE_FAILURE),
+        ("nextjs-failure", NEXTJS_FAILURE),
+        ("rollup-failure", ROLLUP_FAILURE),
+    ] {
+        let out = run(&["trim", "--stats"], fixture.as_bytes());
+        assert!(out.status.success(), "{name}");
+        let text = stdout(&out);
+        assert!(
+            stderr(&out).contains("kind=frontend"),
+            "{name}: {}",
+            stderr(&out)
+        );
+        assert!(
+            text.contains("frontend build progress line(s) omitted"),
+            "{name}"
+        );
+        assert!(text.len() < fixture.len(), "{name} must be smaller");
+    }
+
+    let webpack = run(&["trim", "--stats"], WEBPACK_BUILD.as_bytes());
+    let text = stdout(&webpack);
+    assert!(!text.contains("Hash: "));
+    assert!(!text.contains("Version: webpack 5.91.0"));
+    assert!(!text.contains("modules by path ./node_modules/"));
+    assert!(text.contains("asset static/js/main.4f2a1c.js"));
+    assert!(text.contains("WARNING in ./src/legacy/format.ts 14:9-36"));
+    assert!(text.contains(" @ ./src/components/Report.tsx 8:0-52 42:18-30"));
+    assert!(text.contains("webpack 5.91.0 compiled with 1 warning in 4210 ms"));
+
+    let vite_success = run(&["trim", "--stats"], VITE_SUCCESS.as_bytes());
+    let text = stdout(&vite_success);
+    assert!(!text.contains("vite v5.4.8 building for production..."));
+    assert!(!text.contains("transforming..."));
+    assert!(!text.contains("42 modules transformed"));
+    assert!(text.contains("dist/assets/index-9b3d7e.js     142.11 kB"));
+    assert!(text.contains("✓ built in 1.42s"));
+
+    let vite = run(&["trim", "--stats"], VITE_FAILURE.as_bytes());
+    let text = stdout(&vite);
+    assert!(!text.contains("38 modules transformed"));
+    assert!(text.contains("[vite:build-import-analysis] Failed to parse source"));
+    assert!(text.contains("file: /home/dev/app/src/components/Chart.tsx:12:9"));
+    assert!(text.contains("12 |     <svg viewBox=\"0 0 100 100\">"));
+    assert!(text.contains("   |          ^"));
+    assert!(text.contains("error during build:"));
+    assert!(text.contains(
+        "Error: Failed to parse source for import analysis because the content contains invalid JS syntax."
+    ));
+
+    let nextjs = run(&["trim", "--stats"], NEXTJS_FAILURE.as_bytes());
+    let text = stdout(&nextjs);
+    assert!(!text.contains("▲ Next.js 14.2.3"));
+    assert!(!text.contains("Creating an optimized production build"));
+    assert!(!text.contains("Collecting page data"));
+    assert!(text.contains("✓ Compiled successfully"));
+    assert!(text.contains("✓ Generating static pages (5/5)"));
+    assert!(text.contains("Failed to compile."));
+    assert!(text.contains("./app/dashboard/page.tsx:12:18"));
+    assert!(text.contains("Type error: Property 'name' does not exist on type '{}'."));
+    assert!(text.contains("> 12 |   return <h1>{user.name}</h1>;"));
+    assert!(text.contains("Next.js build worker exited with code: 1 and signal: null"));
+
+    let rollup = run(&["trim", "--stats"], ROLLUP_FAILURE.as_bytes());
+    let text = stdout(&rollup);
+    assert!(!text.contains("rollup v4.18.0"));
+    assert!(!text.contains("bundles src/main.js"));
+    assert!(text.contains("(!) Circular dependency"));
+    assert!(text.contains("src/store/user.js -> src/store/index.js -> src/store/user.js"));
+    assert!(text.contains("[!] Error: Could not resolve './missing' from src/main.js"));
+}
+
+#[test]
+fn frontend_kind_can_be_forced_and_progress_can_be_kept() {
+    let forced = run(&["trim", "--kind", "frontend"], WEBPACK_BUILD.as_bytes());
+    assert!(forced.status.success());
+    assert!(stdout(&forced).contains("frontend build progress line(s) omitted"));
+    assert!(!stdout(&forced).contains("modules by path ./node_modules/"));
+
+    let kept = run(
+        &["trim", "--kind", "frontend", "--no-drop-frontend-progress"],
+        WEBPACK_BUILD.as_bytes(),
+    );
+    assert!(kept.status.success());
+    assert_eq!(stdout(&kept), WEBPACK_BUILD);
+
+    let env_kept = run_with(
+        &["trim", "--kind", "frontend"],
+        WEBPACK_BUILD.as_bytes(),
+        &[("TOKPRESS_DROP_FRONTEND_PROGRESS", "false")],
+    );
+    assert!(env_kept.status.success());
+    assert_eq!(stdout(&env_kept), WEBPACK_BUILD);
+
+    // CLI wins over the environment.
+    let cli_wins = run_with(
+        &["trim", "--kind", "frontend", "--drop-frontend-progress"],
+        WEBPACK_BUILD.as_bytes(),
+        &[("TOKPRESS_DROP_FRONTEND_PROGRESS", "false")],
+    );
+    assert!(cli_wins.status.success());
+    assert!(stdout(&cli_wins).contains("frontend build progress line(s) omitted"));
+
+    let unknown = run(&["trim", "--kind", "frontend"], b"just a plain line\n");
+    assert!(unknown.status.success());
+    assert_eq!(stdout(&unknown), "just a plain line\n");
+
+    // An application log that merely mentions a bundler stays generic.
+    let app = b"INFO building frontend with vite\nINFO webpack finished\nINFO server started\n";
+    let log = run(&["trim"], app);
+    assert!(log.status.success());
+    assert_eq!(log.stdout, app);
+}
+
+#[test]
+fn frontend_progress_switch_honours_config_file() {
+    let dir = temp_dir("frontend-config");
+    let config = dir.join("config.toml");
+    fs::write(
+        &config,
+        "[trim]\nkind = \"frontend\"\ndrop_frontend_progress = false\n",
+    )
+    .expect("write config");
+    let path = config.display().to_string();
+
+    let from_config = run(
+        &["trim", "--config", path.as_str()],
+        VITE_SUCCESS.as_bytes(),
+    );
+    assert!(from_config.status.success());
+    assert_eq!(stdout(&from_config), VITE_SUCCESS);
+
+    let cli_wins = run(
+        &[
+            "trim",
+            "--config",
+            path.as_str(),
+            "--drop-frontend-progress",
+        ],
+        VITE_SUCCESS.as_bytes(),
+    );
+    assert!(cli_wins.status.success());
+    assert!(stdout(&cli_wins).contains("frontend build progress line(s) omitted"));
 
     let _ = fs::remove_dir_all(&dir);
 }
