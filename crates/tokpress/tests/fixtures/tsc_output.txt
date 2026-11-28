@@ -1,0 +1,21 @@
+src/app.ts:12:7 - error TS2322: Type 'string' is not assignable to type 'number'.
+
+12   const port: number = process.env.PORT;
+         ~~~~
+
+src/app.ts:20:15 - error TS2304: Cannot find name 'fetchUser'.
+
+20   const user = fetchUser(42);
+                   ~~~~~~~~~
+
+src/server.ts:8:3 - error TS2769: No overload matches this call.
+
+8   app.listen(config.port);
+    ~~~~~~~~~~
+
+src/server.ts:14:11 - error TS7006: Parameter 'req' implicitly has an 'any' type.
+
+14   function handle(req, res) {
+             ~~~
+
+Found 4 errors in 2 files.

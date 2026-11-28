@@ -122,7 +122,8 @@ WRAP OPTIONS:
 
 TRIM OPTIONS:
   --kind <kind>   Force a compressor: auto, cargo, test, search, install,
-                  container, diff, json, stacktrace, log (default: auto).
+                  container, diagnostics, diff, json, stacktrace, log
+                  (default: auto).
   --strip-ansi / --no-ansi
                   Strip ANSI escapes (default: strip).
   --drop-passing-tests / --no-drop-passing-tests
@@ -132,6 +133,10 @@ TRIM OPTIONS:
   --drop-std-frames / --no-drop-std-frames
                   Drop standard-library frames from Rust, Python, Go, JVM,
                   Node.js and .NET stack traces (default: drop).
+  --drop-diagnostic-context / --no-drop-diagnostic-context
+                  Remove source excerpts from TypeScript, ESLint, Ruff and
+                  mypy diagnostics, keeping every message and location
+                  (default: drop).
   --collapse-repeats / --no-collapse-repeats
                   Collapse consecutive repeated lines with counts (default:
                   collapse).
@@ -307,6 +312,7 @@ struct TrimOverrides {
     drop_passing_tests: Option<bool>,
     elide_diff_context: Option<bool>,
     drop_std_frames: Option<bool>,
+    drop_diagnostic_context: Option<bool>,
     collapse_repeats: Option<bool>,
     chars_per_token: Option<usize>,
 }
@@ -460,6 +466,7 @@ struct Env {
     drop_passing_tests: Option<bool>,
     elide_diff_context: Option<bool>,
     drop_std_frames: Option<bool>,
+    drop_diagnostic_context: Option<bool>,
     collapse_repeats: Option<bool>,
     chars_per_token: Option<usize>,
 }
@@ -489,6 +496,7 @@ impl Env {
             drop_passing_tests: env_flag("TOKPRESS_DROP_PASSING_TESTS")?,
             elide_diff_context: env_flag("TOKPRESS_ELIDE_DIFF_CONTEXT")?,
             drop_std_frames: env_flag("TOKPRESS_DROP_STD_FRAMES")?,
+            drop_diagnostic_context: env_flag("TOKPRESS_DROP_DIAGNOSTIC_CONTEXT")?,
             collapse_repeats: env_flag("TOKPRESS_COLLAPSE_REPEATS")?,
             chars_per_token: env_chars_per_token()?,
         })
@@ -1945,6 +1953,10 @@ fn resolve_trim(args: &TrimArgs, config: &Config, env: &Env) -> TrimSettings {
             .drop_std_frames
             .or(env.drop_std_frames)
             .unwrap_or(defaults.drop_std_frames),
+        drop_diagnostic_context: overrides
+            .drop_diagnostic_context
+            .or(env.drop_diagnostic_context)
+            .unwrap_or(defaults.drop_diagnostic_context),
         collapse_repeats: overrides
             .collapse_repeats
             .or(env.collapse_repeats)
@@ -2094,6 +2106,8 @@ fn parse_trim(args: &[String]) -> Result<Command, String> {
             "--no-elide-diff-context" => overrides.elide_diff_context = Some(false),
             "--drop-std-frames" => overrides.drop_std_frames = Some(true),
             "--no-drop-std-frames" => overrides.drop_std_frames = Some(false),
+            "--drop-diagnostic-context" => overrides.drop_diagnostic_context = Some(true),
+            "--no-drop-diagnostic-context" => overrides.drop_diagnostic_context = Some(false),
             "--collapse-repeats" => overrides.collapse_repeats = Some(true),
             "--no-collapse-repeats" => overrides.collapse_repeats = Some(false),
             "--kind" => {
@@ -2809,7 +2823,7 @@ fn env_chars_per_token() -> Result<Option<usize>, String> {
 fn parse_kind(value: &str) -> Result<Kind, String> {
     Kind::parse(value).ok_or_else(|| {
         format!(
-            "unknown kind `{value}` (expected auto, cargo, test, search, install, container, diff, json, stacktrace or log)"
+            "unknown kind `{value}` (expected auto, cargo, test, search, install, container, diagnostics, diff, json, stacktrace or log)"
         )
     })
 }
@@ -3114,6 +3128,36 @@ mod tests {
         assert_eq!(
             parse(&args(&["trim", "--kind=container"])),
             parse(&args(&["trim", "--kind", "container"]))
+        );
+    }
+
+    #[test]
+    fn parses_the_diagnostics_kind_and_opt_out() {
+        assert_eq!(
+            parse(&args(&["trim", "--kind", "diagnostics"])),
+            Ok(Command::Trim(TrimArgs {
+                overrides: TrimOverrides {
+                    kind: Some(Kind::Diagnostics),
+                    ..TrimOverrides::default()
+                },
+                stats: false,
+                record: None,
+            }))
+        );
+        assert_eq!(
+            parse(&args(&["trim", "--kind=diagnostics"])),
+            parse(&args(&["trim", "--kind", "diagnostics"]))
+        );
+        assert_eq!(
+            parse(&args(&["trim", "--no-drop-diagnostic-context"])),
+            Ok(Command::Trim(TrimArgs {
+                overrides: TrimOverrides {
+                    drop_diagnostic_context: Some(false),
+                    ..TrimOverrides::default()
+                },
+                stats: false,
+                record: None,
+            }))
         );
     }
 

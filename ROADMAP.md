@@ -28,6 +28,7 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 - [x] M17 Optional Python SDK (`python/`, distribution `tokpress-sdk`, dependency-free wrapper around the binary and proxy; `trim`/`count`/`serve`/`attach`/`environment`, loopback integration tests with diagnostics survival)
 - [x] M18 Native Google Gemini API support (`generateContent`/`streamGenerateContent` `functionResponse` compression, Gemini usage accounting, model labels, streaming pass-through)
 - [x] M19 Native Gemini layer-2 pruning and read dedup for `functionResponse` entries (opt-in, diagnostics preserved, unambiguous read paths only)
+- [x] M20 Layer 1 extension: TypeScript/ESLint/Ruff/mypy diagnostics via `--kind diagnostics` (source-excerpt removal, diagnostics preserved)
 
 ## Upcoming milestones (M7–M11)
 
@@ -489,6 +490,39 @@ Acceptance (all met):
   the command-line flags reach the Gemini path. Unit tests cover disabled defaults, error
   responses, ambiguous paths, cache protection, never-grow and diagnostics survival.
 
+### M20 — Layer 1 extension: TypeScript/ESLint/Ruff/mypy diagnostics
+
+Follow-up to M1's generic log compressor. Compiler and linter output is common in
+agent tool results, and its source excerpts repeat the location that the diagnostic
+header already contains. This milestone removes only those excerpts.
+
+Acceptance (all met):
+
+- `tokpress trim` auto-detects and compresses TypeScript (`tsc --pretty`), ESLint
+  stylish, Ruff and mypy reports, and `--kind diagnostics` forces the compressor
+  (also accepted in `[trim] kind`, `TOKPRESS_KIND` and `stats --kind` filters).
+- Only diagnostic source excerpts are removed: tsc's numbered code line and caret
+  underline, and Ruff's gutter/source/caret lines. Every diagnostic header, error
+  or warning message, note, help line, `file:line:column` location and summary is
+  kept verbatim. A source line that itself looks like a diagnostic (for example a
+  `throw new Error(...)` line) is retained. Removed lines become one counted
+  `[tokpress: N diagnostic context line(s) omitted]` marker.
+- Detection is conservative: it requires a real tool header plus excerpt lines or
+  a known tool summary, so a generic application log containing `error` is not
+  reclassified. ESLint's stylish and mypy's default formats have no source
+  excerpt, so they are detected and passed through byte-identically.
+- The lossy step is configurable and on by default: `--no-drop-diagnostic-context`,
+  `TOKPRESS_DROP_DIAGNOSTIC_CONTEXT` and `[trim] drop_diagnostic_context = false`
+  keep every excerpt. The never-grow guard still applies in both modes.
+- Unit, CLI, proxy and benchmark tests use project-written fixtures
+  (`tsc_output.txt`, `ruff_output.txt`, `eslint_output.txt`, `mypy_output.txt`) and
+  prove error codes, messages, locations and summaries survive. Measured with the
+  real pipeline: tsc **136 → 93 estimated tokens (−31.6%)** and **541 → 372 bytes
+  (−31.2%)**; Ruff **162 → 119 (−26.5%)** and **646 → 474 bytes (−26.6%)**. The
+  expanded 27-fixture corpus measures **7,418 → 4,934 estimated tokens (−33.5%)**
+  and **29,497 → 19,687 bytes (−33.3%)**; the ESLint and mypy fixtures are
+  deliberately reported as 0.0% because they have no excerpt to remove.
+
 ## Owner review follow-ups (requested 2026-11-26, completed 2026-11-27)
 - [x] Auto-detection validates JSON before selecting JSON, keeps cargo/test output with embedded
   snapshot diffs on the cargo compressor, and only auto-selects diff for input that starts as a
@@ -512,6 +546,32 @@ Acceptance (all met):
   Entries retain their recorded Unix timestamp; exports contain only labels, sizes and counts.
 
 ## Log
+- 2026-11-28: **M20 complete — TypeScript/ESLint/Ruff/mypy diagnostics.** All numbered
+  milestones were already ticked, so this is the next coherent layer-1 chunk: compiler and
+  linter reports are common tool output, and their source excerpts repeat the location already
+  present in the diagnostic header. Added the `diagnostics` compressor and `--kind diagnostics`
+  (also `[trim] kind`, `TOKPRESS_KIND`, `stats --kind`). Auto-detection recognises tsc pretty
+  headers (`path:line:col - error TSxxxx`), Ruff `path:line:col: CODE` headers, ESLint stylish
+  rows and mypy `path:line: error:` headers, and requires a real header plus excerpt lines or a
+  tool summary; a generic error log is not reclassified. Only tsc numbered source/caret lines and
+  Ruff gutter/source/caret lines are removed, with one counted marker; every header, message,
+  note, help line, `file:line:column` location and summary survives, and an excerpt line that
+  itself looks like a diagnostic is kept. The step is on by default and independently
+  configurable with `--no-drop-diagnostic-context`, `TOKPRESS_DROP_DIAGNOSTIC_CONTEXT` and
+  `[trim] drop_diagnostic_context = false`; the never-grow guard still applies. New
+  project-written fixtures `tsc_output.txt`, `ruff_output.txt`, `eslint_output.txt` and
+  `mypy_output.txt` back 7 unit tests, 2 CLI tests, a proxy tool-result test and benchmark
+  assertions. Measured with the real pipeline: tsc **136 → 93 estimated tokens (−31.6%)** and
+  **541 → 372 bytes (−31.2%)**; Ruff **162 → 119 (−26.5%)** and **646 → 474 bytes (−26.6%)**;
+  ESLint and mypy are detected but intentionally 0.0% because their default formats have no
+  source excerpt. The expanded corpus measures **7,418 → 4,934 estimated tokens (−33.5%)** and
+  **29,497 → 19,687 bytes (−33.3%)**. README documents the new kind, examples, retention rules
+  and opt-out. Suite now has **486 Rust tests** (353 unit, 2 benchmark, 43 CLI, 20 packaging,
+  31 proxy, 11 release, 8 setup, 1 smoke, 5 transparent, 11 wrap, 1 doctest) plus 16 Python SDK
+  tests. `cargo fmt --all`, `cargo build --workspace`, `cargo test --workspace` and
+  `cargo clippy --workspace --all-targets -- -D warnings` are green; tests use project-written
+  fixtures and fake data only. Next: no numbered milestone remains open; further work needs
+  explicit owner approval.
 - 2026-11-28: **M19 complete — native Gemini layer-2 pruning and read dedup.** All numbered
   milestones were already ticked, so this implements the one candidate named in the previous
   "Next" section: Gemini `functionResponse` entries can now take part in the opt-in layer-2
@@ -1160,10 +1220,11 @@ Acceptance (all met):
     `cargo clippy --workspace --all-targets -- -D warnings`.
 
 ## Next
-- All numbered milestones (M0–M19) and the requested layer-1 extensions (test runners, search
-  results, package installers, container logs, multi-language stack traces) are complete,
-  including M19's opt-in Gemini layer-2 pruning/dedup. Future work should be explicitly
-  requested by the owner; do not start new unnumbered follow-up work on your own.
+- All numbered milestones (M0–M20) and the requested layer-1 extensions (test runners, search
+  results, package installers, container logs, compiler/linter diagnostics, multi-language
+  stack traces) are complete, including M19's opt-in Gemini layer-2 pruning/dedup and M20's
+  diagnostics compressor. Future work should be explicitly requested by the owner; do not
+  start new unnumbered follow-up work on your own.
 - The M1 exact-tokenizer candidate landed as M16: `tokpress count` can call a local exact-tokenizer
   command without bundling vocabularies. The optional Python SDK candidate landed as M17:
   `python/` (distribution `tokpress-sdk`) drives the same binary and proxy and is covered by 16
@@ -1175,7 +1236,8 @@ Acceptance (all met):
   push to `main`, and let the workflow build the six targets, tag `vX.Y.Z`, attach
   archives/checksums, and publish npm/crates.io only when the optional tokens exist.
 - Keep `sh scripts/test-all.sh`, the full suite, the measured-savings floors in
-  `tests/bench.rs` (including the container and Go/JVM/Node/.NET stack-trace fixtures), the
+  `tests/bench.rs` (including the container, compiler/linter diagnostics and
+  Go/JVM/Node/.NET stack-trace fixtures), the
   secret-free stats assertions and the release-policy tests green. Re-run
   `cargo run --release --example bench` after any compressor change and update the measured
   numbers in README/ROADMAP with the real output.
