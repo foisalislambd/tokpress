@@ -1,0 +1,24 @@
+-- The C compiler identification is GNU 13.2.0
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Configuring done (0.3s)
+-- Generating done (0.1s)
+-- Build files have been written to: /home/dev/app/build
+[ 20%] Building C object CMakeFiles/app.dir/src/main.c.o
+/home/dev/app/src/main.c: In function 'main':
+/home/dev/app/src/main.c:12:9: error: 'config' undeclared (first use in this function)
+   12 |     if (config->port == 0) {
+      |         ^~~~~~
+/home/dev/app/src/main.c:12:9: note: each undeclared identifier is reported only once for each function it appears in
+[ 40%] Building C object CMakeFiles/app.dir/src/config.c.o
+/home/dev/app/src/config.c:8:5: error: unknown type name 'config_t'
+    8 |     config_t cfg = {0};
+      |     ^~~~~~~~
+[ 60%] Linking C executable app
+/usr/bin/ld: CMakeFiles/app.dir/src/main.c.o: in function `main':
+main.c:(.text+0x2a): undefined reference to `config_load'
+collect2: error: ld returned 1 exit status
+make[2]: *** [CMakeFiles/app.dir/build.make:98: app] Error 1
+make[1]: *** [CMakeFiles/Makefile2:83: CMakeFiles/app.dir/all] Error 2
+make: *** [Makefile:91: all] Error 2

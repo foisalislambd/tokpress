@@ -1,0 +1,31 @@
+Microsoft (R) Build Engine version 17.8.3+195e7f5a4 for .NET Framework
+Copyright (C) Microsoft Corporation. All rights reserved.
+
+Build started 11/28/2026 10:14:22 AM.
+Project "C:\dev\app\app.sln" on node 1 (default targets).
+  Checking if the project is up to date.
+------ Build started: Project: app, Configuration: Debug x64 ------
+1>Compiling...
+1>  main.cpp
+1>  config.cpp
+1>C:\dev\app\src\main.cpp(12,9): error C2065: 'config': undeclared identifier
+1>C:\dev\app\src\main.cpp(12,9): error C2143: syntax error: missing ';' before '->'
+1>C:\dev\app\src\config.cpp(8,5): error C2065: 'config_t': undeclared identifier
+1>  Generating Code...
+1>Done building project "app.vcxproj" -- FAILED.
+========== Build: 0 succeeded, 1 failed, 0 up-to-date, 0 skipped ==========
+========== Build completed at 10:14:24 AM and took 02.418 seconds ==========
+
+Build FAILED.
+
+       "C:\dev\app\app.sln" (default target) (1) ->
+       "C:\dev\app\app.vcxproj" (default target) (2) ->
+       (ClCompile target) -> 
+         C:\dev\app\src\main.cpp(12,9): error C2065: 'config': undeclared identifier [C:\dev\app\app.vcxproj]
+         C:\dev\app\src\main.cpp(12,9): error C2143: syntax error: missing ';' before '->' [C:\dev\app\app.vcxproj]
+         C:\dev\app\src\config.cpp(8,5): error C2065: 'config_t': undeclared identifier [C:\dev\app\app.vcxproj]
+
+    0 Warning(s)
+    3 Error(s)
+
+Time Elapsed 00:00:02.52

@@ -1,0 +1,35 @@
+The Meson build system
+Version: 1.4.0
+Source dir: /home/dev/app
+Build dir: /home/dev/app/build
+Build type: native build
+Project name: telemetry
+Project version: 0.3.1
+C compiler for the host machine: cc (gcc 13.2.0 "cc (GCC) 13.2.0")
+C linker for the host machine: cc ld.bfd 2.40
+C++ compiler for the host machine: c++ (gcc 13.2.0 "c++ (GCC) 13.2.0")
+Host machine cpu family: x86_64
+Host machine cpu: x86_64
+Program python3 found: YES (/usr/bin/python3)
+Run-time dependency threads found: YES
+Found pkg-config: YES (/usr/bin/pkg-config) 1.8.1
+Build targets in project: 2
+
+telemetry 0.3.1
+
+  Subprojects
+    none
+
+Found ninja-1.11.1 at /usr/bin/ninja
+ninja: Entering directory `/home/dev/app/build'
+[1/8] Compiling C object libtelemetry.a.p/src_buffer.c.o
+[2/8] Compiling C object libtelemetry.a.p/src_codec.c.o
+../src/codec.c:27:9: warning: variable 'len' set but not used [-Wunused-but-set-variable]
+   27 |     int len = 0;
+      |         ^~~
+[3/8] Compiling C object libtelemetry.a.p/src_ring.c.o
+[4/8] Compiling C object libtelemetry.a.p/src_metrics.c.o
+[5/8] Linking static target libtelemetry.a
+[6/8] Compiling C object telemetry.p/src_main.c.o
+[7/8] Linking target telemetry
+[8/8] Linking target telemetry_tests
