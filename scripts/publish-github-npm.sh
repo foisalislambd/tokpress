@@ -2,11 +2,11 @@
 # Stage the npm launcher and platform packages for GitHub Packages
 # (npm.pkg.github.com) under the @foisalislambd scope, then publish them.
 #
-# The git copies stay unscoped so they can still be published to the public
-# npm registry when NPM_TOKEN is configured. This script works on a temporary
-# copy: it fills binaries with pack-npm.sh, rewrites package names and
-# optionalDependencies to the scoped form, and publishes platform packages
-# first, then the launcher.
+# The git copies keep their public npmjs names (unscoped linux/mac packages,
+# and @tokpress/win32-* for Windows). This script works on a temporary copy:
+# it fills binaries with pack-npm.sh, rewrites package names and
+# optionalDependencies to the @foisalislambd scope, and publishes platform
+# packages first, then the launcher. Already-published versions are skipped.
 #
 # Usage:
 #   scripts/publish-github-npm.sh --release-dir dist --version 1.0.0
@@ -136,8 +136,11 @@ from pathlib import Path
 scope, root, registry = sys.argv[1], Path(sys.argv[2]), sys.argv[3]
 
 def scoped(name: str) -> str:
-    if name.startswith("@"):
+    if name.startswith(f"{scope}/"):
         return name
+    if name.startswith("@"):
+        # @tokpress/win32-x64 -> @foisalislambd/tokpress-win32-x64
+        return f"{scope}/{name[1:].replace('/', '-')}"
     return f"{scope}/{name}"
 
 for path in root.rglob("package.json"):
@@ -174,13 +177,30 @@ if [ "$DRY_RUN" -eq 0 ]; then
     export NPM_CONFIG_USERCONFIG="$NPMRC"
 fi
 
+# Print the package name@version if it is already on GitHub Packages.
+# Query only; never print tokens. Empty output means "not published".
+published_on_github() {
+    dir=$1
+    name=$(sed -n 's/^[[:space:]]*"name": "\([^"]*\)".*/\1/p' "$dir/package.json" | head -n 1)
+    version=$(sed -n 's/^[[:space:]]*"version": "\([^"]*\)".*/\1/p' "$dir/package.json" | head -n 1)
+    published=$(npm view "$name@$version" version --registry="$REGISTRY" --silent 2>/dev/null || true)
+    if [ "$published" = "$version" ]; then
+        printf '%s@%s' "$name" "$version"
+    fi
+}
+
 publish() {
     dir=$1
     if [ "$DRY_RUN" -eq 1 ]; then
         (cd "$dir" && npm publish --dry-run --ignore-scripts)
-    else
-        (cd "$dir" && npm publish --ignore-scripts)
+        return
     fi
+    already=$(published_on_github "$dir" || true)
+    if [ -n "$already" ]; then
+        printf 'Skipping %s (already published to GitHub Packages)\n' "$already"
+        return
+    fi
+    (cd "$dir" && npm publish --ignore-scripts)
 }
 
 for package in "$STAGE"/npm/platforms/*; do

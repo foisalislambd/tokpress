@@ -241,10 +241,7 @@ jobs:
           umask 022
           export NPM_CONFIG_USERCONFIG="$npmrc"
           sh scripts/pack-npm.sh --release-dir dist
-          for package in npm/platforms/*; do
-            (cd "$package" && npm publish --access public)
-          done
-          (cd npm/tokpress && npm publish --access public)
+          sh scripts/publish-npmjs.sh
 
       - uses: actions/setup-node@v7
         with:

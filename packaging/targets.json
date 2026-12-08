@@ -33,13 +33,13 @@
       "triple": "x86_64-pc-windows-msvc",
       "os": "win32",
       "arch": "x64",
-      "npm": "tokpress-win32-x64"
+      "npm": "@tokpress/win32-x64"
     },
     {
       "triple": "aarch64-pc-windows-msvc",
       "os": "win32",
       "arch": "arm64",
-      "npm": "tokpress-win32-arm64"
+      "npm": "@tokpress/win32-arm64"
     }
   ]
 }

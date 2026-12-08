@@ -30,8 +30,8 @@ enforces that sync and tests the release policy.
 | `aarch64-unknown-linux-gnu` | Linux | arm64 | `tokpress-linux-arm64` |
 | `x86_64-apple-darwin` | macOS | x64 | `tokpress-darwin-x64` |
 | `aarch64-apple-darwin` | macOS | arm64 | `tokpress-darwin-arm64` |
-| `x86_64-pc-windows-msvc` | Windows | x64 | `tokpress-win32-x64` |
-| `aarch64-pc-windows-msvc` | Windows | arm64 | `tokpress-win32-arm64` |
+| `x86_64-pc-windows-msvc` | Windows | x64 | `@tokpress/win32-x64` |
+| `aarch64-pc-windows-msvc` | Windows | arm64 | `@tokpress/win32-arm64` |
 
 `packaging/targets.json` is read by `scripts/pack-npm.sh`, the install scripts
 and the packaging tests.
