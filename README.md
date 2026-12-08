@@ -620,8 +620,9 @@ checksums, `SHA256SUMS`) are created **only** when `VERSION.md` is strictly newe
 existing tag **and** all checks and builds pass. The scoped GitHub Packages npm package and
 the GHCR image are published with `GITHUB_TOKEN` (no extra secret). To publish those packages for
 an already-released tag without moving the tag or recreating the release, run
-`.github/workflows/packages.yml`. npmjs and crates.io publishing run only when
-`NPM_TOKEN` / `CARGO_REGISTRY_TOKEN` secrets exist. To release: bump `VERSION.md`, keep the crate,
+`.github/workflows/packages.yml`. npmjs publishing uses npm Trusted Publishing
+(OIDC) in `.github/workflows/release.yml`; crates.io publishing runs only when
+the `CARGO_REGISTRY_TOKEN` secret exists. To release: bump `VERSION.md`, keep the crate,
 npm, Python and Homebrew versions in sync (a test enforces it), and merge. Details:
 [docs/development.md](docs/development.md#release-process) and [packaging/README.md](packaging/README.md).
 

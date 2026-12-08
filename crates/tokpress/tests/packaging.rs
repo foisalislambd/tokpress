@@ -1313,6 +1313,91 @@ fn publish_github_npm_rewrites_packages_to_the_github_scope() {
 
 #[cfg(unix)]
 #[test]
+fn publish_npmjs_stages_public_packages_without_github_scope() {
+    let temp = TempDir::new("npmjs");
+    let release = temp.path().join("release");
+    fs::create_dir_all(&release).expect("release dir");
+    for target in targets() {
+        let binary = if target.os == "win32" {
+            "fake windows binary\n"
+        } else {
+            FAKE_TOKPRESS
+        };
+        make_release_archive(&release, &target.triple, binary);
+    }
+
+    let out = temp.path().join("npmjs-packages");
+    let output = Command::new("sh")
+        .arg(repo_root().join("scripts/publish-npmjs.sh"))
+        .args([
+            "--release-dir",
+            release.to_str().expect("release dir"),
+            "--version",
+            "1.0.0",
+            "--stage-only",
+            "--out",
+            out.to_str().expect("out dir"),
+        ])
+        .output()
+        .expect("run publish-npmjs.sh");
+    assert!(
+        output.status.success(),
+        "publish-npmjs --stage-only failed\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let root = read_json(&out.join("tokpress/package.json"));
+    assert_eq!(root["name"], "tokpress");
+    assert_eq!(
+        root["publishConfig"]["registry"],
+        "https://registry.npmjs.org"
+    );
+    assert_eq!(root["publishConfig"]["access"], "public");
+    let optional = root["optionalDependencies"]
+        .as_object()
+        .expect("public optionalDependencies");
+    for target in targets() {
+        assert!(
+            optional.contains_key(&target.npm),
+            "missing public optional dependency {}",
+            target.npm
+        );
+        let github = target.github_packages_name();
+        assert!(
+            !optional.contains_key(&github),
+            "GitHub Packages name {github} should not appear in the npmjs package"
+        );
+        let platform = read_json(
+            &out.join("platforms")
+                .join(target.npm_dir())
+                .join("package.json"),
+        );
+        assert_eq!(platform["name"], target.npm);
+        assert_eq!(
+            platform["publishConfig"]["registry"],
+            "https://registry.npmjs.org"
+        );
+        assert_eq!(platform["publishConfig"]["access"], "public");
+        let exe = if target.os == "win32" {
+            "tokpress.exe"
+        } else {
+            "tokpress"
+        };
+        assert!(
+            out.join("platforms")
+                .join(target.npm_dir())
+                .join("bin")
+                .join(exe)
+                .is_file(),
+            "missing staged binary for {}",
+            target.npm
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn publish_ghcr_stages_linux_binaries_for_both_architectures() {
     let temp = TempDir::new("github-ghcr");
     let release = temp.path().join("release");

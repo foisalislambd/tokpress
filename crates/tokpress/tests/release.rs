@@ -514,16 +514,24 @@ fn release_workflow_publishes_only_with_tokens_and_never_echoes_them() {
     let workflow = release_workflow();
     for expected in [
         "secrets.CARGO_REGISTRY_TOKEN != ''",
-        "secrets.NPM_TOKEN != ''",
         "CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}",
-        "NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}",
         "cargo publish --locked --package tokpress",
-        "scripts/pack-npm.sh --release-dir dist",
-        "scripts/publish-npmjs.sh",
+        "id-token: write",
+        "node-version: \"24\"",
+        "npm i -g npm@latest",
+        "scripts/publish-npmjs.sh --release-dir dist",
+        "Trusted Publishing",
+        "release.yml",
     ] {
         assert!(
             workflow.contains(expected),
             "release workflow is missing {expected}"
+        );
+    }
+    for unexpected in ["secrets.NPM_TOKEN", "NODE_AUTH_TOKEN"] {
+        assert!(
+            !workflow.contains(unexpected),
+            "release workflow should publish to npmjs with Trusted Publishing, found {unexpected}"
         );
     }
     let publish =
@@ -570,7 +578,8 @@ fn docs_document_the_version_policy_and_optional_secrets() {
         "scripts/version.sh",
         "strictly greater",
         "CARGO_REGISTRY_TOKEN",
-        "NPM_TOKEN",
+        "Trusted Publishing",
+        "release.yml",
         "SHA256SUMS",
         "never echoed",
     ] {

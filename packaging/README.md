@@ -133,16 +133,18 @@ triggered manually). It is intentionally gated by a tested version policy:
 
 ### Optional publishing secrets
 
-Publishing never blocks a release. Add either repository secret to enable the
-matching step; when it is absent that step is skipped:
+The crates.io publish step is skipped when its repository secret is absent.
+npmjs.com does not use `NPM_TOKEN`: `.github/workflows/release.yml` publishes
+the `tokpress` launcher, the four unscoped linux/darwin packages, and
+`@tokpress/win32-x64` / `@tokpress/win32-arm64` with npm Trusted Publishing
+(OIDC, `id-token: write`). On npmjs.com, set the Trusted Publisher workflow
+filename to `release.yml` and leave the GitHub environment blank.
 
 | Secret | Publishes |
 | --- | --- |
 | `CARGO_REGISTRY_TOKEN` | `cargo publish --locked --package tokpress` |
-| `NPM_TOKEN` | all six platform packages, then the `tokpress` launcher |
 
-The workflow writes the npm token only to a private temporary `.npmrc`; it is
-never echoed. Never commit tokens or `.npmrc` files.
+Tokens are never echoed. Never commit tokens or `.npmrc` files.
 
 ### GitHub Packages (no extra secret)
 
@@ -182,6 +184,7 @@ assets and (when their tokens exist) crates.io / PyPI.
    <X.Y.Z> <latest-tag>`; commit and push to `main`.
 4. The release workflow builds the six targets, creates `vX.Y.Z`, attaches the
    archives/checksums, publishes GitHub Packages (npm + GHCR) with
-   `GITHUB_TOKEN`, and publishes npmjs/crates.io only if their tokens exist.
+   `GITHUB_TOKEN`, publishes npmjs from `release.yml` with Trusted Publishing,
+   and publishes to crates.io only if `CARGO_REGISTRY_TOKEN` exists.
 5. Never commit `dist/`, binaries, npm tarballs or generated `LICENSE` copies
    under `npm/`.
