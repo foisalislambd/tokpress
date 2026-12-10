@@ -7,6 +7,9 @@ Updated by the agent at the end of every task. See AGENTS.md for rules.
 > autonomous loop was stopped and no further milestones will be started. The final state is
 > documented in [README.md](README.md), [docs/](docs/) and [CHANGELOG.md](CHANGELOG.md).
 > Version 1.0.0 is the first release; see [CHANGELOG.md](CHANGELOG.md).
+> 2026-12-10: merged `main` into `npm/win32-tokpress-scope` (PR #56). npmjs Trusted
+> Publishing stays in `release.yml`; Windows packages stay `@tokpress/win32-*`.
+> `packages.yml` remains the GitHub Packages backfill workflow.
 
 - [x] M0 scaffold (workspace, LICENSE, NOTICE, README, AGENTS.md)
 - [x] M1 CLI `trim` + `count` + safety tests

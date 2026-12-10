@@ -22,6 +22,9 @@
 #     workflow job sets one (this repository's release job does not).
 #   * npm CLI must be >= 11.5.1. Provenance is attached automatically under
 #     Trusted Publishing; do not pass --provenance.
+#   * A first publish from a maintainer machine: `npm login`, then run this
+#     script. Trusted Publishing cannot create a brand-new package; that first
+#     version has to be published with a logged-in npmjs account.
 #
 # Already-published name@version pairs are skipped, so re-running is safe.
 # Tokens are never echoed.
@@ -111,6 +114,8 @@ done
 command -v python3 >/dev/null 2>&1 || fail "python3 is required to set publishConfig"
 if [ "$STAGE_ONLY" -eq 1 ]; then
     [ -n "$OUT" ] || fail "--out is required with --stage-only"
+elif [ "$DRY_RUN" -eq 1 ]; then
+    command -v npm >/dev/null 2>&1 || fail "npm is required for --dry-run"
 else
     command -v npm >/dev/null 2>&1 || fail "npm is required to publish"
 fi
@@ -183,7 +188,8 @@ publish() {
         (cd "$dir" && npm publish --dry-run --access public --ignore-scripts --registry "$REGISTRY")
     else
         # Provenance is attached automatically when this runs under npm Trusted
-        # Publishing. Do not pass --provenance here.
+        # Publishing. Do not pass --provenance here: a first publish from a
+        # maintainer machine has no OIDC identity and would fail.
         (cd "$dir" && npm publish --access public --ignore-scripts --registry "$REGISTRY")
     fi
 }

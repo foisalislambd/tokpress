@@ -622,6 +622,7 @@ fn packages_workflow_publishes_an_existing_release_without_retagging() {
         "gh release upload",
         "cargo publish",
         "npm publish --access public",
+        "NODE_AUTH_TOKEN",
         "pull_request",
         "echo $GITHUB_TOKEN",
         "echo \"$GITHUB_TOKEN\"",

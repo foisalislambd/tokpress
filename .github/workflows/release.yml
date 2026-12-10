@@ -16,7 +16,9 @@ name: release
 # image) are published with GITHUB_TOKEN after the GitHub Release exists; no
 # extra secret is required. To publish packages for an already-released tag
 # without moving the tag or recreating the release, use
-# .github/workflows/packages.yml (workflow_dispatch).
+# .github/workflows/packages.yml (workflow_dispatch). A Release created with
+# GITHUB_TOKEN does not start another workflow, so npmjs publishing stays in
+# this file rather than packages.yml.
 
 on:
   push:
