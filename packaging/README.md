@@ -82,10 +82,15 @@ per-platform optional dependencies. In git the platform packages contain only
 archives at publish time:
 
 ```sh
-scripts/pack-npm.sh --release-dir dist --pack
-# then publish platform packages first, then npm/tokpress (the script prints
-# the exact commands)
+# Fill binaries from the six release archives, then publish to npmjs
+# (platform packages first, then the launcher). Re-running skips versions
+# that are already on the registry.
+scripts/publish-npmjs.sh --release-dir dist --version 1.0.0
 ```
+
+`scripts/pack-npm.sh --release-dir dist --pack` only stages and tars, which is
+useful for inspection. CI publishes through `scripts/publish-npmjs.sh` from
+`.github/workflows/packages.yml`.
 
 The launcher forwards stdin/stdout/stderr, arguments and the exit code, and
 never reads credentials. It falls back to `target/release/tokpress` for
@@ -131,18 +136,73 @@ triggered manually). It is intentionally gated by a tested version policy:
    `SHA256SUMS`. Re-running the job is safe: an existing tag/release is reused
    and assets are re-uploaded with `--clobber`.
 
-### Optional publishing secrets
+### Optional crates.io secret
 
-Publishing never blocks a release. Add either repository secret to enable the
-matching step; when it is absent that step is skipped:
+crates.io publishing never blocks a release. Add the repository secret
+`CARGO_REGISTRY_TOKEN` to enable `cargo publish --locked --package tokpress`;
+when it is absent that step is skipped. The token is never echoed. Never
+commit tokens or `.npmrc` files.
 
-| Secret | Publishes |
+### npmjs.com (Trusted Publishing, no token)
+
+The public npmjs packages are the unscoped names that already live in `npm/`:
+
+| Package | Role |
 | --- | --- |
-| `CARGO_REGISTRY_TOKEN` | `cargo publish --locked --package tokpress` |
-| `NPM_TOKEN` | all six platform packages, then the `tokpress` launcher |
+| `tokpress` | launcher (`npm install -g tokpress`) |
+| `tokpress-linux-x64` | Linux x64 binary |
+| `tokpress-linux-arm64` | Linux arm64 binary |
+| `tokpress-darwin-x64` | macOS Intel binary |
+| `tokpress-darwin-arm64` | macOS Apple Silicon binary |
+| `tokpress-win32-x64` | Windows x64 binary |
+| `tokpress-win32-arm64` | Windows arm64 binary |
 
-The workflow writes the npm token only to a private temporary `.npmrc`; it is
-never echoed. Never commit tokens or `.npmrc` files.
+The launcher's `optionalDependencies` use these unscoped names, so an
+`npm install -g tokpress` from the public registry pulls only the matching
+platform package. (GitHub Packages uses a temporary `@foisalislambd/` rewrite
+of the same tree; the git copies stay unscoped.)
+
+Publishing to npmjs happens only in `.github/workflows/packages.yml`, via
+[npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/) (OIDC).
+There is no `NPM_TOKEN`. The job grants `id-token: write` and `contents: read`,
+uses Node 24 with `registry-url: https://registry.npmjs.org`, upgrades npm to
+the latest release (11.5.1 or newer is required), and runs
+`scripts/publish-npmjs.sh`. Platform packages are published first, then the
+launcher. A name@version that is already on npmjs is skipped, so retries are
+safe. Provenance is attached automatically when the job runs in GitHub Actions.
+
+`packages.yml` is the only workflow that publishes to npmjs. It runs when a
+GitHub Release is published and can also be started with `workflow_dispatch`.
+Each npmjs package's Trusted Publisher must therefore name this filename
+exactly (not `release.yml`):
+
+- Organization or user: `foisalislambd`
+- Repository: `tokpress`
+- Workflow filename: `packages.yml`
+- Environment name: leave blank (no GitHub Environment is used)
+- Allowed actions: enable **Allow `npm publish`**. New Trusted Publisher
+  entries default to staged publishing only; this workflow calls `npm publish`
+  directly.
+
+Trusted Publishing cannot create a brand-new package. A maintainer publishes
+the first version of each of the seven packages from their own computer
+(after `npm login`) with:
+
+```sh
+mkdir -p dist
+gh release download v1.0.0 --repo foisalislambd/tokpress --dir dist \
+  --pattern 'tokpress-*.tar.gz'
+gh release download v1.0.0 --repo foisalislambd/tokpress --dir dist \
+  --pattern 'tokpress-*.tar.gz.sha256'
+gh release download v1.0.0 --repo foisalislambd/tokpress --dir dist \
+  --pattern 'SHA256SUMS'
+(cd dist && sha256sum -c --ignore-missing SHA256SUMS)
+sh scripts/publish-npmjs.sh --release-dir dist --version 1.0.0
+```
+
+Then add the Trusted Publisher settings above on every package at
+`https://www.npmjs.com/package/<name>/access`. Later versions publish
+automatically from `packages.yml` when a new GitHub Release is published.
 
 ### GitHub Packages (no extra secret)
 
@@ -156,15 +216,17 @@ After the GitHub Release exists, the same `release` job publishes:
 
 These steps use `GITHUB_TOKEN` with `permissions: packages: write`. They do not
 need `NPM_TOKEN` or any other new secret. The in-repo `npm/` package names stay
-unscoped so a future npmjs publish is unchanged; `scripts/publish-github-npm.sh`
-rewrites the names on a temporary copy.
+unscoped so the npmjs publish can use them as-is; `scripts/publish-github-npm.sh`
+rewrites the names on a temporary copy for GitHub Packages.
 
 Packages from a public repository may still be private until a repository admin
 makes them public under the repository's Packages settings.
 
-To publish GitHub Packages for an already-released tag (for example v1.0.0)
-**without** moving the tag or recreating the GitHub Release, run
-`.github/workflows/packages.yml` via `workflow_dispatch` and pass the tag.
+To publish GitHub Packages (and to retry or backfill the npmjs packages) for
+an already-released tag (for example v1.0.0) **without** moving the tag or
+recreating the GitHub Release, run `.github/workflows/packages.yml` via
+`workflow_dispatch` and pass the tag. A newly published GitHub Release also
+starts `packages.yml`, which then publishes to npmjs.
 `scripts/publish-ghcr.sh` builds the image from the Linux archives using the
 root `Dockerfile` (OCI labels for source, license and description).
 
@@ -182,6 +244,7 @@ assets and (when their tokens exist) crates.io / PyPI.
    <X.Y.Z> <latest-tag>`; commit and push to `main`.
 4. The release workflow builds the six targets, creates `vX.Y.Z`, attaches the
    archives/checksums, publishes GitHub Packages (npm + GHCR) with
-   `GITHUB_TOKEN`, and publishes npmjs/crates.io only if their tokens exist.
+   `GITHUB_TOKEN`, publishes to npmjs from `packages.yml` with Trusted
+   Publishing, and publishes to crates.io only if `CARGO_REGISTRY_TOKEN` exists.
 5. Never commit `dist/`, binaries, npm tarballs or generated `LICENSE` copies
    under `npm/`.
