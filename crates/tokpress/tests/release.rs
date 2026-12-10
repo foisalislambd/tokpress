@@ -84,6 +84,11 @@ fn formula_tag(text: &str) -> Option<&str> {
         .and_then(|rest| rest.strip_suffix('"'))
 }
 
+/// Flatten a public npm name to the in-repo platforms/ directory name.
+fn npm_package_dir(name: &str) -> String {
+    name.trim_start_matches('@').replace('/', "-")
+}
+
 #[test]
 fn version_file_matches_every_package_version() {
     let version = version_md_value();
@@ -119,7 +124,7 @@ fn version_file_matches_every_package_version() {
         let platform = read_json(
             &repo_root()
                 .join("npm/platforms")
-                .join(name)
+                .join(npm_package_dir(name))
                 .join("package.json"),
         );
         assert_eq!(
@@ -509,16 +514,36 @@ fn release_workflow_publishes_only_with_tokens_and_never_echoes_them() {
     let workflow = release_workflow();
     for expected in [
         "secrets.CARGO_REGISTRY_TOKEN != ''",
-        "secrets.NPM_TOKEN != ''",
         "CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}",
-        "NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}",
         "cargo publish --locked --package tokpress",
-        "npm publish --access public",
-        "scripts/pack-npm.sh --release-dir dist",
+        "id-token: write",
+        "node-version: \"24\"",
+        "npm i -g npm@latest",
+        "scripts/publish-npmjs.sh --release-dir dist",
+        "Trusted Publishing",
+        "release.yml",
     ] {
         assert!(
             workflow.contains(expected),
             "release workflow is missing {expected}"
+        );
+    }
+    for unexpected in ["secrets.NPM_TOKEN", "NODE_AUTH_TOKEN"] {
+        assert!(
+            !workflow.contains(unexpected),
+            "release workflow should publish to npmjs with Trusted Publishing, found {unexpected}"
+        );
+    }
+    let publish =
+        fs::read_to_string(repo_root().join("scripts/publish-npmjs.sh")).expect("publish-npmjs.sh");
+    for expected in [
+        "npm publish --access public",
+        "already published",
+        "npm view",
+    ] {
+        assert!(
+            publish.contains(expected),
+            "publish-npmjs.sh is missing {expected}"
         );
     }
     for forbidden in [
@@ -536,6 +561,10 @@ fn release_workflow_publishes_only_with_tokens_and_never_echoes_them() {
             !workflow.contains(forbidden),
             "release workflow must not print secrets: found {forbidden}"
         );
+        assert!(
+            !publish.contains(forbidden),
+            "publish-npmjs.sh must not print secrets: found {forbidden}"
+        );
     }
 }
 
@@ -549,7 +578,8 @@ fn docs_document_the_version_policy_and_optional_secrets() {
         "scripts/version.sh",
         "strictly greater",
         "CARGO_REGISTRY_TOKEN",
-        "NPM_TOKEN",
+        "Trusted Publishing",
+        "release.yml",
         "SHA256SUMS",
         "never echoed",
     ] {
@@ -592,6 +622,7 @@ fn packages_workflow_publishes_an_existing_release_without_retagging() {
         "gh release upload",
         "cargo publish",
         "npm publish --access public",
+        "NODE_AUTH_TOKEN",
         "pull_request",
         "echo $GITHUB_TOKEN",
         "echo \"$GITHUB_TOKEN\"",

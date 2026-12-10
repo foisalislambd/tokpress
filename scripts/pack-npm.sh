@@ -102,6 +102,14 @@ fi
 ROOT_PACKAGE="$NPM_DIR/tokpress/package.json"
 [ -f "$ROOT_PACKAGE" ] || fail "missing $ROOT_PACKAGE"
 
+
+# Map an npm package name to the in-repo platforms/ directory name.
+# Unscoped names are used as-is; scoped names flatten
+# (@tokpress/win32-x64 -> tokpress-win32-x64).
+npm_dir_name() {
+    printf '%s' "$1" | sed 's/^@//; s|/|-|g'
+}
+
 check_version() {
     file=$1
     actual=$(sed -n 's/^[[:space:]]*"version": "\([^"]*\)".*/\1/p' "$file" | head -n 1)
@@ -111,9 +119,10 @@ check_version() {
 }
 
 check_version "$ROOT_PACKAGE"
-for dependency in $(sed -n '/"optionalDependencies"/,/}/p' "$ROOT_PACKAGE" | sed -n 's/^[[:space:]]*"\(tokpress-[^"]*\)": "\([^"]*\)".*/\1@\2/p'); do
-    name=${dependency%@*}
-    pinned=${dependency#*@}
+# Names may be scoped (@tokpress/win32-x64), so do not split name@version on '@'.
+for pair in $(sed -n '/"optionalDependencies"/,/}/p' "$ROOT_PACKAGE" | sed -n 's/^[[:space:]]*"\([^"]*\)": "\([^"]*\)".*/\1=\2/p'); do
+    name=${pair%%=*}
+    pinned=${pair#*=}
     [ "$pinned" = "$VERSION" ] || fail "optionalDependencies.$name is '$pinned' but expected '$VERSION'"
 done
 
@@ -139,7 +148,7 @@ paste -d ' ' "$TMP_DIR/triples" "$TMP_DIR/npms" > "$manifest"
 
 while read -r triple package; do
     [ -n "$triple" ] || continue
-    package_dir="$NPM_DIR/platforms/$package"
+    package_dir="$NPM_DIR/platforms/$(npm_dir_name "$package")"
     [ -d "$package_dir" ] || fail "missing npm platform package: $package_dir"
     check_version "$package_dir/package.json"
 
@@ -169,7 +178,7 @@ cp "$ROOT/LICENSE" "$NPM_DIR/tokpress/LICENSE"
 if [ "$PACK" -eq 1 ]; then
     while read -r triple package; do
         [ -n "$triple" ] || continue
-        (cd "$NPM_DIR/platforms/$package" && npm pack --pack-destination "$OUT_DIR" >/dev/null)
+        (cd "$NPM_DIR/platforms/$(npm_dir_name "$package")" && npm pack --pack-destination "$OUT_DIR" >/dev/null)
     done < "$manifest"
     (cd "$NPM_DIR/tokpress" && npm pack --pack-destination "$OUT_DIR" >/dev/null)
     printf 'Packed npm tarballs into %s\n' "$OUT_DIR"
@@ -178,6 +187,6 @@ fi
 printf '\nPublish platform packages first, then the launcher:\n'
 while read -r triple package; do
     [ -n "$triple" ] || continue
-    printf '  (cd npm/platforms/%s && npm publish --access public)\n' "$package"
+    printf '  (cd npm/platforms/%s && npm publish --access public)\n' "$(npm_dir_name "$package")"
 done < "$manifest"
 printf '  (cd npm/tokpress && npm publish --access public)\n'

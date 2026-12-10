@@ -27,8 +27,9 @@ Use this list before deploying tokpress or cutting a release:
   latest `vX.Y.Z` tag and every check passes; the six platform archives,
   checksums and `SHA256SUMS` are attached to the GitHub release. The scoped npm
   package and the GHCR image are published to GitHub Packages with `GITHUB_TOKEN`.
-  npmjs and crates.io publishing run only when `NPM_TOKEN` / `CARGO_REGISTRY_TOKEN` exist,
-  and tokens are never echoed.
+  npmjs publishing uses npm Trusted Publishing (OIDC, no `NPM_TOKEN`) in `release.yml`
+  for the launcher, the unscoped linux/darwin packages, and `@tokpress/win32-*`.
+  crates.io publishing runs only when `CARGO_REGISTRY_TOKEN` exists, and tokens are never echoed.
 - **Secret redaction.** API keys and `Authorization` headers are forwarded to the
   upstream untouched but never logged, stored in stats, written to configs or
   printed by `doctor`. The stats store contains only timestamps, labels, sizes

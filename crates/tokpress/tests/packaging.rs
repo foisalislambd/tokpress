@@ -102,6 +102,22 @@ impl Target {
     fn npm_platform(&self) -> String {
         format!("{}-{}", self.os, self.arch)
     }
+
+    /// In-repo `npm/platforms/` directory for this package. Scoped public
+    /// names such as `@tokpress/win32-x64` flatten to `tokpress-win32-x64`.
+    fn npm_dir(&self) -> String {
+        npm_package_dir(&self.npm)
+    }
+
+    /// GitHub Packages name under `@foisalislambd`.
+    fn github_packages_name(&self) -> String {
+        format!("@foisalislambd/{}", self.npm_dir())
+    }
+}
+
+/// Flatten a public npm name to the in-repo platforms/ directory name.
+fn npm_package_dir(name: &str) -> String {
+    name.trim_start_matches('@').replace('/', "-")
 }
 
 fn targets() -> Vec<Target> {
@@ -224,7 +240,7 @@ fn release_matrix_matches_targets_npm_and_installers() {
             target.npm
         );
 
-        let platform_dir = repo_root().join("npm/platforms").join(&target.npm);
+        let platform_dir = repo_root().join("npm/platforms").join(target.npm_dir());
         let platform = read_json(&platform_dir.join("package.json"));
         assert_eq!(platform["name"].as_str(), Some(target.npm.as_str()));
         assert_eq!(platform["version"].as_str(), Some(version.as_str()));
@@ -412,8 +428,8 @@ fn package_for_current_platform() -> Option<&'static str> {
         ("linux", "aarch64") => Some("tokpress-linux-arm64"),
         ("macos", "x86_64") => Some("tokpress-darwin-x64"),
         ("macos", "aarch64") => Some("tokpress-darwin-arm64"),
-        ("windows", "x86_64") => Some("tokpress-win32-x64"),
-        ("windows", "aarch64") => Some("tokpress-win32-arm64"),
+        ("windows", "x86_64") => Some("@tokpress/win32-x64"),
+        ("windows", "aarch64") => Some("@tokpress/win32-arm64"),
         _ => None,
     }
 }
@@ -617,6 +633,7 @@ fn packaging_scripts_are_executable() {
         "scripts/pack-npm.sh",
         "scripts/update-homebrew.sh",
         "scripts/publish-github-npm.sh",
+        "scripts/publish-npmjs.sh",
         "scripts/publish-ghcr.sh",
         "npm/tokpress/bin/tokpress.js",
     ] {
@@ -1020,7 +1037,7 @@ fn pack_npm_stages_binaries_from_release_archives() {
     );
 
     for target in targets() {
-        let dir = npm_dir.join("platforms").join(&target.npm);
+        let dir = npm_dir.join("platforms").join(target.npm_dir());
         let binary = if target.os == "win32" {
             dir.join("bin/tokpress.exe")
         } else {
@@ -1265,17 +1282,21 @@ fn publish_github_npm_rewrites_packages_to_the_github_scope() {
         .as_object()
         .expect("scoped optionalDependencies");
     for target in targets() {
-        let scoped = format!("@foisalislambd/{}", target.npm);
+        let scoped = target.github_packages_name();
         assert!(
             optional.contains_key(&scoped),
             "missing scoped optional dependency {scoped}"
         );
         assert!(
             !optional.contains_key(&target.npm),
-            "unscoped {} left behind",
+            "public name {} left behind",
             target.npm
         );
-        let platform = read_json(&out.join("platforms").join(&target.npm).join("package.json"));
+        let platform = read_json(
+            &out.join("platforms")
+                .join(target.npm_dir())
+                .join("package.json"),
+        );
         assert_eq!(platform["name"], scoped);
         assert_eq!(
             platform["publishConfig"]["registry"],
@@ -1283,9 +1304,96 @@ fn publish_github_npm_rewrites_packages_to_the_github_scope() {
         );
     }
 
-    // The in-repo packages must stay unscoped so npmjs publishing still works.
+    // The in-repo launcher stays unscoped (`tokpress`) so the public npm
+    // package name does not change. Windows platform packages are scoped
+    // under @tokpress on npmjs; GitHub Packages still uses @foisalislambd.
     let git_root = read_json(&repo_root().join("npm/tokpress/package.json"));
     assert_eq!(git_root["name"], "tokpress");
+}
+
+#[cfg(unix)]
+#[test]
+fn publish_npmjs_stages_public_packages_without_github_scope() {
+    let temp = TempDir::new("npmjs");
+    let release = temp.path().join("release");
+    fs::create_dir_all(&release).expect("release dir");
+    for target in targets() {
+        let binary = if target.os == "win32" {
+            "fake windows binary\n"
+        } else {
+            FAKE_TOKPRESS
+        };
+        make_release_archive(&release, &target.triple, binary);
+    }
+
+    let out = temp.path().join("npmjs-packages");
+    let output = Command::new("sh")
+        .arg(repo_root().join("scripts/publish-npmjs.sh"))
+        .args([
+            "--release-dir",
+            release.to_str().expect("release dir"),
+            "--version",
+            "1.0.0",
+            "--stage-only",
+            "--out",
+            out.to_str().expect("out dir"),
+        ])
+        .output()
+        .expect("run publish-npmjs.sh");
+    assert!(
+        output.status.success(),
+        "publish-npmjs --stage-only failed\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let root = read_json(&out.join("tokpress/package.json"));
+    assert_eq!(root["name"], "tokpress");
+    assert_eq!(
+        root["publishConfig"]["registry"],
+        "https://registry.npmjs.org"
+    );
+    assert_eq!(root["publishConfig"]["access"], "public");
+    let optional = root["optionalDependencies"]
+        .as_object()
+        .expect("public optionalDependencies");
+    for target in targets() {
+        assert!(
+            optional.contains_key(&target.npm),
+            "missing public optional dependency {}",
+            target.npm
+        );
+        let github = target.github_packages_name();
+        assert!(
+            !optional.contains_key(&github),
+            "GitHub Packages name {github} should not appear in the npmjs package"
+        );
+        let platform = read_json(
+            &out.join("platforms")
+                .join(target.npm_dir())
+                .join("package.json"),
+        );
+        assert_eq!(platform["name"], target.npm);
+        assert_eq!(
+            platform["publishConfig"]["registry"],
+            "https://registry.npmjs.org"
+        );
+        assert_eq!(platform["publishConfig"]["access"], "public");
+        let exe = if target.os == "win32" {
+            "tokpress.exe"
+        } else {
+            "tokpress"
+        };
+        assert!(
+            out.join("platforms")
+                .join(target.npm_dir())
+                .join("bin")
+                .join(exe)
+                .is_file(),
+            "missing staged binary for {}",
+            target.npm
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -1326,6 +1434,7 @@ fn publish_ghcr_stages_linux_binaries_for_both_architectures() {
 fn github_package_scripts_never_echo_tokens() {
     for relative in [
         "scripts/publish-github-npm.sh",
+        "scripts/publish-npmjs.sh",
         "scripts/publish-ghcr.sh",
         ".github/workflows/packages.yml",
         ".github/workflows/release.yml",
@@ -1351,6 +1460,6 @@ fn github_package_scripts_never_echo_tokens() {
 fn npm_launcher_resolves_the_github_packages_scope() {
     let launcher =
         fs::read_to_string(repo_root().join("npm/tokpress/bin/tokpress.js")).expect("launcher");
-    assert!(launcher.contains("@foisalislambd/${packageName}"));
+    assert!(launcher.contains("githubPackagesName(packageName)"));
     assert!(launcher.contains("packageCandidates"));
 }

@@ -24,7 +24,7 @@ your OS and CPU:
 | --- | --- | --- |
 | Linux | `tokpress-linux-x64` | `tokpress-linux-arm64` |
 | macOS | `tokpress-darwin-x64` | `tokpress-darwin-arm64` |
-| Windows | `tokpress-win32-x64` | `tokpress-win32-arm64` |
+| Windows | `@tokpress/win32-x64` | `@tokpress/win32-arm64` |
 
 If your platform has no prebuilt binary, install with `cargo install tokpress`.
 No binary is committed to git; the packages are filled from GitHub Releases.

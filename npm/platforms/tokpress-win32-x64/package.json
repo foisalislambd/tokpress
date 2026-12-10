@@ -1,5 +1,5 @@
 {
-  "name": "tokpress-win32-x64",
+  "name": "@tokpress/win32-x64",
   "version": "1.0.0",
   "description": "Compress LLM tool output and logs \u2014 fewer tokens, every error kept.",
   "license": "Apache-2.0",
@@ -18,5 +18,8 @@
   "files": [
     "index.js",
     "bin"
-  ]
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
 }

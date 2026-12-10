@@ -44,7 +44,7 @@
     "tokpress-linux-arm64": "1.0.0",
     "tokpress-darwin-x64": "1.0.0",
     "tokpress-darwin-arm64": "1.0.0",
-    "tokpress-win32-x64": "1.0.0",
-    "tokpress-win32-arm64": "1.0.0"
+    "@tokpress/win32-x64": "1.0.0",
+    "@tokpress/win32-arm64": "1.0.0"
   }
 }

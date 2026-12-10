@@ -30,8 +30,8 @@ enforces that sync and tests the release policy.
 | `aarch64-unknown-linux-gnu` | Linux | arm64 | `tokpress-linux-arm64` |
 | `x86_64-apple-darwin` | macOS | x64 | `tokpress-darwin-x64` |
 | `aarch64-apple-darwin` | macOS | arm64 | `tokpress-darwin-arm64` |
-| `x86_64-pc-windows-msvc` | Windows | x64 | `tokpress-win32-x64` |
-| `aarch64-pc-windows-msvc` | Windows | arm64 | `tokpress-win32-arm64` |
+| `x86_64-pc-windows-msvc` | Windows | x64 | `@tokpress/win32-x64` |
+| `aarch64-pc-windows-msvc` | Windows | arm64 | `@tokpress/win32-arm64` |
 
 `packaging/targets.json` is read by `scripts/pack-npm.sh`, the install scripts
 and the packaging tests.
@@ -82,10 +82,15 @@ per-platform optional dependencies. In git the platform packages contain only
 archives at publish time:
 
 ```sh
-scripts/pack-npm.sh --release-dir dist --pack
-# then publish platform packages first, then npm/tokpress (the script prints
-# the exact commands)
+# Fill binaries from the six release archives, then publish to npmjs
+# (platform packages first, then the launcher). Re-running skips versions
+# that are already on the registry.
+scripts/publish-npmjs.sh --release-dir dist --version 1.0.0
 ```
+
+`scripts/pack-npm.sh --release-dir dist --pack` only stages and tars, which is
+useful for inspection. CI publishes through `scripts/publish-npmjs.sh` from
+`.github/workflows/release.yml`.
 
 The launcher forwards stdin/stdout/stderr, arguments and the exit code, and
 never reads credentials. It falls back to `target/release/tokpress` for
@@ -131,18 +136,82 @@ triggered manually). It is intentionally gated by a tested version policy:
    `SHA256SUMS`. Re-running the job is safe: an existing tag/release is reused
    and assets are re-uploaded with `--clobber`.
 
-### Optional publishing secrets
+### Optional crates.io secret
 
-Publishing never blocks a release. Add either repository secret to enable the
-matching step; when it is absent that step is skipped:
+crates.io publishing never blocks a release. Add the repository secret
+`CARGO_REGISTRY_TOKEN` to enable `cargo publish --locked --package tokpress`;
+when it is absent that step is skipped. The token is never echoed. Never
+commit tokens or `.npmrc` files.
 
 | Secret | Publishes |
 | --- | --- |
 | `CARGO_REGISTRY_TOKEN` | `cargo publish --locked --package tokpress` |
-| `NPM_TOKEN` | all six platform packages, then the `tokpress` launcher |
 
-The workflow writes the npm token only to a private temporary `.npmrc`; it is
-never echoed. Never commit tokens or `.npmrc` files.
+### npmjs.com (Trusted Publishing, no token)
+
+The public npmjs packages are the names that already live in `npm/`. Linux and
+macOS stay unscoped. Windows uses the `@tokpress` scope because npm's spam
+filter blocks the unscoped `tokpress-win32-*` names:
+
+| Package | Role |
+| --- | --- |
+| `tokpress` | launcher (`npm install -g tokpress`) |
+| `tokpress-linux-x64` | Linux x64 binary |
+| `tokpress-linux-arm64` | Linux arm64 binary |
+| `tokpress-darwin-x64` | macOS Intel binary |
+| `tokpress-darwin-arm64` | macOS Apple Silicon binary |
+| `@tokpress/win32-x64` | Windows x64 binary |
+| `@tokpress/win32-arm64` | Windows arm64 binary |
+
+The launcher's `optionalDependencies` use these names, so an
+`npm install -g tokpress` from the public registry pulls only the matching
+platform package. In-repo folders stay `npm/platforms/tokpress-<os>-<arch>`.
+GitHub Packages uses a temporary `@foisalislambd/` rewrite of the same tree
+(`@tokpress/win32-x64` becomes `@foisalislambd/tokpress-win32-x64`).
+
+Publishing to npmjs happens only in `.github/workflows/release.yml`, via
+[npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/) (OIDC).
+There is no `NPM_TOKEN`. The release job grants `id-token: write` (and keeps
+`contents: write` and `packages: write`), uses Node 24 with
+`registry-url: https://registry.npmjs.org`, upgrades npm to the latest release
+(11.5.1 or newer is required), and runs `scripts/publish-npmjs.sh`. Platform
+packages are published first, then the launcher. A name@version that is already
+on npmjs is skipped, so retries are safe. Provenance is attached automatically
+when the job runs in GitHub Actions. Do not pass `--provenance`.
+
+A GitHub Release created with `GITHUB_TOKEN` does not start another workflow,
+so npmjs publishing stays in `release.yml`. `packages.yml` only backfills
+GitHub Packages / GHCR via `workflow_dispatch`. Each npmjs package's Trusted
+Publisher must therefore name this filename exactly:
+
+- Organization or user: `foisalislambd`
+- Repository: `tokpress`
+- Workflow filename: `release.yml`
+- Environment name: leave blank (no GitHub Environment is used)
+- Allowed actions: enable **Allow `npm publish`**. New Trusted Publisher
+  entries default to staged publishing only; this workflow calls `npm publish`
+  directly.
+
+Trusted Publishing cannot create a brand-new package. A maintainer publishes
+the first version of each of the seven packages from their own computer
+(after `npm login`) with:
+
+```sh
+mkdir -p dist
+gh release download v1.0.0 --repo foisalislambd/tokpress --dir dist \
+  --pattern 'tokpress-*.tar.gz'
+gh release download v1.0.0 --repo foisalislambd/tokpress --dir dist \
+  --pattern 'tokpress-*.tar.gz.sha256'
+gh release download v1.0.0 --repo foisalislambd/tokpress --dir dist \
+  --pattern 'SHA256SUMS'
+(cd dist && sha256sum -c --ignore-missing SHA256SUMS)
+sh scripts/publish-npmjs.sh --release-dir dist --version 1.0.0
+```
+
+Then add the Trusted Publisher settings above on every package at
+`https://www.npmjs.com/package/<name>/access`. Later versions publish
+automatically from `release.yml` when `VERSION.md` is strictly newer than the
+latest tag. Merging this documentation does not itself publish.
 
 ### GitHub Packages (no extra secret)
 
@@ -150,14 +219,15 @@ After the GitHub Release exists, the same `release` job publishes:
 
 - the scoped npm package `@foisalislambd/tokpress` and the six scoped platform
   packages (`@foisalislambd/tokpress-linux-x64`, and the other `os`/`cpu`
-  variants) to `https://npm.pkg.github.com`;
+  variants, including `@foisalislambd/tokpress-win32-x64`) to
+  `https://npm.pkg.github.com`;
 - the container image `ghcr.io/foisalislambd/tokpress` tagged `<version>` and
   `latest`, for `linux/amd64` and `linux/arm64`.
 
 These steps use `GITHUB_TOKEN` with `permissions: packages: write`. They do not
-need `NPM_TOKEN` or any other new secret. The in-repo `npm/` package names stay
-unscoped so a future npmjs publish is unchanged; `scripts/publish-github-npm.sh`
-rewrites the names on a temporary copy.
+need `NPM_TOKEN` or any other new secret. Linux and macOS names in git are
+unscoped; Windows packages are `@tokpress/win32-*`. `scripts/publish-github-npm.sh`
+rewrites every name to `@foisalislambd/<folder>` on a temporary copy.
 
 Packages from a public repository may still be private until a repository admin
 makes them public under the repository's Packages settings.
@@ -165,6 +235,7 @@ makes them public under the repository's Packages settings.
 To publish GitHub Packages for an already-released tag (for example v1.0.0)
 **without** moving the tag or recreating the GitHub Release, run
 `.github/workflows/packages.yml` via `workflow_dispatch` and pass the tag.
+That workflow does not publish to npmjs.
 `scripts/publish-ghcr.sh` builds the image from the Linux archives using the
 root `Dockerfile` (OCI labels for source, license and description).
 
@@ -182,6 +253,7 @@ assets and (when their tokens exist) crates.io / PyPI.
    <X.Y.Z> <latest-tag>`; commit and push to `main`.
 4. The release workflow builds the six targets, creates `vX.Y.Z`, attaches the
    archives/checksums, publishes GitHub Packages (npm + GHCR) with
-   `GITHUB_TOKEN`, and publishes npmjs/crates.io only if their tokens exist.
+   `GITHUB_TOKEN`, publishes npmjs from `release.yml` with Trusted Publishing,
+   and publishes to crates.io only if `CARGO_REGISTRY_TOKEN` exists.
 5. Never commit `dist/`, binaries, npm tarballs or generated `LICENSE` copies
    under `npm/`.

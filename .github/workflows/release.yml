@@ -3,14 +3,22 @@ name: release
 # Release policy lives in scripts/version.sh and is covered by
 # crates/tokpress/tests/release.rs. A tag and GitHub Release are created only
 # when VERSION.md is strictly newer than the greatest existing `vX.Y.Z` tag and
-# every check/build job succeeds. A missing npm or crates.io token only skips
-# that publish step; the workflow still succeeds.
+# every check/build job succeeds. A missing crates.io token only skips that
+# publish step; the workflow still succeeds.
+#
+# npmjs.com (the tokpress launcher, the four unscoped linux/darwin packages,
+# and @tokpress/win32-x64 / @tokpress/win32-arm64) is published from this
+# workflow with npm Trusted Publishing (OIDC). No NPM_TOKEN is used. On
+# npmjs.com, configure the Trusted Publisher for each of those seven packages
+# with workflow filename `release.yml` and leave the GitHub environment blank.
 #
 # GitHub Packages (the scoped npm package on npm.pkg.github.com and the GHCR
 # image) are published with GITHUB_TOKEN after the GitHub Release exists; no
 # extra secret is required. To publish packages for an already-released tag
 # without moving the tag or recreating the release, use
-# .github/workflows/packages.yml (workflow_dispatch).
+# .github/workflows/packages.yml (workflow_dispatch). A Release created with
+# GITHUB_TOKEN does not start another workflow, so npmjs publishing stays in
+# this file rather than packages.yml.
 
 on:
   push:
@@ -157,11 +165,11 @@ jobs:
     permissions:
       contents: write
       packages: write
+      id-token: write
     env:
       # `secrets` is not available in step-level `if:`, so presence is decided
       # here. Only a boolean is exposed; token values are never printed.
       HAS_CARGO_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN != '' }}
-      HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -227,28 +235,24 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: cargo publish --locked --package tokpress
 
-      - name: Publish the npm packages when a token is available
-        if: env.HAS_NPM_TOKEN == 'true'
-        shell: bash
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          set -euo pipefail
-          npmrc="${RUNNER_TEMP}/npmrc"
-          trap 'rm -f "$npmrc"' EXIT
-          # The token is written to a private file and never echoed.
-          (umask 077 && printf '//registry.npmjs.org/:_authToken=%s\n' "$NODE_AUTH_TOKEN" > "$npmrc")
-          umask 022
-          export NPM_CONFIG_USERCONFIG="$npmrc"
-          sh scripts/pack-npm.sh --release-dir dist
-          for package in npm/platforms/*; do
-            (cd "$package" && npm publish --access public)
-          done
-          (cd npm/tokpress && npm publish --access public)
-
       - uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
+
+      - name: Ensure npm 11.5.1 or newer for Trusted Publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm i -g npm@latest
+          npm --version
+
+      - name: Publish the npmjs packages with Trusted Publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          sh scripts/publish-npmjs.sh --release-dir dist --version "${{ needs.version.outputs.version }}"
 
       - uses: docker/setup-buildx-action@v3
 
