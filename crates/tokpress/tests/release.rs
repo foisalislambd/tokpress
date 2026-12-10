@@ -666,7 +666,7 @@ fn release_workflow_publishes_github_packages_with_the_builtin_token() {
         "scripts/publish-github-npm.sh",
         "scripts/publish-ghcr.sh",
         "ghcr.io",
-        "docker/setup-buildx-action@v3",
+        "docker/setup-buildx-action@v4",
     ] {
         assert!(
             workflow.contains(expected),
