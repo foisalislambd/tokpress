@@ -661,12 +661,12 @@ fn dockerfile_declares_required_oci_labels() {
 fn release_workflow_publishes_github_packages_with_the_builtin_token() {
     let workflow = release_workflow();
     for expected in [
+        "docker/login-action@v4",
         "packages: write",
         "scripts/publish-github-npm.sh",
         "scripts/publish-ghcr.sh",
-        "docker/login-action@v3",
-        "docker/setup-buildx-action@v3",
         "ghcr.io",
+        "docker/setup-buildx-action@v3",
     ] {
         assert!(
             workflow.contains(expected),
