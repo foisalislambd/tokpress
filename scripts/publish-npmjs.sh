@@ -1,18 +1,27 @@
 #!/bin/sh
-# Stage the npm launcher and platform packages for the public npmjs registry
-# (registry.npmjs.org) under their unscoped names, then publish them.
+# Publish the npm launcher and platform packages to the public npmjs registry
+# (registry.npmjs.org).
 #
-# In git the packages are already unscoped (`tokpress` and
-# `tokpress-<platform>`), which is what npmjs gets. GitHub Packages uses a
-# temporary scoped rewrite in scripts/publish-github-npm.sh instead.
+# Public names in git:
+#   * launcher: tokpress
+#   * linux/mac: tokpress-linux-x64, tokpress-linux-arm64,
+#     tokpress-darwin-x64, tokpress-darwin-arm64
+#   * Windows: @tokpress/win32-x64, @tokpress/win32-arm64
+# In-repo platform folders stay npm/platforms/tokpress-<os>-<arch>.
+# GitHub Packages uses a temporary @foisalislambd rewrite in
+# scripts/publish-github-npm.sh instead.
 #
 # Publish order: the six platform packages first, then the launcher whose
-# optionalDependencies point at the unscoped platform names.
+# optionalDependencies point at them.
 #
 # Authentication:
-#   * GitHub Actions: npm Trusted Publishing (OIDC). No NPM_TOKEN is used or
-#     required. The calling workflow must be the one configured as a Trusted
-#     Publisher on npmjs.com (packages.yml) and must grant `id-token: write`.
+#   * GitHub Actions: npm Trusted Publishing (OIDC). No NPM_TOKEN is used.
+#     The calling workflow must be the one configured as a Trusted Publisher
+#     on npmjs.com (release.yml) and the publish job must grant
+#     `id-token: write`. Leave the GitHub environment blank unless the
+#     workflow job sets one (this repository's release job does not).
+#   * npm CLI must be >= 11.5.1. Provenance is attached automatically under
+#     Trusted Publishing; do not pass --provenance.
 #   * A first publish from a maintainer machine: `npm login`, then run this
 #     script. Trusted Publishing cannot create a brand-new package; that first
 #     version has to be published with a logged-in npmjs account.
@@ -44,7 +53,7 @@ Options:
   --release-dir <dir>  Directory containing tokpress-<target>.tar.gz archives.
   --version <X.Y.Z>    Package version that must match the npm package.json files.
   --dry-run            Stage, then run `npm publish --dry-run --access public`.
-  --stage-only         Stage unscoped packages into --out, then exit.
+  --stage-only         Stage the public npmjs packages into --out, then exit.
   --out <dir>          Destination for --stage-only (required with --stage-only).
   -h, --help           Show this help.
 USAGE
@@ -118,6 +127,7 @@ cleanup() {
 trap cleanup EXIT HUP INT TERM
 
 # Copy the npm tree; pack-npm.sh fills binaries and copies LICENSE files.
+# pack-npm.sh maps scoped package names to the in-repo folder names.
 cp -R "$ROOT/npm" "$STAGE/npm"
 
 sh "$ROOT/scripts/pack-npm.sh" \
@@ -125,9 +135,9 @@ sh "$ROOT/scripts/pack-npm.sh" \
     --npm-dir "$STAGE/npm" \
     --version "$VERSION"
 
-# Keep unscoped names and optionalDependencies (the npmjs layout). Only add
-# publishConfig.registry so a local or CI publish cannot pick up another
-# registry from the environment.
+# Keep the public npmjs names (including @tokpress/win32-*). Only pin
+# publishConfig so a local or CI publish cannot pick up another registry,
+# and so scoped packages are published with public access.
 python3 - "$STAGE/npm" "$REGISTRY" <<'PY'
 import json, sys
 from pathlib import Path
@@ -149,7 +159,7 @@ if [ "$STAGE_ONLY" -eq 1 ]; then
     mkdir -p "$OUT"
     rm -rf "$OUT"
     mv "$STAGE/npm" "$OUT"
-    printf 'Staged unscoped npmjs packages in %s\n' "$OUT"
+    printf 'Staged public npmjs packages in %s\n' "$OUT"
     exit 0
 fi
 
@@ -167,9 +177,11 @@ already_published() {
 
 publish() {
     dir=$1
+    [ -d "$dir" ] || fail "package directory not found: $dir"
+    [ -f "$dir/package.json" ] || fail "missing $dir/package.json"
     name=$(package_name "$dir")
     if already_published "$name" "$VERSION"; then
-        printf 'Skipping %s@%s (already on npmjs)\n' "$name" "$VERSION"
+        printf 'Skipping %s@%s (already published to npmjs)\n' "$name" "$VERSION"
         return 0
     fi
     if [ "$DRY_RUN" -eq 1 ]; then

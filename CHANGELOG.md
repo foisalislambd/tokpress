@@ -11,11 +11,14 @@ All notable changes to tokpress are recorded here. The release version lives in
   `<version>` and `latest` (linux/amd64, linux/arm64). Published with `GITHUB_TOKEN`
   on each release. `.github/workflows/packages.yml` can backfill an existing tag
   without moving it or recreating the GitHub Release.
-- npmjs.com: unscoped `tokpress` plus six `tokpress-<platform>` packages, published
-  from `.github/workflows/packages.yml` with npm Trusted Publishing (OIDC, no
-  `NPM_TOKEN`) when a GitHub Release is published. Already-published versions are
-  skipped. The first version of each package is published once from a maintainer
-  machine; later versions publish automatically.
+- npmjs.com: `tokpress` launcher, four unscoped linux/darwin packages, and
+  `@tokpress/win32-x64` / `@tokpress/win32-arm64`, published from
+  `.github/workflows/release.yml` with npm Trusted Publishing (OIDC, no
+  `NPM_TOKEN`). Already-published versions are skipped. The first version of each
+  package is published once from a maintainer machine; later versions publish
+  automatically. `packages.yml` stays a GitHub Packages / GHCR backfill
+  (`workflow_dispatch` only), because a Release created with `GITHUB_TOKEN` does
+  not start another workflow.
 
 ### Documentation
 - Community files for a public project: contributing guide, Contributor Covenant 2.1,

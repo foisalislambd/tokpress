@@ -9,7 +9,7 @@
 const { spawn } = require('node:child_process');
 const { existsSync } = require('node:fs');
 const path = require('node:path');
-const { packageNameFor, supportedPlatforms } = require('../lib/platform');
+const { packageNameFor, supportedPlatforms, githubPackagesName } = require('../lib/platform');
 
 function fail(message) {
   process.stderr.write(`tokpress: ${message}\n`);
@@ -25,10 +25,11 @@ if (!packageName) {
   );
 }
 
-// The public npm registry uses unscoped optional dependencies; GitHub Packages
-// uses @foisalislambd/<name>. Try the scoped package first, then the unscoped
-// name, so the same launcher works from either registry.
-const packageCandidates = [`@foisalislambd/${packageName}`, packageName];
+// Public npm may use an unscoped name or a scoped one such as
+// @tokpress/win32-x64. GitHub Packages always uses @foisalislambd/<flattened
+// name>. Try the GitHub Packages name first, then the public name, so the
+// same launcher works from either registry.
+const packageCandidates = [githubPackagesName(packageName), packageName];
 
 let binary;
 let resolved = false;
